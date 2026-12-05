@@ -25,6 +25,7 @@ parentPort!.on('message', (request: { protocolVersion: number; requestId: string
       switch (request.type) {
         case 'appendAnalytics':value=store.appendAnalytics(request.input);break;
         case 'readAnalytics':value=store.readAnalytics(request.input);break;
+        case 'readAiUsage':value=store.readAiUsage(request.input);break;
         case 'readCreditResetJob':value=store.readCreditResetJob(request.input);break;
         case 'readMaintenanceState':value=store.readMaintenanceState(request.input);break;
         case 'execute': value = await store.executeWithMaintenance(request.input); break;

@@ -1,4 +1,6 @@
 import type { RightPanelTab } from '../../stores/chat';
+import type { Element, Root, RootContent } from 'hast';
+import type { VFile } from 'vfile';
 import { isLargeCodePreview } from './file-preview-lines.ts';
 
 export type FilePreviewView = 'preview' | 'source' | 'git-diff';
@@ -85,4 +87,84 @@ export function markdownLinkedImages() {
     };
     visit(tree);
   };
+}
+
+const LINE_TARGET_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote', 'pre', 'hr', 'tr']);
+
+export function markdownPreviewLine(line?: number) {
+  return (tree: Root, file: VFile) => {
+    const source = String(file);
+    type Block = { node: Element; start: number; end: number };
+    let containing: Block | undefined;
+    let following: Block | undefined;
+    let preceding: Block | undefined;
+    const visit = (node: RootContent) => {
+      if (node.type !== 'element') return;
+      if (node.position && LINE_TARGET_TAGS.has(node.tagName)) {
+        const { start: { line: start, offset }, end: { line: end } } = node.position;
+        node.properties.dataPreviewSourceLine = start;
+        if (node.tagName === 'pre' && offset !== undefined) {
+          const opening = source.slice(offset, offset + 3);
+          node.properties.dataPreviewCodeFirstLine = start + Number(opening === '```' || opening === '~~~');
+        }
+        if (line !== undefined) {
+          const block = { node, start, end };
+          if (start <= line && line <= end) {
+            if (!containing || end - start <= containing.end - containing.start) containing = block;
+          } else if (start > line) {
+            if (!following || start < following.start) following = block;
+          } else if (!preceding || end >= preceding.end) {
+            preceding = block;
+          }
+        }
+      }
+      node.children.forEach(visit);
+    };
+    tree.children.forEach(visit);
+    const target = containing ?? following ?? preceding;
+    if (target) target.node.properties.dataPreviewLineTarget = true;
+  };
+}
+
+function markdownCodeLayout(block: HTMLElement) {
+  const firstLine = Number(block.dataset.previewCodeFirstLine);
+  if (!firstLine) return undefined;
+  const code = block.querySelector<HTMLElement>(':scope > code');
+  if (!code) return undefined;
+  const lineHeight = parseFloat(getComputedStyle(code).lineHeight);
+  if (!(lineHeight > 0)) return undefined;
+  const { top, height } = code.getBoundingClientRect();
+  const lastIndex = Math.max(0, Math.round(height / lineHeight) - 1);
+  return { code, firstLine, lineHeight, top, lastIndex };
+}
+
+export function markdownLineTarget(block: HTMLElement, line: number) {
+  const layout = markdownCodeLayout(block);
+  if (!layout) return { node: block, offset: 0 };
+  const index = Math.max(0, Math.min(layout.lastIndex, line - layout.firstLine));
+  return { node: layout.code, offset: index * layout.lineHeight, height: layout.lineHeight };
+}
+
+export function markdownLineAtViewport(viewport: HTMLElement): number | undefined {
+  const viewportTop = viewport.getBoundingClientRect().top;
+  let visible: HTMLElement | undefined;
+  let nearest: HTMLElement | undefined;
+  for (const block of viewport.querySelectorAll<HTMLElement>('.workspace-preview-markdown [data-preview-source-line]')) {
+    const { top, bottom } = block.getBoundingClientRect();
+    if (bottom <= top) continue;
+    if (bottom <= viewportTop) nearest = block;
+    else if (top <= viewportTop) visible = block;
+    else {
+      nearest = block;
+      if (visible?.contains(block)) visible = undefined;
+      break;
+    }
+  }
+  const layout = visible && markdownCodeLayout(visible);
+  if (layout && viewportTop >= layout.top) {
+    const index = Math.min(layout.lastIndex, Math.floor((viewportTop - layout.top) / layout.lineHeight));
+    return layout.firstLine + index;
+  }
+  const line = (visible ?? nearest)?.dataset.previewSourceLine;
+  return line === undefined ? undefined : Number(line);
 }

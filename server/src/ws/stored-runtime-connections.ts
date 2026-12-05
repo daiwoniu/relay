@@ -6,12 +6,15 @@ import type { SessionRuntime } from '../engine/runtime.js';
 import { resolveTurnStartPreferences,createSessionRuntimeState,prepareClaimedSessionRuntime } from '../engine/runtime.js';
 import { createStoredHostContext } from './stored-host-context.js';
 import { projectStoredRuntimeStream,publishStoredRuntimeEvent,type StoredStreamOptions } from './stored-runtime-stream.js';
+import { snapshotRuntimeProcess } from './runtime-process-checkpoint.js';
 import { projectStoredRuntimeMetrics } from './stored-runtime-metrics.js';
 import { projectStoredRuntimeNotices } from './stored-runtime-notices.js';
 import { projectStoredRuntimeInteractions } from './stored-runtime-interactions.js';
 import { projectStoredStandalone } from './stored-standalone-interactions.js';
 import { projectStoredAsyncQuestion } from './stored-async-questions.js';
 import { toAsyncQuestionItem } from '../codex/async-questions.js';
+import { browserTargetsFromUserMessage } from '../browser/proxy.js';
+import { browserManualHandoffRequested } from '../browser/handoff-guidance.js';
 import { StoredRuntimeEvents } from '../engine/stored-runtime-events.js';
 import type { CoreStoragePort,QueueClaim,StoredClaimedTurn,StoredRecoveryTurn } from '../storage/contracts.js';
 import { StorageContractError } from '../storage/command-boundary.js';
@@ -24,6 +27,9 @@ import { formatFeishuTurnPrompt, isFeishuExecutionResource } from '../integratio
 type EventHandler=Parameters<RuntimeStorage['process']>[1];
 type CloseHandler=Parameters<RuntimeStorage['processLocal']>[1];
 type StorageOptions=ConstructorParameters<typeof RuntimeStorage>[1];
+class RecoveryDeferred extends Error {
+  constructor(readonly code:'RECOVERY_TIMEOUT'|'RECOVERY_READ_FAILED'|'ENGINE_UNAVAILABLE'|'RUNTIME_EVENT_OVERLOADED'){super(code);}
+}
 interface Binding {readonly runtime:SessionRuntime;readonly events:StoredRuntimeEvents;readonly session:StoredClaimedTurn['session'];readonly feishuPrivatePeerDisplayName?:string;readonly attemptId:string;readonly version:number}
 interface Physical {
   id:string;engine:SessionRuntime['engine'];path:string;connection:EngineConnection|null;current?:Binding;
@@ -32,10 +38,11 @@ interface Physical {
   retirement?:Promise<void>;
   recoveryTried?:boolean;
   terminalObserved?:string;
-  recovery?:{resolve:()=>void;reject:(error:Error)=>void};
+  recovery?:{resolve:()=>void;reject:(error:Error)=>void;deferUnconfirmed:boolean;outcomeQueued:boolean;transportLost:boolean};
 }
 export interface StoredRuntimeConnectionOptions {
   port:CoreStoragePort;storeId:string;generation:number;runtimes:Map<string,SessionRuntime>;registry:Pick<EngineRegistry,'connect'>&Partial<Pick<EngineRegistry,'get'>>;
+  readyForRecovery?:(engine:SessionRuntime['engine'])=>Promise<boolean>;
   /** Model validation/preparation only, with claim identity already populated; no physical engine calls. */
   prepareRuntime?:(claim:QueueClaim,payload:StoredClaimedTurn,signal:AbortSignal)=>Promise<SessionRuntime>;
   prepareInput?:(claim:QueueClaim,payload:StoredClaimedTurn,signal:AbortSignal)=>Promise<string>;
@@ -71,11 +78,11 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     }
   }
   private async sessionReady(record:Physical,id:string){
-    const binding=record.current;this.assert(binding&&!record.closed&&!record.retired&&this.owned(binding));
+    const binding=record.current;this.assert(binding&&!record.closed&&!record.retired&&!record.recovery?.transportLost&&this.owned(binding));
     await binding.events.sessionReady(record.externalId)(id);
     this.assert(record.current===binding&&!record.closed&&!record.retired&&this.owned(binding));record.externalId=id;
   }
-  private connect(record:Physical,sessionId:string,preferences:NonNullable<EngineConnectionOptions['initialTurnOptions']>['preferences']){
+  private connect(record:Physical,sessionId:string,preferences:NonNullable<EngineConnectionOptions['initialTurnOptions']>['preferences'],browserDesktopAllowed?:true){
     const current=()=>!record.retired&&!record.closed&&record.current&&this.owned(record.current)?record.current:null;
     const hostContext=this.options.hostContext?.(sessionId,current)??createStoredHostContext(current,(binding,event)=>{
       const turnId=event.meta.externalTurnId||('turnId' in event.payload?event.payload.turnId:undefined);
@@ -83,7 +90,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     });
     // Long-lived SDK callbacks must not capture a dispatcher's full user-message snapshot.
     return this.options.registry.connect(record.engine,{sessionId,cwd:record.path,externalSessionId:record.externalId,
-      initialTurnOptions:{preferences},hostContext,
+      initialTurnOptions:{preferences,...(browserDesktopAllowed?{desktopBrowser:{targets:[]}}:{})},hostContext,
       ...(record.current?.runtime.isRecovering?{recoverTurnId:record.current.runtime.currentTurnId,recoverStartedAt:record.current.runtime.turnStartTime}:{}),
       onSessionReady:id=>this.sessionReady(record,id),onEvent:event=>this.route(record,event),onClosed:()=>this.closed(record)});
   }
@@ -94,12 +101,16 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     const events=new StoredRuntimeEvents(runtime,this.options.port,{storeId:this.options.storeId,generation:this.options.generation,runtimeVersion:version,
       isOwned:candidate=>this.options.runtimes.get(candidate.sessionId)===candidate,
       onFailure:(code,detail)=>{
-        record.recovery?.reject(new StorageContractError('STORAGE_UNAVAILABLE'));this.options.onFailure(runtime,code,detail);
+        record.recovery?.reject(record.recovery.deferUnconfirmed&&detail?.stage==='event'&&detail.eventType==='recovery_snapshot'&&detail.code==='RUNTIME_EVENT_OVERLOADED'
+          ?new RecoveryDeferred('RUNTIME_EVENT_OVERLOADED'):new StorageContractError('STORAGE_UNAVAILABLE'));
+        this.options.onFailure(runtime,code,detail);
         if(record.current?.runtime===runtime&&record.terminalObserved===runtime.attemptId)this.recoverFailed(record,record.current);
       },beforeTerminal:guard=>this.options.beforeTerminal?.(runtime,guard),
       onTerminalCommitted:async(effect,guard)=>{try{await this.options.onTerminalCommitted?.(runtime,effect,guard);}finally{
         if(this.options.runtimes.get(runtime.sessionId)===runtime){
           runtime.isRunning=false;runtime.isStopping=false;runtime.isRecovering=false;
+          runtime.recoveredProcess = null;
+          runtime.finalAnswerItemIds.clear();
           if(runtime.pendingInteractions.size===0)Object.assign(runtime,{turnItems:[],processTimeline:[],currentContent:'',commentaryContent:'',finalAnswerContent:'',
             lastFinalAnswerItemId:null,turnModelSnapshot:null,latestTokenUsage:null,tokenUsage:null});
         }
@@ -119,7 +130,10 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
       send:(content,options)=>{this.assert(current());record.connection!.send(content,options);},
       cancel:()=>control(()=>record.connection!.cancel()),
       respondToInteraction:(id,result)=>control(()=>record.connection!.respondToInteraction(id,result),[...binding.runtime.pendingInteractions.values()].some(p=>p.standalone&&p.request.requestId===id)),
-      ...(record.connection?.steer?{steer:(input:Parameters<NonNullable<EngineConnection['steer']>>[0])=>control(()=>record.connection!.steer!(input))}:{}),
+      ...(record.connection?.steer?{steer:async(input:Parameters<NonNullable<EngineConnection['steer']>>[0])=>{
+        if(!current()||record.terminalObserved===binding.attemptId||binding.runtime.currentTurnId!==input.expectedTurnId)return 'turn_changed';
+        return control(()=>record.connection!.steer!(input));
+      }}:{}),
       close:()=>{
         if(record.retired||record.current!==binding||!this.owned(binding))return;
         this.assert(binding.events.storage.isTerminalCommitted());
@@ -131,7 +145,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     };
   }
   private route(record:Physical,event:Parameters<EventHandler>[0]){
-    if(this.suspended||record.retired)return;
+    if(this.suspended||record.retired||record.recovery?.transportLost)return;
     if(record.externalId&&event.meta.externalSessionId&&event.meta.externalSessionId!==record.externalId)return;
     const idle=record.current;
     const asyncQuestion=(event.payload.type==='item_start'||event.payload.type==='item_complete')&&!!toAsyncQuestionItem(event.payload.item);
@@ -165,6 +179,12 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
       &&['realtime','request_response','process_exit'].includes(event.meta.source))binding=record.current;
     // Uncorrelated turn events cannot be attributed to a newly prepared attempt.
     if(!binding||binding!==record.current||!this.owned(binding))return;
+    if(event.payload.type==='error'){
+      const {phase,code}=event.payload.diagnostic;
+      if(['availability','connect','protocol','close'].includes(phase)&&this.deferStartupTransport(record,binding))return;
+      if(phase==='recovery'&&code==='RESTART_RECOVERY_FAILED'&&this.deferStartupTransport(record,binding,'RECOVERY_READ_FAILED'))return;
+    }
+    if(record.recovery&&['recovery_snapshot','message_complete','error'].includes(event.payload.type))record.recovery.outcomeQueued=true;
     if(['message_complete','turn_complete','error'].includes(event.payload.type)&&['realtime','request_response','process_exit'].includes(event.meta.source))record.terminalObserved=binding.attemptId;
     if(binding.events.storage.health().failed){
       // Terminal transport is only a wake-up. Recovery must read the provider snapshot and durable attempt.
@@ -173,6 +193,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     }
     const selected=binding;
     selected.events.accept(event,async(captured,context)=>{
+      const { processTimeline, turnItems } = selected.runtime;
       const handled=await projectStoredRuntimeMetrics(selected.runtime,captured,context,this.options.stream)
         ||await projectStoredRuntimeNotices(selected.runtime,captured,context,{...this.options.stream,onCompactionCommitted:async()=>{
           try{context.guard.assertCurrent();await this.options.onRuntimeChanged?.(selected.runtime);}catch{/* Counter is committed; synchronization can retry on reconnect. */}
@@ -180,6 +201,12 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
         ||await projectStoredRuntimeInteractions(selected.runtime,captured,context,this.options.registry.get?.(selected.runtime.engine).interactions,this.options.stream)
         ||await projectStoredAsyncQuestion(selected.runtime,captured,context,this.options.stream)
         ||await projectStoredRuntimeStream(selected.runtime,captured,context.guard,this.options.stream);
+      if (handled && (processTimeline !== selected.runtime.processTimeline || turnItems !== selected.runtime.turnItems)) {
+        selected.events.storage.scheduleProcessCheckpoint(
+          () => snapshotRuntimeProcess(selected.runtime),
+          () => console.warn('[Relay:Runtime] TURN_PROCESS_CHECKPOINT_UNCONFIRMED'),
+        );
+      }
       if(!handled)await this.options.onEvent(selected.runtime,captured,context);
         if(['turn_start','server_request','server_request_resolved'].includes(captured.payload.type)
           ||((captured.payload.type==='item_start'||captured.payload.type==='item_complete')&&!!toAsyncQuestionItem(captured.payload.item))){
@@ -192,8 +219,12 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     if(record.recoveryTried||record.recovery||this.suspended||record.retired
       ||this.options.registry.get?.(record.engine).recovery?.restartMode!=='resume')return;
     record.recoveryTried=true;
+    const interrupt=binding.runtime.interruptPromise;
     // Leave the failing callback/queue before retiring its fence. Never cancel or resend the input.
     const work=Promise.resolve().then(async()=>{
+      if(interrupt)await Promise.allSettled([interrupt]);
+      if(binding.events.storage.isTerminalCommitted())return;
+      if(interrupt)record.retirement=work;
       await Promise.allSettled([...record.controls]);
       try{await binding.events.storage.drain();}catch(error){
         if(!(error instanceof RuntimeEventQueueError)||error.code!=='FAILED')throw error;
@@ -207,9 +238,9 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
       try{await binding.events.close();}catch(error){if(!(error instanceof RuntimeEventQueueError)||error.code!=='FAILED')throw error;}
       await Promise.resolve(record.connection?.close());
       this.records.delete(binding.runtime.sessionId);this.options.runtimes.delete(binding.runtime.sessionId);
-      await this.restore(input,true,record.version);
+      await this.restore(input,{recoveryTried:true,previousVersion:record.version});
     });
-    record.retirement=work;
+    if(!interrupt)record.retirement=work;
     this.recoveries.add(work);
     void work.catch(error=>{try{const health=binding.events.storage.health();this.options.onFailure(binding.runtime,'RUNTIME_STORAGE_UNCONFIRMED',{
       sessionId:binding.runtime.sessionId,attemptId:binding.attemptId,connectionId:record.id,stage:'recovery',
@@ -217,9 +248,23 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     });}catch{/* Diagnostic only. */}})
       .finally(()=>{this.recoveries.delete(work);if(record.retirement===work)record.retirement=undefined;});
   }
+  private deferStartupTransport(record:Physical,binding:Binding,code:'ENGINE_UNAVAILABLE'|'RECOVERY_READ_FAILED'='ENGINE_UNAVAILABLE'){
+    const recovery=record.recovery;
+    if(!recovery?.deferUnconfirmed||recovery.outcomeQueued)return false;
+    if(!recovery.transportLost){
+      recovery.transportLost=true;
+      // Finish already accepted storage operations before classifying this as an engine failure.
+      void binding.events.storage.drain().then(
+        ()=>recovery.reject(new RecoveryDeferred(code)),
+        ()=>recovery.reject(new StorageContractError('STORAGE_UNAVAILABLE')),
+      );
+    }
+    return true;
+  }
   private closed(record:Physical){
     if(this.suspended||record.retired||record.closed)return;record.closed=true;
     const binding=record.current;if(!binding||!this.owned(binding))return;
+    if(this.deferStartupTransport(record,binding))return;
     if(binding.events.storage.isTerminalCommitted()){
       record.standalonePending++;
       void binding.events.storage.standaloneEvent(async context=>{
@@ -246,7 +291,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     });
   }
   /** Reconnect/read an accepted attempt without send(). Used at startup or after the old fence drains. */
-  async restore(input:StoredRecoveryTurn,recoveryTried=false,previousVersion=0){
+  async restore(input:StoredRecoveryTurn,{recoveryTried=false,previousVersion=0,deferUnconfirmed=false}={}){
     this.assert(!this.suspended);
     const {claim,payload}=structuredClone(input);
     this.assert(!this.records.has(claim.sessionId)&&!this.preparing.has(claim.sessionId)&&!this.options.runtimes.has(claim.sessionId));
@@ -257,6 +302,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     runtime.isRecovering=true;runtime.recoveryPreviousStatus=input.previousStatus as SessionRuntime['recoveryPreviousStatus'];
     runtime.currentTurnId=input.turnId;runtime.turnStartTime=input.startedAt;runtime.tokenUsage=input.tokenUsage;runtime.latestTokenUsage=input.latestTokenUsage;
     runtime.turnItems=structuredClone(input.asyncQuestions);
+    runtime.recoveredProcess=input.processCheckpoint;
     const record:Physical={id:randomUUID(),engine:claim.engineId,path:payload.session.projectPath,connection:null,closed:false,retired:false,version:previousVersion,
       externalId:payload.session.engineSessionId,turns:new Map(),controls:new Set(),tainted:false,standalonePending:0,recoveryTried};
     runtime.engineConnectionId=record.id;this.options.runtimes.set(claim.sessionId,runtime);this.records.set(claim.sessionId,record);
@@ -272,12 +318,41 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
         return binding;
       }
       let timer:ReturnType<typeof setTimeout>|undefined;
-      const ready=new Promise<void>((resolve,reject)=>{record.recovery={resolve,reject};timer=setTimeout(()=>reject(new StorageContractError('STORAGE_UNAVAILABLE')),15000);});
-      // Own a synchronous connect failure as well as a later timeout.
-      void ready.catch(()=>{});
       try{
-        record.connection=this.connect(record,claim.sessionId,resolveTurnStartPreferences(runtime));
-        runtime.engineConnection=this.facade(record,binding);await ready;
+        try{
+          if(deferUnconfirmed&&this.options.readyForRecovery&&!await this.options.readyForRecovery(claim.engineId))throw new RecoveryDeferred('ENGINE_UNAVAILABLE');
+          this.assert(!this.suspended);
+          const ready=new Promise<void>((resolve,reject)=>{
+            record.recovery={resolve,reject,deferUnconfirmed,outcomeQueued:false,transportLost:false};
+            timer=setTimeout(()=>{
+              const health=binding.events.storage.health();
+              reject(deferUnconfirmed&&!health.failed&&health.pending===0?new RecoveryDeferred('RECOVERY_TIMEOUT'):new StorageContractError('STORAGE_UNAVAILABLE'));
+            },15000);
+          });
+          // Own a synchronous connect failure as well as a later timeout.
+          void ready.catch(()=>{});
+          record.connection=this.connect(record,claim.sessionId,resolveTurnStartPreferences(runtime),payload.browserDesktopAllowed);
+          runtime.engineConnection=this.facade(record,binding);await ready;
+        }catch(error){
+          const deferred=error instanceof RecoveryDeferred?error
+            :error instanceof EngineRegistryError&&error.code==='ENGINE_UNAVAILABLE'&&error.engine===claim.engineId
+              ?new RecoveryDeferred('ENGINE_UNAVAILABLE'):null;
+          if(!deferUnconfirmed||!deferred||this.suspended)throw error;
+          const health=binding.events.storage.health();
+          // Retire callbacks and the connection. The durable attempt and lease still belong to this session.
+          record.retired=true;
+          try{await binding.events.close();}catch(closeError){
+            if(!(closeError instanceof RuntimeEventQueueError)||closeError.code!=='FAILED'||deferred.code!=='RUNTIME_EVENT_OVERLOADED')throw closeError;
+          }
+          await Promise.resolve(record.connection?.close());
+          runtime.engineConnection=null;
+          this.records.delete(claim.sessionId);
+          this.options.onFailure(runtime,'RUNTIME_STORAGE_UNCONFIRMED',{
+            sessionId:claim.sessionId,attemptId:claim.attemptId,connectionId:record.id,stage:'recovery',code:deferred.code,
+            pending:health.pending,bytes:health.bytes,
+          });
+          return null;
+        }
         if(runtime.isStopping&&!binding.events.storage.isTerminalCommitted()){
           const connection=runtime.engineConnection;
           const interrupt=Promise.resolve().then(async()=>{
@@ -337,8 +412,9 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
           this.assert(!released&&!invoked&&!signal.aborted&&!captured.retired&&!captured.tainted&&!captured.standalonePending&&this.owned(selected));
           invoked=true;captured.current=selected;
           if(captured.closed){await this.settleClosed(selected);return;}
+          const preferences=resolveTurnStartPreferences(runtime);
           if(!captured.connection){
-            try{captured.connection=this.connect(captured,claim.sessionId,resolveTurnStartPreferences(runtime));}
+            try{captured.connection=this.connect(captured,claim.sessionId,preferences,payload.browserDesktopAllowed);}
             catch(error){
               // Registry availability checks precede adapter.connect; other throws may be ambiguous.
               if(!(error instanceof EngineRegistryError)||error.engine!==claim.engineId)throw error;
@@ -353,7 +429,9 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
           const content = engineInput ?? payload.message.content;
           const prompt = formatFeishuTurnPrompt(content, { fromFeishu: isFeishuExecutionResource(claim.resourceKey),
             handoff: payload.feishuHandoff, senderDisplayName: payload.feishuSenderDisplayName });
-          runtime.engineConnection.send(prompt,{preferences:resolveTurnStartPreferences(runtime)});
+          runtime.engineConnection.send(prompt,{preferences,...(payload.browserDesktopAllowed
+            ?{desktopBrowser:{targets:browserTargetsFromUserMessage(payload.message.content),
+              ...(browserManualHandoffRequested(payload.message.content)?{manualHandoff:true}:{})}}:{})});
         },
         release:async(state:{invoked:boolean})=>{
           if(released)return;released=true;this.preparing.delete(claim.sessionId);
@@ -389,7 +467,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
       const binding=record.current;if(!binding)throw new StorageContractError('CONFLICT');
       await Promise.allSettled([...record.controls]);
       // Let already accepted evidence commit before invalidating its runtime identity.
-      try{await binding.events.storage.drain();}catch(error){if(!(error instanceof RuntimeEventQueueError)||error.code!=='FAILED'||binding.events.storage.health().pending!==0)throw error;}
+      try{await binding.events.storage.drain({flushProcessCheckpoint:true});}catch(error){if(!(error instanceof RuntimeEventQueueError)||error.code!=='FAILED'||binding.events.storage.health().pending!==0)throw error;}
       record.retired=true;
       try{await binding.events.close();}catch(error){if(!(error instanceof RuntimeEventQueueError)||error.code!=='FAILED'||binding.events.storage.health().pending!==0)throw error;}
       await Promise.resolve(record.connection?.close());

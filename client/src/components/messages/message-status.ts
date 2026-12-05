@@ -1,4 +1,4 @@
-import type { ExecutionStage, MessageOutcome } from '../../generated/relay-contracts';
+import type { ExecutionStage, MessageOutcome, SessionDto } from '../../generated/relay-contracts';
 import { getWaitingStatusLabel, type WaitingStage } from '../../utils/waiting-status.ts';
 import { getSessionStatusPresentation } from '../layout/session-status.ts';
 
@@ -25,7 +25,7 @@ export function getMessageStatusPresentation(
   errorMessage?: string,
   errorCode?: string,
   waitingStage?: WaitingStage,
-  pendingKind?: 'approval' | 'input' | 'mixed' | null,
+  pendingKind?: SessionDto['pending_action_kind'],
   canRespond = true,
 ): MessageStatusPresentation {
   const started = stage !== 'accepted';
@@ -45,6 +45,7 @@ export function getMessageStatusPresentation(
     case 'completed':
       return { label: base.label, tone: 'success' };
     case 'failed':
+      if (errorCode === 'CODEBUDDY_QUOTA_EXHAUSTED') return { label: '积分已用尽', tone: 'danger' };
       if (errorCode === 'CODEX_INIT_FAILED' && /thread\/start 请求超时/.test(errorMessage || '')) {
         return {
           label: '新会话创建超时',

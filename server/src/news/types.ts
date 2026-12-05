@@ -10,6 +10,7 @@ export interface NewsItemInput {
   categoryId: string;
   topicIds: string[];
   entityIds: string[];
+  relatedEntityIds?: string[];
   eventTypeId: string | null;
   language: string | null;
   originalPublisher?: string | null;
@@ -56,4 +57,5 @@ export interface NewsSourceState {
   failureCount: number;
   lastDurationMs: number | null;
   lastFetchedCount: number | null;
+  lastInsertedCount?: number | null;
 }

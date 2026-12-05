@@ -2,9 +2,12 @@ import { PreviewPreferencesPatchSchema } from '../contracts/preview-preferences.
 import { HostingSaveSchema, HostingDeleteSchema } from '../page-hosting/contract.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { TurnProcessSnapshotSchema } from './turn-process-snapshot.js';
 import { MoveSidebarOrderRequestSchema } from '../contracts/index.js';
 import { CreateShareRequestSchema,ThemeSettingsInputSchema,WorkspaceConsoleDashboardDtoSchema,WorkspaceConsoleResponsibilityDtoSchema,CodexAccountSnapshotDtoSchema,ProcessItemDtoSchema,MessageAttachmentDtoSchema,MessageOriginDtoSchema } from '../contracts/index.js';
 import { isSafeEngineDiagnosticCode } from '../engine/diagnostics.js';
+import { tokenConsumptionObservationSchema } from '../engine/token-consumption.js';
+import { stageCodexHistorySchema, commitCodexHistorySchema, openCodeTurnStepsSchema } from './codex-history-contract.js';
 import { NotificationPreferencesPatchSchema } from './notification-preferences-contract.js';
 import { ToolsActionSchema } from './tools-contract.js';
 import { ALLOWED_AVATAR_MIME_TYPES,MAX_AVATAR_BYTES } from '../auth/avatar.js';
@@ -180,7 +183,7 @@ const inputs = {
   'turn.enqueue': z.object({ sessionId: id, attemptId: id, messageId: id, engineId: engine, resourceKey,
     content: z.string(), metadata: object.nullable(), expectedPreferencesRevision: nonnegative,clientIntentDigest:z.string().regex(/^[a-f0-9]{64}$/).optional(),
     origin: z.discriminatedUnion('kind', [z.object({ kind: z.literal('direct') }).strict(),
-      z.object({ kind: z.literal('followup'), followupId: id }).strict(),
+      z.object({ kind: z.literal('followup'), followupId: id, additionalIds: z.array(id).min(1).max(31).optional(), resume: z.literal(true).optional() }).strict(),
       z.object({ kind: z.literal('feishu'), botId: id, tenantKey: id, sequence: z.number().int().positive().safe() }).strict()]),
     draft: z.object({ projectId: id, title: z.string(), titleManuallySet: z.boolean() }).strict().optional(),
     workspaceTaskLink: z.object({ taskId: id, workspacePath: z.string().min(1).max(32768),workspaceId:z.string().min(1).max(128).optional(),connectionScope:z.string().regex(/^(?:[a-f0-9]{64})?$/).optional(),targetRef:z.string().max(128).optional() }).strict().optional(),
@@ -223,6 +226,8 @@ const inputs = {
   'usage.beginSync':z.object({jobId:z.string().uuid(),email:UsageEmailSchema,accountId:z.string().min(1).max(256),untilDay:UsageDaySchema}).strict(),
   'usage.appendSync':z.object({jobId:z.string().uuid(),events:z.array(LocalUsageEventSchema).min(1).max(256)}).strict(),
   'usage.commitSync':z.object({jobId:z.string().uuid()}).strict(),
+  'usage.stageCodexHistory':stageCodexHistorySchema,
+  'usage.commitCodexHistory':commitCodexHistorySchema,
   'usage.rejectSync':z.object({jobId:z.string().uuid()}).strict(),
   'cache.beginSnapshot':z.object({source:z.enum(['responsibility','codex_official']),identityKey:z.string().min(1).max(512).optional()}).strict().refine(value=>value.source==='responsibility'?!!value.identityKey:value.identityKey===undefined),
   'cache.saveSnapshot':z.discriminatedUnion('source',[
@@ -235,6 +240,7 @@ const inputs = {
     duration: z.enum(['one_hour', 'eight_hours', 'permanent']) }).strict().refine((v) => v.scope !== 'project' || v.mode === 'trusted'),
   'approvalTrust.clear': z.object({ scope: z.enum(['project', 'session']), scopeId: id }).strict(),
   'turn.appendFact': z.object({ fact }).strict(),
+  'turn.checkpointProcess': z.object({ sessionId: id, turnId: id, sequence: nonnegative, snapshot: TurnProcessSnapshotSchema }).strict(),
   'turn.projectStarted': z.object({ sessionId: id, factId: id, externalTurnId: id }).strict(),
   'turn.finishFromFact': z.object({ sessionId: id, factId: id, message: z.object({ id, turnId: id, content: z.string(),
     items: z.string().nullable(), metadata: object.nullable(), durationMs: nonnegative.nullable() }).strict() }).strict(),
@@ -244,7 +250,8 @@ const inputs = {
     compactionCount: nonnegative, delivered: z.boolean(), privatePeerIncluded: z.literal(true).optional() }).strict(),
   'turn.bindExternalSession': z.object({ sessionId: id, engineId: engine, expectedExternalSessionId: id.nullable(), externalSessionId: id }).strict(),
   'session.markRead': z.object({ sessionId: id, messageId: id }).strict(),
-  'turn.updateUsage': z.object({ sessionId: id, attemptId: id, usage: object.nullable(),sessionUsage:object.optional() }).strict(),
+  'turn.updateUsage': z.object({ sessionId: id, attemptId: id, usage: object.nullable(), sessionUsage: object.optional(),
+    consumption: z.union([tokenConsumptionObservationSchema, z.object({ steps: openCodeTurnStepsSchema }).strict()]).optional() }).strict(),
   'turn.recordCompaction':z.object({sessionId:id,externalSessionId:id,externalTurnId:id}).strict(),
   'turn.projectInteractions':z.object({sessionId:id,pendingCount:z.number().int().min(0).max(128)}).strict(),
   'turn.prepareAutoResponse':z.object({sessionId:id,interactionId:id,requestDigest:z.string().regex(/^[a-f0-9]{64}$/),responseDigest:z.string().regex(/^[a-f0-9]{64}$/),claimToken:id,kind:z.enum(['command','file','permissions']),standalone:z.literal(true).optional()}).strict(),
@@ -355,6 +362,8 @@ export const CORE_COMMAND_POLICIES = {
   'usage.beginSync':{callers:['user'],confirmation:'commit',afterCommit:'none'},
   'usage.appendSync':{callers:['user'],confirmation:'commit',afterCommit:'none'},
   'usage.commitSync':{callers:['user'],confirmation:'commit',afterCommit:'none'},
+  'usage.stageCodexHistory':{callers:['system'],confirmation:'commit',afterCommit:'none'},
+  'usage.commitCodexHistory':{callers:['system'],confirmation:'commit',afterCommit:'none'},
   'usage.rejectSync':{callers:['user','system'],confirmation:'commit',afterCommit:'none'},
   'cache.beginSnapshot':{callers:['user'],confirmation:'commit',afterCommit:'none'},
   'cache.saveSnapshot':{callers:['user'],confirmation:'commit',afterCommit:'none'},
@@ -376,6 +385,7 @@ export const CORE_COMMAND_POLICIES = {
   'turn.beginStandalone':{callers:['runtime'],confirmation:'commit',afterCommit:'publish'},
   'turn.resolveStandalone':{callers:['runtime'],confirmation:'commit',afterCommit:'publish'},
   'turn.closeStandalone':{callers:['runtime','system'],confirmation:'commit',afterCommit:'publish'},
+  'turn.checkpointProcess': { callers: ['runtime'], confirmation: 'commit', afterCommit: 'none' },
   'turn.prepareRecovery':{callers:['runtime'],confirmation:'commit',afterCommit:'none'},
   'turn.projectRecovered':{callers:['runtime'],confirmation:'commit',afterCommit:'publish'},
   'turn.recordAsyncQuestion':{callers:['runtime'],confirmation:'commit',afterCommit:'publish'},
@@ -407,6 +417,7 @@ export function parseCommandEnvelope(input: unknown, maxBytes = 8 * 1024 * 1024)
     'trash.claimTrashRestore':['maintenance'],'trash.confirmTrashRestore':['maintenance'],'trash.finishSoftDeleteCancel':['maintenance'],
     'themeAsset.bindFiles':['maintenance'],'themeAsset.reject':['maintenance'],'themeAsset.finishFiles':['maintenance'],
     'usage.rejectSync':['maintenance'],
+    'usage.stageCodexHistory':['maintenance'],'usage.commitCodexHistory':['maintenance'],
     'interaction.confirmResponse':['maintenance'],
     'interaction.rejectUnsubmitted':['maintenance'],
     'interaction.projectSubmitted':['maintenance'],

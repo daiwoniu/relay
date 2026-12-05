@@ -22,6 +22,7 @@ const groups = [
   { id:'maintenance',label:'维护',features:['maintenance'],sources:['client/src/components/system/ServiceMaintenanceDialog.tsx','client/src/components/system/EngineMaintenanceDialog.tsx'] },
   { id:'recovery',label:'通知与故障恢复',features:['notifications','connection'],sources:['client/src/hooks/useRelayWebSocket.ts','client/src/components/settings/NotificationSettingsDialog.tsx'] },
   { id:'analytics',label:'访问统计自身',features:['analytics'],sources:['client/src/components/analytics/AnalyticsPage.tsx'] },
+  { id:'ai_usage',label:'AI 用量',features:['ai_usage'],sources:['client/src/components/layout/AdministrationCenter.tsx','client/src/components/ai-usage/AiUsagePage.tsx'] },
   { id:'feishu_admin',label:'飞书管理',features:['feishu_admin'],sources:['client/src/components/feishu-im/FeishuImAdminPage.tsx','client/src/components/feishu-im/FeishuImSettings.tsx','server/src/routes/stored-feishu-im.ts'] },
   { id:'feishu_reply',label:'飞书回复',features:['feishu_reply'],sources:['server/src/integrations/feishu-im/receiver.ts','server/src/integrations/feishu-im/worker.ts'] },
   { id:'turns',label:'回合权威结果',features:['conversation'],sources:['server/src/services/engine-terminal-projection.ts','server/src/ws/stored-assistant-terminal.ts'] },
@@ -76,7 +77,7 @@ export const ANALYTICS_IMPLEMENTATION_EVIDENCE = [
   {source:'client/src/components/chat/MessageList.tsx',ids:['message.load_history','message.scroll_bottom']},
   {source:'client/src/components/messages/InteractionPanel.tsx',ids:['interaction.open','interaction.expand','interaction.collapse']},
   {source:'client/src/stores/chat.ts',ids:['session.open','layout.toggle_sidebar','file_preview.open','file_preview.activate','file_preview.close','file_preview.close_all','file_preview.minimize','file_preview.restore','file_preview.pin','file_preview.unpin']},
-  {source:'client/src/components/layout/RightPanel.tsx',ids:['file_preview.copy_path','file_preview.download','file_preview.mode','file_preview.refresh.result','file_preview.enable_scripts','file_preview.request_scripts','file_preview.cancel_scripts','file_preview.details','file_preview.resize']},
+  {source:'client/src/components/layout/RightPanel.tsx',ids:['file_preview.copy_path','file_preview.download','file_preview.mode','file_preview.refresh.result','file_preview.details','file_preview.resize']},
   {source:'client/src/components/layout/RightPanelContent.tsx',ids:['file_preview.maximize','file_preview.restore','file_preview.open_external']},
   {source:'client/src/components/layout/SpreadsheetPreview.tsx',ids:['file_preview.select_sheet']},
   {source:'client/src/components/layout/ArchivePreview.tsx',ids:['file_preview.browse_archive','file_preview.search_archive']},
@@ -109,9 +110,11 @@ export const ANALYTICS_IMPLEMENTATION_EVIDENCE = [
   {source:'client/src/api/workspace-console.ts',ids:['workbench.refresh','workbench.link_session','workbench.unlink_session']},
   {source:'client/src/api/page-hosting.ts',ids:['hosting.publish','hosting.update','hosting.delete']},
   {source:'client/src/api/engine-concurrency.ts',ids:['composer.cancel_queued']},
-  {source:'client/src/api/news.ts',ids:['news.save_preferences','news_admin.verify_source','news_admin.save_source','news_admin.refresh_source','news_admin.add_item','news_admin.preview_policy','news_admin.save_policy','news_admin.correct_item','news_admin.save_category']},
-  {source:'client/src/components/news/NewsPage.tsx',ids:['news.search','news.filter','news.mode','news.load_more','news.show_rule_matches','news.refresh']},
-  {source:'client/src/components/news/NewsAdminPage.tsx',ids:['news_admin.open','news_admin.section','news_admin.cancel']},
+  {source:'client/src/api/news.ts',ids:['news.save_preferences','news_admin.verify_source','news_admin.save_source','news_admin.save_account','news_admin.open_account_login','news_admin.close_account_login','news_admin.refresh_source','news_admin.add_item','news_admin.preview_policy','news_admin.save_policy','news_admin.correct_item','news_admin.review_item','news_admin.save_category']},
+  {source:'client/src/components/news/NewsPage.tsx',ids:['news.search','news.filter','news.mode','news.load_more','news.show_rule_matches','news.refresh','news.section','news.details','news.translate','news.toggle_translation','news.open_snapshot']},
+  {source:'client/src/components/news/NewsPreferences.tsx',ids:['news.section']},
+  {source:'client/src/components/news/NewsAdminPage.tsx',ids:['news_admin.open','news_admin.section','news_admin.cancel','news_admin.filter','news_admin.sort','news_admin.search','news_admin.load_more','news_admin.open_external']},
+  {source:'client/src/components/news/NewsCollectorAccounts.tsx',ids:['news_admin.section','news_admin.cancel']},
   {source:'client/src/components/tools/ToolsPage.tsx',ids:['tools.close','tools.filter','tools.search','tools.rotate_greeting','tools.change_theme','tools.cancel_job','layout.toggle_wide']},
   {source:'client/src/components/tools/useToolsSettings.ts',ids:['tools.pin','tools.unpin']},
   {source:'client/src/components/tools/LocalTools.tsx',ids:['tools.configure','tools.pause']},
@@ -128,6 +131,8 @@ export const ANALYTICS_IMPLEMENTATION_EVIDENCE = [
   {source:'client/src/components/system/ServiceMaintenanceDialog.tsx',ids:['maintenance.service_restart','maintenance.service_repair']},
   {source:'client/src/api/engine-maintenance.ts',ids:['maintenance.check_version']},
   {source:'client/src/components/analytics/AnalyticsPage.tsx',ids:['analytics.range','analytics.filter','analytics.refresh','analytics.retry','analytics.details','analytics.expand']},
+  {source:'client/src/components/layout/AdministrationCenter.tsx',ids:['ai_usage.open']},
+  {source:'client/src/components/ai-usage/AiUsagePage.tsx',ids:['ai_usage.range','ai_usage.filter','ai_usage.mode','ai_usage.select_day','ai_usage.details','ai_usage.retry','ai_usage.paginate']},
   {source:'client/src/components/analytics/FeatureAnalytics.tsx',ids:['analytics.details','analytics.filter','analytics.expand','analytics.paginate']},
   {source:'client/src/components/analytics/DailyVisitsChart.tsx',ids:['analytics.metric','analytics.mode','analytics.filter','analytics.select_day','analytics.expand']},
   {source:'client/src/components/analytics/AnalyticsSections.tsx',ids:['analytics.expand','analytics.metric','analytics.retry']},
@@ -146,7 +151,7 @@ export const ANALYTICS_IMPLEMENTATION_EVIDENCE = [
   {source:'server/src/routes/stored-account-resources.ts',ids:['workbench.reset_quota.result']},
   {source:'server/src/services/stored-filesystem.ts',ids:['attachments.authorize.result','attachments.create_directory.result','file_preview.authorize.result']},
   {source:'server/src/ws/stored-frontend-commands.ts',ids:['interaction.approve.result','interaction.approve_session.result','interaction.reject.result','interaction.submit_answer.result','interaction.submit_mcp.result']},
-  {source:'server/src/routes/news-admin.ts',ids:['news_admin.verify_source.result','news_admin.save_source.result','news_admin.add_item.result','news_admin.preview_policy.result','news_admin.save_policy.result','news_admin.correct_item.result','news_admin.save_category.result']},
+  {source:'server/src/routes/news-admin.ts',ids:['news_admin.verify_source.result','news_admin.save_source.result','news_admin.save_account.result','news_admin.open_account_login.result','news_admin.close_account_login.result','news_admin.refresh_source.result','news_admin.add_item.result','news_admin.preview_policy.result','news_admin.save_policy.result','news_admin.correct_item.result','news_admin.review_item.result','news_admin.save_category.result']},
   {source:'server/src/routes/news-preferences.ts',ids:['news.save_preferences.result']},
   {source:'server/src/news/stored-news.ts',ids:['news_admin.refresh_source.result']},
   {source:'server/src/system/stored-managed-maintenance.ts',ids:['maintenance.install.result','maintenance.upgrade.result','maintenance.upgrade_and_restart.result','maintenance.restart.result','maintenance.recheck.result']},
@@ -154,7 +159,10 @@ export const ANALYTICS_IMPLEMENTATION_EVIDENCE = [
 const evidence=new Map<string,string>(ANALYTICS_IMPLEMENTATION_EVIDENCE.flatMap(item=>item.ids.map(id=>[id,item.source] as const)));
 // Keep historical event decoding without treating removed UI actions as future work.
 // Keep maintenance.open readable for historical events and older clients.
-const retired = new Set(['maintenance.preview_repair', 'maintenance.apply_repair', 'maintenance.open']);
+const retired = new Set([
+  'maintenance.preview_repair', 'maintenance.apply_repair', 'maintenance.open',
+  'file_preview.authorized_load.result', 'file_preview.enable_scripts', 'file_preview.request_scripts', 'file_preview.cancel_scripts',
+]);
 
 export const ANALYTICS_COVERAGE = groups.map(group => ({
   ...group,
@@ -166,7 +174,7 @@ export const ANALYTICS_EXISTING_COVERAGE = [
   { name:'page_view',status:'existing',source:'client/src/analytics/PageTracker.tsx' },
   { name:'tool_open',status:'existing',source:'client/src/components/tools/ToolsPage.tsx' },
   { name:'tool_action',status:'existing',source:'client/src/components/tools/LocalTools.tsx' },
-  { name:'news_click',status:'existing',source:'client/src/components/news/NewsPage.tsx' },
+  { name:'news_click',status:'existing',source:'client/src/components/news/NewsSnapshotDialog.tsx' },
   { name:'login_result',status:'existing',source:'server/src/stored-http-application.ts' },
   { name:'hosting_document',status:'existing',source:'server/src/stored-http-application.ts' },
 ] as const;
@@ -179,9 +187,10 @@ export const ANALYTICS_OBSERVATION_LIMITS = [
   { id:'continuous_raw_input',status:'excluded',reason:'不采集逐字符输入、滚动、鼠标轨迹或流式token' },
   { id:'stop_confirmation_presentation',status:'excluded',reason:'移动端弹出停止确认时尚未提交，确认时记录停止意图，主动取消时记录取消停止' },
   { id:'analytics_presentation_only',status:'excluded',reason:'统计页的说明浮层、回到顶部及图表悬停或聚焦只改变本地阅读状态；主动选中日期、展开数据和重试沿用既有统计操作' },
-  { id:'file_preview_image_zoom',status:'excluded',reason:'图片缩放滑条、缩放按钮、尺寸预设和平移只改变本地显示比例和位置' },
+  { id:'file_preview_image_zoom',status:'excluded',reason:'文件预览图片和消息内 Mermaid 图表的缩放、尺寸预设、拖动及查看区高度调整只改变本地显示' },
   { id:'file_preview_html_carousel',status:'excluded',reason:'HTML 原型上一方案和下一方案只切换已加载的本地内容，不向预览宿主上报方案内容或交互' },
   { id:'tools_display_controls',status:'excluded',reason:'工具用法和进阶设置的开合、JSON视图、预览设置间跳转只调整已加载内容的展示' },
+  { id:'news_snapshot_presentation',status:'excluded',reason:'关闭快照和操作提示只改变本地展示；快照打开和管理操作沿用各自入口统计' },
   { id:'tools_hourly_weather_automatic',status:'excluded',reason:'天气整点自动重载不计为用户重试，仅在手动重试的请求记录结果' },
   { id:'nonexistent_controls',status:'excluded',reason:'项目文件当前没有筛选/分页，消息计划没有独立展开控件，分享选择没有全选或批量拒绝入口；不为候选清单虚构按钮事件' },
   { id:'feishu_explanatory_tooltips',status:'excluded',reason:'飞书管理的说明图标只展示已有页面说明，悬停、聚焦和触屏显示不计入业务操作' },
@@ -196,6 +205,11 @@ export const ANALYTICS_OBSERVATION_LIMITS = [
 
 // These candidate labels have one existing semantic main point; emitting both would inflate counts.
 export const ANALYTICS_EQUIVALENT_POINTS = [
+  {candidate:'资讯快捷关注、屏蔽和阅读设置规则变更',coveredBy:'news.save_preferences',reason:'共用同一偏好保存请求和后端结果，表单输入及规则内容不进入统计'},
+  {candidate:'资讯来源编辑保存与逐来源启停',coveredBy:'news_admin.save_source',reason:'统一统计来源配置变更，表单或卡片操作均只记录一次提交及结果'},
+  {candidate:'采集来源修改关键词或绑定账号',coveredBy:'news_admin.save_source',reason:'来源编辑一次提交，关键词、账号标识和登录信息不进入统计'},
+  {candidate:'隐藏、恢复或修正资讯后自动完成维护',coveredBy:'news_admin.correct_item',reason:'一次资讯更正包含自动完成维护；独立标记或移回待维护使用标记维护状态操作'},
+  {candidate:'资讯自动刷新、采集状态轮询和定时采集',coveredBy:'资讯版本、调度状态与采集记录',reason:'后台读取和调度不计用户点击，手动采集受理后按实际调度结果统计'},
   {candidate:'访问统计近24小时、今天、自定义起止时间和选中时段',coveredBy:'analytics.range / analytics.expand / analytics.select_day',reason:'应用范围与选中时间段复用既有事件。输入过程和起止时间值不进入埋点，自定义菜单与面板开合沿用展开事件'},
   {candidate:'访问趋势显示或隐藏折线系列',coveredBy:'analytics.filter',reason:'用户主动改变图表显示范围，复用既有筛选事件。重合提示随所选时段更新，不另行采集'},
   {candidate:'操作明细切换每页条数及查看关联记录',coveredBy:'analytics.paginate / analytics.details',reason:'切换每页条数复用分页操作，查看同一次操作的记录复用明细操作。关联数量和失败原因展示不产生额外事件'},

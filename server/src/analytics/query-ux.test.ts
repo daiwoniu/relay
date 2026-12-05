@@ -76,6 +76,18 @@ test('筛选在分页前执行，隐藏系统与统计自身，安全明细不�
   const systemNext=readFeatureAnalytics(db,{range:'all',excludeAdmin:false,metric:'system',includeSystem:true},'actions',system.next,now) as any;assert.equal(systemNext.items.length,21);assert.equal(systemNext.items.find((row:{action:string})=>row.action==='complete').metric,'system');
   const features=readFeatureAnalytics(db,{range:'all',excludeAdmin:false},'features',undefined,now) as any;
   const preview=features.features.find((row:{feature:string})=>row.feature==='file_preview');assert.equal(preview.failures,105);assert.equal(preview.actions,1);assert.equal(preview.results.error,104);
+  const accessOperation=randomUUID();
+  insert('operation_result',{feature:'file_preview',action:'load',surface:'message_file',result:'rejected',operationId:accessOperation,reasonCode:'PREVIEW_ACCESS_REQUIRED'});
+  insert('operation_result',{feature:'file_preview',action:'authorize',surface:'unknown',result:'success',operationId:accessOperation});
+  insert('operation_result',{feature:'file_preview',action:'authorized_load',surface:'preview_toolbar',result:'success',operationId:accessOperation});
+  const afterAccess=readFeatureAnalytics(db,{range:'all',excludeAdmin:false},'features',undefined,now) as any;
+  const previewAfterAccess=afterAccess.features.find((row:{feature:string})=>row.feature==='file_preview');
+  assert.equal(previewAfterAccess.failures,105);
+  assert.equal(previewAfterAccess.results.rejected,1);
+  const accessDetails=readFeatureAnalytics(db,{range:'all',excludeAdmin:false,operationId:accessOperation},'actions',undefined,now) as any;
+  assert.equal(accessDetails.items.length,3);
+  assert.ok(accessDetails.items.every((row:{operationRecordCount:number})=>row.operationRecordCount===3));
+  assert.equal(accessDetails.items.find((row:{action:string})=>row.action==='load').details.reasonCode,'PREVIEW_ACCESS_REQUIRED');
   assert.equal(features.messageSubmits,0);
   insert('feature_action',{feature:'composer',action:'submit',surface:'composer'});
   insert('operation_result',{feature:'composer',action:'submit',surface:'composer',result:'success'});

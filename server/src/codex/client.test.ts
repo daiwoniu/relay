@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { extractCodexRequestConsumption } from './client-turn-facts.js';
 import { WebSocketServer } from 'ws';
 import type { CodexHandshakeStageEvent } from './client.js';
 import { buildFeishuThreadOpenRequest, feishuPermissionProfile } from './client-thread.js';
+import { DESKTOP_ACTION_TOOL, DESKTOP_BROWSER_TOOL, DesktopBrowserTool } from './desktop-browser.js';
+import { DESKTOP_BROWSER_HANDOFF } from '../browser/handoff-guidance.js';
+import { codexInteractionAdapter } from './adapter.js';
+import type { RelayWSMessage } from './protocol.js';
+import { createInteractionItem } from '../ws/frontend-interactions.js';
+import { presentPendingApproval } from '../ws/pending-approvals.js';
 import {
   appendAgentMessageItemText,
   buildAgentMessageGapDiagnostic,
@@ -218,6 +225,116 @@ test('存在历史 threadId 时恢复 thread 并保持 cwd', () => {
     method: 'thread/resume',
     params: { threadId: 'thr_existing', excludeTurns: true, cwd: 'G:\\AI\\relay', config: { 'tools.update_plan.enabled': true } },
   });
+});
+
+test('Windows 旧 Codex thread 通过原生提问补齐桌面操作入口', { skip: process.platform !== 'win32' }, async (t) => {
+  const fresh = buildThreadOpenRequest(null, undefined, null, true);
+  assert.equal(fresh.params.config['features.default_mode_request_user_input'], undefined);
+  assert(fresh.params.dynamicTools.some((tool: { name: string }) => tool.name === DESKTOP_ACTION_TOOL));
+  const server = new WebSocketServer({ port: 0 });
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  const requests: Extract<RelayWSMessage, { type: 'server_request' }>[] = [];
+  const replies = new Map<string, { result?: unknown; error?: unknown }>();
+  const threadId = 'existing', turnId = 'desktop-input-turn';
+  const questions = [{ id: 'relay_desktop_action', header: '扫码登录', question: '用微信扫码，等桌面显示已登录。',
+    isOther: false, isSecret: false, options: [{ label: '继续' }, { label: '取消' }] }];
+  const preferences = { modelId: null, reasoningEffort: null };
+  const scoped = { preferences, desktopBrowser: { targets: [] } };
+  server.on('connection', socket => socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString());
+    if (msg.method === 'initialize' || msg.method === 'config/read') socket.send(JSON.stringify({ id: msg.id, result: {} }));
+    if (msg.method === 'thread/resume') {
+      assert.equal(msg.params.config['features.default_mode_request_user_input'], true);
+      assert.equal('dynamicTools' in msg.params, false);
+      socket.send(JSON.stringify({ id: msg.id, result: { thread: { id: threadId } } }));
+    }
+    if (msg.method === 'turn/start') {
+      const activeTurn = msg.params.input[0].text === '允许宿主操作' ? turnId : 'unscoped-turn';
+      const ask = (id: string, overrides: Record<string, unknown> = {}) => socket.send(JSON.stringify({
+        id, method: 'item/tool/requestUserInput', params: { threadId, turnId: activeTurn, questions, isBlocking: true, ...overrides },
+      }));
+      ask(activeTurn);
+      if (activeTurn === turnId) {
+        ask('wrong-turn', { turnId: 'other' });
+        ask('invalid', { isBlocking: false });
+        ask('cancelled');
+        ask('ordinary', { questions: [{ ...questions[0], id: 'ordinary' }] });
+      }
+      socket.send(JSON.stringify({ id: msg.id, result: { turn: { id: activeTurn } } }));
+    } else if (!msg.method) replies.set(msg.id, msg);
+  }));
+  const connection = createCodexConnection(event => { if (event.type === 'server_request') requests.push(event); },
+    { threadId, wsUrl: `ws://127.0.0.1:${address.port}`, initialTurnOptions: scoped });
+  t.after(() => connection.close());
+  connection.send('允许宿主操作', scoped);
+  await waitFor(() => requests.length === 3 && replies.has('wrong-turn') && replies.has('invalid'));
+  assert(replies.get('wrong-turn')?.error);
+  assert(replies.get('invalid')?.error);
+  const request = requests.find(event => event.requestId === turnId)!;
+  assert.deepEqual(codexInteractionAdapter.normalize(request).snapshot, {
+    title: '扫码登录', message: '在运行 Relay 的 Windows 上操作。用微信扫码，等桌面显示已登录。完成后在 Relay 点「继续」，无法完成可点「取消」。',
+  });
+  assert.equal(codexInteractionAdapter.normalize(request).autoApprovable, false);
+  const item = createInteractionItem(codexInteractionAdapter.normalize(request), request.method);
+  const approval = presentPendingApproval({ sessionId: '11111111-1111-4111-8111-111111111111', sessionTitle: '旧会话', engine: 'codex', item, createdAt: 1 });
+  assert.equal(approval?.title, '扫码登录');
+  assert.equal(approval?.details.method, DESKTOP_BROWSER_HANDOFF);
+  assert.deepEqual(approval?.availableActions, []);
+  assert.equal(codexInteractionAdapter.normalize(requests.find(event => event.requestId === 'ordinary')!).desktopAction, undefined);
+  for (const [id, action, choice] of [[turnId, 'submit', '继续'], ['cancelled', 'cancel', '取消']] as const) {
+    connection.respondToServerRequest(id, codexInteractionAdapter.buildResponse(request, { action }));
+    await waitFor(() => replies.has(id));
+    assert.deepEqual(replies.get(id)?.result, { answers: { relay_desktop_action: { answers: [choice] } } });
+  }
+  connection.send('无权限回合', { preferences });
+  await waitFor(() => replies.has('unscoped-turn'));
+  assert(replies.get('unscoped-turn')?.error);
+  assert.equal(requests.length, 3);
+});
+
+test('Windows 恢复已等待的桌面提问只收原会话原回合的重发请求', { skip: process.platform !== 'win32' }, async (t) => {
+  const server = new WebSocketServer({ port: 0 });
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  const threadId = 'existing-desktop-thread', turnId = 'waiting-desktop-turn';
+  const replies = new Map<string, { result?: unknown; error?: unknown }>();
+  const events: RelayWSMessage[] = [];
+  server.on('connection', socket => socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString());
+    const reply = (result: unknown) => socket.send(JSON.stringify({ id: msg.id, result }));
+    if (msg.method === 'initialize' || msg.method === 'config/read') reply({});
+    if (msg.method === 'thread/resume') {
+      for (const [id, reportedTurnId] of [['original', turnId], ['stale', 'other-turn']]) {
+        socket.send(JSON.stringify({ id, method: 'item/tool/requestUserInput', params: {
+          threadId, turnId: reportedTurnId, isBlocking: true,
+          questions: [{ id: DESKTOP_ACTION_TOOL, header: '扫码登录', question: '扫描桌面二维码。', options: [{ label: '继续' }, { label: '取消' }] }],
+        } }));
+      }
+      reply({ thread: { id: threadId, status: { type: 'active', activeFlags: ['waitingOnUserInput'] } } });
+    }
+    if (msg.method === 'thread/turns/list') reply({ data: [{ id: turnId, status: 'inProgress', items: [] }], nextCursor: null });
+    if (msg.method === 'thread/items/list') reply({ data: [], nextCursor: null });
+    if (!msg.method) replies.set(msg.id, msg);
+  }));
+  const connection = createCodexConnection(event => events.push(event), {
+    threadId, recoverTurnId: turnId, wsUrl: `ws://127.0.0.1:${address.port}`,
+    initialTurnOptions: { preferences: { modelId: null, reasoningEffort: null }, desktopBrowser: { targets: [] } },
+  });
+  t.after(() => connection.close());
+  await waitFor(() => events.some(event => event.type === 'recovery_snapshot') && replies.has('stale'));
+  assert(replies.get('stale')?.error);
+  const requests = events.filter(event => event.type === 'server_request');
+  assert.deepEqual(requests.map(event => event.requestId), ['original']);
+  assert(events.indexOf(requests[0]) < events.findIndex(event => event.type === 'recovery_snapshot'));
+  assert.equal(replies.has('original'), false);
+  connection.respondToServerRequest('original', codexInteractionAdapter.buildResponse(requests[0], { action: 'cancel' }));
+  await waitFor(() => replies.has('original'));
+  assert.deepEqual(replies.get('original')?.result, { answers: { relay_desktop_action: { answers: ['取消'] } } });
 });
 
 test('没有 cwd 时不发送空 cwd 覆盖', () => {
@@ -1726,6 +1843,21 @@ test('提取 Codex thread token usage 的最新上下文占用', () => {
   assert.equal(extractThreadTokenUsage({ tokenUsage: { last: { inputTokens: 1 } } }), null);
 });
 
+test('Codex consumption keeps the last request separate from the thread counter', () => {
+  const params = {
+    turnId: 'active', tokenUsage: {
+      total: { totalTokens: 1800 },
+      last: { inputTokens: 150, cachedInputTokens: 25, outputTokens: 30, reasoningOutputTokens: 10, totalTokens: 180 },
+    },
+  };
+  const usage = extractThreadTokenUsage(params)!;
+  assert.deepEqual(extractCodexRequestConsumption(params, 'active', usage), {
+    source: 'codex_request', turnId: 'active', threadTotal: 1800, ...params.tokenUsage.last,
+  });
+  assert.equal(extractCodexRequestConsumption(params, 'other', usage), undefined);
+  assert.equal(extractCodexRequestConsumption({ ...params, tokenUsage: { last: params.tokenUsage.last } }, 'active', usage), undefined);
+});
+
 test('停止已启动任务时使用 Codex 返回的真实 turn ID 调用 turn/interrupt', async (t) => {
   const server = new WebSocketServer({ port: 0 });
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -2021,6 +2153,182 @@ test('新建 thread 注册 Relay 文件报告工具并只处理精确工具调�
   assert.match(toolResponses.get('report-valid')?.contentItems?.[0]?.text || '', /已登记 1 个文件变更/);
   assert.deepEqual(toolResponses.get('report-unknown'), { contentItems: [], success: false });
   assert.deepEqual(toolResponses.get('report-wrong-namespace'), { contentItems: [], success: false });
+});
+
+test('Relay 桌面浏览器只接受本回合调用，并在用户继续后向 Codex 返回读取结果', async (t) => {
+  const server = new WebSocketServer({ port: 0 });
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  const responses = new Map<string, { success: boolean; contentItems: Array<{ text: string }> }>();
+  let executions = 0;
+  let handoffId: string | number | undefined;
+  let localActionId: string | number | undefined;
+  let exposedToolItem = false;
+  const desktopBrowser = new DesktopBrowserTool(async (target, mode, signal, wait) => {
+    executions++;
+    assert.equal(target.origin, 'https://mp.weixin.qq.com');
+    assert.equal(mode, 'handoff');
+    if (!await wait(signal, 'requested')) return { status: 'cancelled' };
+    return { status: 'read', title: '微信公众平台', text: '原标签页可见正文' };
+  });
+  server.on('connection', socket => {
+    function call(id: string, threadId: string) {
+      socket.send(JSON.stringify({ id, method: 'item/tool/call', params: {
+        threadId, turnId: 'desktop-turn', callId: id, tool: DESKTOP_BROWSER_TOOL, arguments: { mode: 'handoff' },
+      } }));
+    }
+    socket.on('message', raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.method === 'initialize' || message.method === 'config/read') {
+        socket.send(JSON.stringify({ id: message.id, result: {} }));
+      } else if (message.method === 'thread/start') {
+        if (process.platform === 'win32') assert(message.params.dynamicTools.some((tool: { name: string }) => tool.name === DESKTOP_BROWSER_TOOL));
+        socket.send(JSON.stringify({ id: message.id, result: { thread: { id: 'desktop-thread' } } }));
+        call('without-turn', 'desktop-thread');
+      } else if (message.method === 'turn/start') {
+        call('wrong-thread', 'another-thread');
+        call('desktop-result', 'desktop-thread');
+        socket.send(JSON.stringify({ id: message.id, result: { turn: { id: 'desktop-turn' } } }));
+      } else if (typeof message.id === 'string') {
+        responses.set(message.id, message.result);
+        if (message.id === 'desktop-result') {
+          const params = { threadId: 'desktop-thread', turnId: 'desktop-turn', callId: 'local-action', tool: DESKTOP_ACTION_TOOL,
+            arguments: { title: '本机草稿窗口', instructions: '请在 Windows 的遮蔽输入框确认' } };
+          socket.send(JSON.stringify({ method: 'item/started', params: { ...params, item: { id: 'hidden-action', type: 'dynamicToolCall', ...params } } }));
+          socket.send(JSON.stringify({ id: 'local-action', method: 'item/tool/call', params }));
+        }
+      }
+    });
+  });
+  const turnOptions = { preferences: { modelId: null, reasoningEffort: null }, desktopBrowser: { targets: ['https://mp.weixin.qq.com/'], manualHandoff: true as const } };
+  const connection = createCodexConnection(event => {
+    if (event.type === 'server_request' && event.method === DESKTOP_BROWSER_HANDOFF) {
+      if (event.params.title === '本机草稿窗口') localActionId = event.requestId;
+      else handoffId = event.requestId;
+    }
+    if (event.type === 'item_start' && event.item.id === 'hidden-action') exposedToolItem = true;
+  }, { wsUrl: `ws://127.0.0.1:${address.port}`, rpcTimeoutMs: 1000, desktopBrowser, initialTurnOptions: turnOptions });
+  t.after(() => connection.close());
+  connection.send('打开微信公众平台让我接手', turnOptions);
+
+  await waitFor(() => handoffId !== undefined && responses.size === 2);
+  assert.equal(executions, 1);
+  assert.equal(responses.get('without-turn')?.success, false);
+  assert.equal(responses.get('wrong-thread')?.success, false);
+  assert.equal(responses.has('desktop-result'), false);
+  assert.notEqual(handoffId, undefined);
+  const request = { requestId: handoffId!, method: DESKTOP_BROWSER_HANDOFF, params: {} };
+  assert.equal(codexInteractionAdapter.normalize(request).autoApprovable, false);
+  connection.respondToServerRequest(handoffId!, codexInteractionAdapter.buildResponse(request, { action: 'submit' }));
+  await waitFor(() => responses.has('desktop-result'));
+  assert.deepEqual(JSON.parse(responses.get('desktop-result')!.contentItems[0].text), {
+    status: 'read', title: '微信公众平台', text: '原标签页可见正文',
+  });
+  assert.equal(responses.has(handoffId as string), false);
+  await waitFor(() => localActionId !== undefined);
+  assert.equal(exposedToolItem, false);
+  assert.equal(responses.has('local-action'), false);
+  connection.respondToServerRequest(localActionId!, { decision: 'continue' });
+  await waitFor(() => responses.has('local-action'));
+  assert.equal(responses.get('local-action')?.success, true);
+  assert.deepEqual(JSON.parse(responses.get('local-action')!.contentItems[0].text), { status: 'confirmed' });
+});
+
+test('浏览器公开读取直接返回，用户等待中断时撤掉交互且不读页面', async () => {
+  let reads = 0;
+  const target = 'https://example.com/guide';
+  const tool = new DesktopBrowserTool(async (url, mode, signal, wait) => {
+    assert.equal(url.href, target);
+    if (mode === 'handoff' && !await wait(signal, 'requested')) return { status: 'cancelled' };
+    reads++;
+    return { status: 'read', title: '微信公众平台', text: '正文' };
+  });
+  const options = [target, 'https://example.org/'];
+  const noHandoff = () => assert.fail('普通读取不应要求接手');
+  assert.equal((await tool.run([target], { mode: 'handoff' }, noHandoff)).status, 'manual_not_requested');
+  assert.equal((await tool.run(options, { mode: 'read' }, noHandoff)).status, 'target_required');
+  assert.equal((await tool.run(options, { mode: 'read', url: 'https://example.com/another-page' }, noHandoff)).status, 'target_required');
+  assert.equal((await tool.run(options, { mode: 'read', url: target }, noHandoff)).status, 'read');
+  assert.equal((await tool.run([], { mode: 'read' }, noHandoff)).status, 'target_required');
+  let requestId: string | number | undefined;
+  let resolvedId: string | number | undefined;
+  const pending = tool.run([target], { mode: 'handoff' }, event => {
+    if (event.type === 'server_request') requestId = event.requestId;
+    else resolvedId = event.requestId;
+  }, true);
+  assert(requestId);
+  tool.abort();
+  assert.equal((await pending).status, 'cancelled');
+  assert.equal(resolvedId, requestId);
+  assert.equal(reads, 1);
+  assert.throws(() => tool.respond(requestId!, { decision: 'continue' }), /已经结束/);
+});
+
+test('自动接手卡片显示当前站点和实际扫码动作', async () => {
+  const tool = new DesktopBrowserTool(async (_url, mode, signal, wait) => {
+    assert.equal(mode, 'signed_in');
+    return await wait(signal, 'qr_login') ? { status: 'read', title: '公众号后台', text: '内容' } : { status: 'cancelled' };
+  });
+  let requestId: string | number | undefined;
+  const pending = tool.run(['https://mp.weixin.qq.com/'], { mode: 'signed_in' }, event => {
+    if (event.type !== 'server_request') return;
+    requestId = event.requestId;
+    const card = codexInteractionAdapter.normalize({ requestId, method: event.method, params: event.params });
+    assert.equal(card.snapshot.title, '请扫码登录');
+    assert.match(String(card.snapshot.message), /mp\.weixin\.qq\.com.*扫描页面上的登录二维码.*继续/);
+  });
+  assert(requestId);
+  tool.respond(requestId, { decision: 'continue' });
+  assert.equal((await pending).status, 'read');
+});
+
+test('接手卡片发送失败会清理待处理请求', async () => {
+  const tool = new DesktopBrowserTool(async (_url, _mode, signal, wait) => {
+    return await wait(signal, 'requested') ? { status: 'read', title: '页面', text: '内容' } : { status: 'cancelled' };
+  });
+  const targets = ['https://example.com/'];
+  let staleId: string | number | undefined;
+  await assert.rejects(tool.run(targets, { mode: 'handoff' }, event => {
+    staleId = event.requestId;
+    throw new Error('卡片发送失败');
+  }, true), /卡片发送失败/);
+  assert(staleId);
+  assert.throws(() => tool.respond(staleId!, { decision: 'continue' }), /已经结束/);
+
+  const result = await tool.run(targets, { mode: 'handoff' }, event => {
+    tool.respond(event.requestId, { decision: 'continue' });
+  }, true);
+  assert.equal(result.status, 'read');
+});
+
+test('桌面操作使用 Relay 原生待处理交互，不启动浏览器或继承自动授权', async () => {
+  assert(buildThreadOpenRequest(null, undefined, null, true).params.dynamicTools.some((tool: { name: string }) => tool.name === DESKTOP_ACTION_TOOL));
+  assert(!buildThreadOpenRequest(null).params.dynamicTools.some((tool: { name: string }) => tool.name === DESKTOP_ACTION_TOOL));
+
+  const tool = new DesktopBrowserTool(async () => assert.fail('通知用户不能启动浏览器'));
+  let requestId: string | number | undefined;
+  const sample = '0123456789abcdef0123456789abcdef';
+  const waiting = tool.waitForDesktopAction({ title: '请在本机输入密钥', instructions: `在遮蔽输入框填现有 AppSecret。AppSecret=${sample}` }, event => {
+    if (event.type !== 'server_request') return;
+    requestId = event.requestId;
+    const card = codexInteractionAdapter.normalize({ requestId, method: event.method, params: event.params });
+    assert.equal(card.kind, 'user_input');
+    assert.equal(card.autoApprovable, false);
+    assert.match(String(card.snapshot.message), /遮蔽输入框.*继续/);
+    assert(!String(card.snapshot.message).includes(sample));
+  });
+  assert(requestId);
+  assert.equal((await tool.waitForDesktopAction({ title: '另一个窗口', instructions: '请处理这个窗口' }, () => assert.fail('重复产生卡片'))).status, 'busy');
+  tool.respond(requestId, { decision: 'continue' });
+  assert.equal((await waiting).status, 'confirmed');
+
+  let cancelId: string | number | undefined;
+  const cancellation = tool.waitForDesktopAction({ title: '已打开窗口', instructions: '选择现有账号' }, event => { cancelId = event.requestId; });
+  assert(cancelId);
+  tool.respond(cancelId, { decision: 'cancel' });
+  assert.equal((await cancellation).status, 'cancelled');
 });
 
 test('Relay 文件报告工具拒绝缺少版本或无效条目的参数', async (t) => {

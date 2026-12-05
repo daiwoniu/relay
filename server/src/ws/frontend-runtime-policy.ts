@@ -65,10 +65,12 @@ export function resolveInteractionSessionStatus(runtime: Pick<SessionRuntime, 'i
   return runtime.isRecovering ? 'recovering' : 'processing';
 }
 
-export function getPendingActionKind(runtime: Pick<SessionRuntime, 'pendingInteractions'>): 'approval' | 'input' | 'mixed' | null {
-  const kinds = new Set([...runtime.pendingInteractions.values()].map(({ interaction }) =>
-    interaction.kind === 'user_input' || interaction.kind === 'mcp_elicitation' ? 'input' : 'approval'));
-  return kinds.size > 1 ? 'mixed' : kinds.has('input') ? 'input' : kinds.has('approval') ? 'approval' : null;
+export function getPendingActionKind(runtime: Pick<SessionRuntime, 'pendingInteractions'>): NonNullable<SessionDto['pending_action_kind']> | null {
+  const kinds = new Set([...runtime.pendingInteractions.values()].map(({ interaction }) => {
+    if (interaction.desktopAction) return 'desktop';
+    return interaction.kind === 'user_input' || interaction.kind === 'mcp_elicitation' ? 'input' : 'approval';
+  }));
+  return kinds.size > 1 ? 'mixed' : kinds.values().next().value ?? null;
 }
 
 export function presentRuntimeSession(session: SessionDto, runtime?: SessionRuntime): SessionDto {

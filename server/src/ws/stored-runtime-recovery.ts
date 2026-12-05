@@ -20,6 +20,7 @@ export async function projectStoredRecoverySnapshot(runtime:SessionRuntime,snaps
   runtime.currentTurnId=snapshot.turnId;runtime.requestForwarded=true;
   runtime.currentContent=[snapshot.processContent,snapshot.content].filter(Boolean).join('\n\n');
   runtime.commentaryContent=snapshot.processContent??'';runtime.finalAnswerContent=snapshot.content;runtime.lastFinalAnswerItemId=snapshot.finalAnswerItemId??null;
+  runtime.finalAnswerItemIds = new Set(snapshot.finalAnswerItemId ? [snapshot.finalAnswerItemId] : []);
   const restored:SessionRuntime['turnItems']=[];
   for(const source of snapshot.items){
     const questionSource=toAsyncQuestionItem(source);

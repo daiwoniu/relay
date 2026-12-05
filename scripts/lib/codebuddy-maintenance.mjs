@@ -3,22 +3,17 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { buildCommandInvocation, resolveCommand, runCommandSync } from './command.mjs';
+import { CODEBUDDY_QUOTA_MESSAGE, isCodeBuddyQuotaError } from './codebuddy-provider-error.mjs';
 
 export const CODEBUDDY_PACKAGE = '@tencent-ai/codebuddy-code';
 export const CODEBUDDY_QUOTA_EXIT_CODE = 42;
 
 function isCodeBuddyQuotaExceeded(promptResult) {
-  const metadata = promptResult?._meta;
-  const rawError = metadata?.['codebuddy.ai/errorMessage'];
-  let providerError;
-  if (typeof rawError === 'string') {
-    try { providerError = JSON.parse(rawError); } catch {}
-  }
-  return providerError?.data?.category === 'quota' && providerError.data.statusCode === 429;
+  return isCodeBuddyQuotaError(promptResult?._meta?.['codebuddy.ai/errorMessage']);
 }
 
 function codeBuddyProbeFailureMessage(promptResult) {
-  if (isCodeBuddyQuotaExceeded(promptResult)) return 'CodeBuddy 模型额度已用尽（HTTP 429）；请在 CodeBuddy 处理额度后重试';
+  if (isCodeBuddyQuotaExceeded(promptResult)) return CODEBUDDY_QUOTA_MESSAGE;
   const stopReason = typeof promptResult?.stopReason === 'string' ? promptResult.stopReason : 'unknown';
   if (stopReason === 'refusal') return 'CodeBuddy 模型请求被拒绝（stopReason=refusal）';
   return `CodeBuddy readiness 未收到 session/request_permission（stopReason=${stopReason}）`;
@@ -35,7 +30,9 @@ export function codeBuddyProbeExitCode(error) {
 }
 
 export function assertCodeBuddyPromptCompleted(promptResult) {
-  if (promptResult?.stopReason === 'end_turn' && promptResult?._meta?.['codebuddy.ai/outcome'] !== 'FAILED_MODEL_REQUEST') return;
+  if (promptResult?.stopReason === 'end_turn'
+    && promptResult?._meta?.['codebuddy.ai/outcome'] !== 'FAILED_MODEL_REQUEST'
+    && !isCodeBuddyQuotaExceeded(promptResult)) return;
   throw codeBuddyProbeFailure(promptResult);
 }
 
@@ -57,7 +54,7 @@ export function createCodeBuddySetupState(status, readinessOk, readinessFailure 
 }
 
 export function classifyCodeBuddyPermissionProbe(permissionRequested, promptResult) {
-  if (promptResult?.stopReason === 'refusal') throw codeBuddyProbeFailure(promptResult);
+  if (promptResult?.stopReason === 'refusal' || isCodeBuddyQuotaExceeded(promptResult)) throw codeBuddyProbeFailure(promptResult);
   if (permissionRequested) return 'requested';
   throw codeBuddyProbeFailure(promptResult);
 }

@@ -979,7 +979,7 @@ test('native completion does not complete or suppress any linked local delivery'
  assert.equal(viewModel.taskEntryLane(entries.find(e=>e.key==='local:a')),'doing');
  assert.equal(viewModel.taskEntryLane(entries.find(e=>e.key==='local:b')),'completed');
  assert.equal(report.items[0].nativeCompleted,true);
- assert.deepEqual(viewModel.participatedOpenFeishuItems(report,[task('a','doing',['33'])]).map(e=>e.item.workItemId),['33']);
+ assert.deepEqual(viewModel.participatedOpenFeishuItems(report,[task('a','doing',['33'])]),[]);
 });
 
 test('local completion and role names never prove native responsibility complete',()=>{
@@ -997,8 +997,8 @@ test('exact completed delivery may finish personal responsibility after handoff 
  assert.equal(viewModel.personalIssueCompleted(issue,[delivered]),true);
  assert.equal(viewModel.isFinishedProjectIssue(issue),false,'the native defect remains open for acceptance');
  assert.match(viewModel.personalIssueCompletionNotice(issue,[delivered]),/本人本轮交付已完成/);
- for(const changed of [{statusName:'重新打开'},{statusName:'新建'},{updatedAt:'2026-11-20T11:14:00Z'},{updatedAt:null},{actionability:'current'},{currentNodes:['本人当前节点']},{personalSubtasks:[{passed:false}]}])assert.equal(viewModel.personalIssueCompleted({...issue,...changed},[delivered]),false);
- assert.equal(viewModel.personalIssueCompleted(issue,[{...delivered,completedAt:null}]),false);
+ for(const changed of [{statusName:'重新打开'},{statusName:'新建'},{actionability:'current'},{currentNodes:['本人当前节点']},{personalSubtasks:[{passed:false}]},{reasons:['unmapped_role']}])assert.equal(viewModel.personalIssueCompleted({...issue,...changed},[delivered]),false);
+ assert.equal(viewModel.personalIssueCompleted({...issue,updatedAt:null},[{...delivered,completedAt:null}]),true);
  assert.equal(viewModel.personalIssueCompleted(issue,[{...delivered,status:'waiting'}]),false);
  assert.equal(viewModel.personalIssueCompleted(issue,[{...delivered,feishuWorkItemIds:['parent','33'],feishuPrimaryWorkItemId:'parent'}]),false);
  const view=buildWorkspaceConsoleView({...dashboard,tasks:[delivered]},{...responsibility,items:[issue],workbenchItems:[]});

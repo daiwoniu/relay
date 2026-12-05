@@ -35,6 +35,22 @@ export function createAnalyticsRouter(options:{port:CoreStoragePort;service:Anal
     const records=batch.events.map(e=>options.service.record(e,identity,ip,c));
     return options.service.enqueue(records)?c.body(null,204):c.json({error:'统计队列已满'},429);
   });
+  router.get('/api/admin/ai-usage', createRequireStoredUserSession(options.port), async c => {
+    c.header('Cache-Control', 'private, no-store');
+    const principal = c.get('relayStoragePrincipal');
+    if (c.get('relayActor').role !== 'admin' || principal?.kind !== 'user') return c.json({ error: '仅管理员可查看 AI 用量' }, 403);
+    const days = c.req.query('days') ?? '30';
+    if (!['7', '30'].includes(days) || Object.keys(c.req.query()).some(key => key !== 'days')) return c.json({ error: '用量时间范围无效' }, 400);
+    try {
+      return c.json(await options.port.readAiUsage({ principal, days: days === '7' ? 7 : 30 }));
+    } catch (error) {
+      if (error instanceof StorageContractError) {
+        if (error.code === 'FORBIDDEN') return c.json({ error: 'AI 用量查看权限已失效' }, 403);
+        if (error.code === 'PAYLOAD_TOO_LARGE') return c.json({ error: '该区间用量分组过多，请缩短时间范围' }, 413);
+      }
+      return c.json({ error: 'AI 用量暂不可用' }, 503);
+    }
+  });
   router.use('/api/admin/analytics/*',createRequireStoredUserSession(options.port));
   router.get('/api/admin/analytics/quality',c=>{
     c.header('Cache-Control','private, no-store');

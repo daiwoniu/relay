@@ -1,8 +1,13 @@
 import type { EngineTurnFact, EngineTerminalDecision } from '../engine/turn-facts.js';
 import type { EngineId } from '../engine/types.js';
+import type { TokenConsumptionObservation } from '../engine/token-consumption.js';
+import type { OpenCodeHistoryRequest } from './codex-history-contract.js';
+import type { CodexHistoryStage, CodexHistoryCommit } from './codex-history-contract.js';
 import type { AnalyticsStoragePort } from '../analytics/contract.js';
 import type { ApprovalTrustSetting } from '../db/approval-trust.js';
 import type { ApprovalTrustState } from '../services/approval-trust.js';
+
+import type { TurnProcessSnapshot } from './turn-process-snapshot.js';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -50,6 +55,7 @@ export interface InteractionResponseJob {
 /** Private engine preparation projection; paths and engine metadata never go to browser DTOs. */
 export interface StoredClaimedTurn {
   sourceDigest:string;claimedAt:number;
+  browserDesktopAllowed?:true;
   feishuHandoff?:string;
   feishuSenderDisplayName?:string;
   feishuPrivatePeerDisplayName?:string;
@@ -61,6 +67,7 @@ export interface StoredRecoveryTurn {
   claim:QueueClaim;payload:StoredClaimedTurn;turnId:string|null;startedAt:number|null;previousStatus:string;
   tokenUsage:import('../contracts/index.js').TokenUsageDto|null;latestTokenUsage:import('../contracts/index.js').TokenUsageDto|null;
   asyncQuestions:import('../contracts/index.js').ProcessItemDto[];
+  processCheckpoint: TurnProcessSnapshot | null;
 }
 export interface RepairCandidate {
   decisionId: string; sessionId: string; attemptId: string; turnId: string; threadId: string; title: string;
@@ -141,7 +148,7 @@ export interface CoreCommandInputs {
     sessionId: string; attemptId: string; messageId: string; engineId: EngineId; resourceKey: string;
     content: string; metadata: JsonObject | null; expectedPreferencesRevision: number;
     clientIntentDigest?:string;
-    origin: { kind: 'direct' } | { kind: 'followup'; followupId: string }
+    origin: { kind: 'direct' } | { kind: 'followup'; followupId: string; additionalIds?: string[]; resume?: true }
       | { kind: 'feishu'; botId: string; tenantKey: string; sequence: number };
     draft?: { projectId: string; title: string; titleManuallySet: boolean };
     workspaceTaskLink?: { taskId: string; workspacePath: string; workspaceId?:string; connectionScope?:string; targetRef?:string };
@@ -183,6 +190,8 @@ export interface CoreCommandInputs {
   'usage.appendSync':{jobId:string;events:import('../system/codex-local-usage.js').CodexLocalUsageEvent[]};
   'usage.commitSync':{jobId:string};
   'usage.rejectSync':{jobId:string};
+  'usage.stageCodexHistory':CodexHistoryStage;
+  'usage.commitCodexHistory':CodexHistoryCommit;
   'cache.beginSnapshot':{source:ProviderSnapshotSource;identityKey?:string};
   'cache.saveSnapshot':{source:ProviderSnapshotSource;identityKey:string;version:number;value:ProviderSnapshotValue};
   'account.setDefaultProject': { projectId: string };
@@ -208,6 +217,7 @@ export interface CoreCommandInputs {
   'turn.beginStandalone':{sessionId:string;interactionId:string;requestDigest:string;item:import('../contracts/index.js').ProcessItemDto};
   'turn.resolveStandalone':{sessionId:string;interactionId:string;item:import('../contracts/index.js').ProcessItemDto};
   'turn.closeStandalone':{sessionId:string;interactionId:string};
+  'turn.checkpointProcess': { sessionId: string; turnId: string; sequence: number; snapshot: TurnProcessSnapshot };
   'turn.prepareRecovery':{sessionId:string};
   'turn.projectRecovered':{sessionId:string;externalTurnId:string;pendingCount:number;waitingOnInteraction:boolean};
   'turn.recordAsyncQuestion':{sessionId:string;turnId:string;item:import('../contracts/index.js').ProcessItemDto};
@@ -217,7 +227,7 @@ export interface CoreCommandInputs {
     sessionId: string; engineId: EngineId; expectedExternalSessionId: string | null; externalSessionId: string;
   };
   'session.markRead': { sessionId: string; messageId: string };
-  'turn.updateUsage': { sessionId: string; attemptId: string; usage: JsonObject | null; sessionUsage?:JsonObject };
+  'turn.updateUsage': { sessionId: string; attemptId: string; usage: JsonObject | null; sessionUsage?:JsonObject; consumption?:TokenConsumptionObservation | { steps: OpenCodeHistoryRequest[] } };
 }
 
 export interface CoreCommandOutputs {
@@ -313,6 +323,8 @@ export interface CoreCommandOutputs {
   'usage.appendSync':LocalUsageJob;
   'usage.commitSync':LocalUsageJob;
   'usage.rejectSync':LocalUsageJob;
+  'usage.stageCodexHistory':{staged:number};
+  'usage.commitCodexHistory':ReturnType<typeof import('./codex-token-history.js').reconcileCodexTokenHistory>;
   'cache.beginSnapshot':{version:number};
   'cache.saveSnapshot':{version:number;savedAt:number};
   'account.setDefaultProject': { user: PublicUserDto; projectId: string };
@@ -334,6 +346,7 @@ export interface CoreCommandOutputs {
   'turn.beginStandalone':{created:boolean};
   'turn.resolveStandalone':CoreCommandOutputs['interaction.projectSubmitted'];
   'turn.closeStandalone':CoreCommandOutputs['interaction.projectSubmitted'];
+  'turn.checkpointProcess': null;
   'turn.prepareRecovery':{previousStatus:string};
   'turn.projectRecovered':{status:'processing'|'awaiting_action'|'stopping';startedAt:number};
   'turn.recordAsyncQuestion':{open:boolean;inserted:boolean;savedMessage:StoredMessage|null;revision:number;closedItem?:import('../contracts/index.js').ProcessItemDto};
@@ -392,6 +405,7 @@ export interface StorageResponseEnvelope<K extends CoreCommandName> {
 
 /** This core interface is not wired to production; other domain ports are added in their own batches. */
 export interface CoreStoragePort extends AnalyticsStoragePort {
+  readAiUsage(input: { principal: Extract<StoragePrincipal, { kind: 'user' }>; days: import('../analytics/ai-usage-contract.js').AiUsageDays }): Promise<import('../analytics/ai-usage-contract.js').AiUsageReport>;
   readHostedSites(input:{principal:Extract<StoragePrincipal,{kind:'user'}>|{kind:'system';purpose:'recovery'}}|{siteId:string}):Promise<import('../page-hosting/contract.js').HostedSite[]>;
   acceptFeishuInbound(input:import('./native-feishu-im.js').FeishuAccept):Promise<import('./native-feishu-im.js').FeishuAcceptResult>;
   runFeishuWork(input:import('./native-feishu-im.js').FeishuWork):Promise<import('./native-feishu-im.js').FeishuWorkResult>;

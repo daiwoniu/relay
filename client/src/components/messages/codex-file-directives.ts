@@ -6,6 +6,7 @@ export interface CodexFileReferenceData {
   path: string;
   label: string;
   locator?: string;
+  line?: number;
   preferredMode: HtmlPreviewMode;
 }
 
@@ -85,27 +86,34 @@ function getFileName(path: string): string {
   return path.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
-function buildLocator(attributes: Record<string, string>): string | undefined {
+function parseCitationLine(value: string | undefined): number | undefined {
+  if (!/^\d+$/.test(value?.trim() ?? '')) return undefined;
+  const line = Number(value);
+  return Number.isSafeInteger(line) && line > 0 ? line : undefined;
+}
+
+function buildLocator(attributes: Record<string, string>): Pick<CodexFileReferenceData, 'locator' | 'line'> {
   const page = Number.parseInt(attributes.page_number || '', 10);
-  if (Number.isInteger(page) && page > 0) return `第 ${page} 页`;
+  if (Number.isInteger(page) && page > 0) return { locator: `第 ${page} 页` };
 
   const slide = Number.parseInt(attributes.slide_number || '', 10);
   if (Number.isInteger(slide) && slide > 0) {
-    return attributes.label?.trim()
+    const locator = attributes.label?.trim()
       ? `第 ${slide} 张幻灯片 · ${attributes.label.trim()}`
       : `第 ${slide} 张幻灯片`;
+    return { locator };
   }
 
   const sheet = attributes.sheet?.trim();
   if (sheet) {
     const detail = attributes.range?.trim() || attributes.label?.trim();
-    return detail ? `工作表“${sheet}” · ${detail}` : `工作表“${sheet}”`;
+    return { locator: detail ? `工作表“${sheet}” · ${detail}` : `工作表“${sheet}”` };
   }
 
-  const start = Number.parseInt(attributes.line_start || '', 10);
-  const end = Number.parseInt(attributes.line_end || '', 10);
-  if (!Number.isInteger(start) || start <= 0) return undefined;
-  return Number.isInteger(end) && end >= start ? `第 ${start}–${end} 行` : `第 ${start} 行`;
+  const start = parseCitationLine(attributes.line_start);
+  if (start === undefined) return {};
+  const end = parseCitationLine(attributes.line_end);
+  return { line: start, locator: end !== undefined && end >= start ? `第 ${start}–${end} 行` : `第 ${start} 行` };
 }
 
 function isAbsoluteFilePath(filePath: string): boolean {
@@ -159,7 +167,7 @@ export function parseCodexDirective(source: string): CodexFileReferenceData | nu
       kind: 'file',
       path,
       label: getFileName(path),
-      ...(buildLocator(attributes) ? { locator: buildLocator(attributes) } : {}),
+      ...buildLocator(attributes),
       preferredMode: 'source',
     };
   }
@@ -195,6 +203,7 @@ function isCodexFileReferenceData(value: unknown): value is CodexFileReferenceDa
     && typeof candidate.label === 'string'
     && candidate.label.length > 0
     && (candidate.locator === undefined || typeof candidate.locator === 'string')
+    && (candidate.line === undefined || (Number.isSafeInteger(candidate.line) && candidate.line > 0))
     && (candidate.preferredMode === 'source' || candidate.preferredMode === 'visualization');
 }
 

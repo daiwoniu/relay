@@ -6,6 +6,7 @@ import type { StoreWriterProof } from '../storage/store-owner.js';
 import type { NewsSource } from './sources/source-types.js';
 import { StorageContractError } from '../storage/command-boundary.js';
 import type { NewsAnalyticsFact } from './analytics-observation.js';
+import { archiveAssetHeader, serveArchivedAsset } from './snapshot/archive.js';
 type Principal=Extract<StoragePrincipal,{kind:'user'}>;
 type Pending={resolve:(value:any)=>void;reject:(error:Error)=>void;principal:Principal|null;admin:boolean};
 export class StoredNews{
@@ -76,7 +77,16 @@ export class StoredNews{
       }
       const result=await this.rpc<{status:number;headers:Array<[string,string]>;body:ArrayBuffer;facts?:Array<NewsAnalyticsFact&{id:string}>}>({type:'http',url:url.pathname+url.search,method:request.method,origin:request.headers.get('origin'),contentType:request.headers.get('content-type'),analyticsOperationId:request.headers.get('x-relay-analytics-operation'),body,clientId:clientId.slice(0,128)},principal,admin);
       for(const fact of result.facts??[]){try{observe?.(fact);}catch{/* Best effort observation. */}}
-      if(!isPublic)await this.actor(principal,admin);await this.options.assertExclusiveWriter();return new Response(result.body,{status:result.status,headers:result.headers});
+      if(!isPublic)await this.actor(principal,admin);
+      await this.options.assertExclusiveWriter();
+      const headers = new Headers(result.headers);
+      const asset = headers.get(archiveAssetHeader);
+      headers.delete(archiveAssetHeader);
+      if (asset && !isPublic && result.status === 200 && request.method === 'GET'
+        && /^\/api\/news\/snapshots\/[a-f0-9]{32}\/media\/\d{1,2}$/.test(url.pathname)) {
+        return serveArchivedAsset(this.options.root, asset, request.headers.get('range'));
+      }
+      return new Response(result.body,{status:result.status,headers});
     })();
     this.physical.add(work);try{return await work;}finally{this.physical.delete(work);this.activeHttp--;}
   }

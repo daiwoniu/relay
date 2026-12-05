@@ -1,4 +1,5 @@
 import { buildCompletedMessageContentFromItems } from './client-agent-messages.js';
+import { isDesktopActionToolItem } from './desktop-browser.js';
 import { buildProcessTimelineFromTurnItems, type ProcessTimelineEntry } from '../process-timeline.js';
 
 export type RecoveryTurnStatus = 'inProgress' | 'completed' | 'failed' | 'interrupted';
@@ -133,7 +134,8 @@ export function resolveRecoveryTurn(
   expectedTurnId?: string | null,
   activeTurnStartedAt?: number | null,
 ): ResolvedRecoveryTurn {
-  const turn = selectRecoveryTurn(thread, expectedTurnId, activeTurnStartedAt);
+  const selected = selectRecoveryTurn(thread, expectedTurnId, activeTurnStartedAt);
+  const turn = { ...selected, items: selected.items.filter((item) => !isDesktopActionToolItem(item)) };
   const completed = buildCompletedMessageContentFromItems(turn.items);
   return {
     turn,

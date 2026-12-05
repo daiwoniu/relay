@@ -1,27 +1,28 @@
 import { usePreviewPreferences, getEffectivePreviewPreferences } from '../../stores/preview-preferences';
 import PreviewSettings from '../settings/PreviewSettings';
-import { useEffect, useRef, useMemo, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
 import { localAction,featureAction } from '../../analytics/features';
 import { tracker } from '../../analytics/tracker';
 import type { RightPanelTab } from '../../stores/chat';
 import { useChatStore } from '../../stores/chat';
-import { authorizeFile, readFile, readImagePreviewSource, revokeFile } from '../../api/filesystem';
+import { readImagePreviewSource } from '../../api/filesystem';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import FailureNotice from '../ui/FailureNotice';
 import Tooltip from '../ui/Tooltip';
 import { useOverlay } from '../ui/OverlayProvider';
 import { copyToClipboard } from '../../utils/clipboard';
 import { compressImageForPreview } from '../../utils/image-preview';
-import { buildFileMetadataUpdate, buildFilePreviewUpdate, disposeFilePreviewUpdate, getFilePreviewObjectUrl, EMPTY_FILE_PREVIEW_MODES } from './file-preview-state';
+import { buildFilePreviewUpdate, disposeFilePreviewUpdate, getFilePreviewObjectUrl, EMPTY_FILE_PREVIEW_MODES } from './file-preview-state';
 import { ApiError } from '../../api/client';
-import { getFilePreviewView, type FilePreviewView } from './file-preview-view';
+import type { FilePreviewView } from './file-preview-view';
 import { filePreviewRequestManager } from './file-preview-request-manager';
 import { completePreviewOperation, currentPreviewOperationTab, type PreviewOperationState } from './preview-operation-state';
-import { buildForceAccessFailureUpdate, filePreviewFailureReason } from './file-preview-failure';
+import { filePreviewFailureOutcome } from './file-preview-failure';
+import { readOpenedPreviewFile } from './preview-file-access';
+import { generateUUID } from '../../utils/uuid';
 import { downloadPreviewFile } from './file-preview-download';
-import { useTheme } from '../../hooks/useTheme';
 import RightPanelContent, { getFileName } from './RightPanelContent';
-import { shouldUseHtmlVisualization } from './file-preview-lines';
+import { useHtmlPreviewDocument } from './useHtmlPreviewDocument';
 import { resolveCodexFileReferencePathResult } from '../messages/codex-file-directives';
 import {
   RIGHT_PANEL_MAX_WIDTH,
@@ -30,14 +31,7 @@ import {
   getRightPanelWidthFromKey,
   storeRightPanelWidth,
 } from '../../utils/right-panel-width';
-import {
-  buildSandboxedHtmlDocument,
-  buildVisualizationThemeVariables,
-  createHtmlPreviewNonce,
-  HTML_PREVIEW_ANCHOR_MESSAGE,
-  HTML_PREVIEW_HEIGHT_MESSAGE,
-  type VisualizationThemeVariables,
-} from './html-preview-document';
+import { HTML_PREVIEW_ANCHOR_MESSAGE, HTML_PREVIEW_HEIGHT_MESSAGE } from './html-preview-document';
 
 const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'];
 
@@ -81,7 +75,6 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   const panelRef = useRef<HTMLDivElement>(null);
   const htmlIframeRef = useRef<HTMLIFrameElement>(null);
   const htmlPreviewScrollRef = useRef<HTMLDivElement>(null);
-  const { effectiveTheme, appliedSettings, device } = useTheme();
   const setRightPanelWidth = useChatStore((s) => s.setRightPanelWidth);
   const hideRightPanel = useChatStore((s) => s.hideRightPanel);
   const rightPanelPinned = useChatStore((s) => s.rightPanelPinned);
@@ -91,7 +84,6 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   const { closeAllOverlays, closeOverlay, openOverlay } = useOverlay();
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [forceOperations, setForceOperations] = useState<PreviewOperationState>({});
   const [compressOperations, setCompressOperations] = useState<PreviewOperationState>({});
   const downloadRequests = useRef(new Map<string, AbortController>());
   const [downloadStates, setDownloadStates] = useState<Record<string, { busy: boolean; error?: unknown }>>({});
@@ -117,14 +109,11 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
     downloadRequests.current.clear();
   }, []);
   const requestIsCurrent = (tabId: string, generation: number) => filePreviewRequestManager.isCurrent(tabId, generation);
-  const forceLoadingTabId = currentPreviewOperationTab(forceOperations, activeTabId, requestIsCurrent);
   const compressingTabId = currentPreviewOperationTab(compressOperations, activeTabId, requestIsCurrent);
   const [copiedPath, setCopiedPath] = useState(false);
-  const [mobileInfo, setMobileInfo] = useState<'force-access' | 'file-info' | null>(null);
+  const [mobileInfo, setMobileInfo] = useState<'file-info' | null>(null);
   const [htmlPreviewSize, setHtmlPreviewSize] = useState({ tabId: '', height: 320 });
   const htmlPreviewHeight = htmlPreviewSize.tabId === activeTabId ? htmlPreviewSize.height : 320;
-  const [htmlScriptConfirmationOpen, setHtmlScriptConfirmationOpen] = useState(false);
-  const [visualizationTheme, setVisualizationTheme] = useState<VisualizationThemeVariables>({});
   const dragStartX = useRef(0);
   const dragStartWidth = useRef(0);
   const panelWidthRef = useRef(width);
@@ -140,6 +129,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   }, [panelVisible]);
 
   const isOpen = panelVisible;
+  const wasOpen = useRef(isOpen);
   const effectiveWidth = isOpen ? (isMobile || isMaximized ? '100%' : `${width + (settingsOpen ? 290 : 0)}px`) : '0px';
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const downloadError = activeTab ? downloadStates[activeTab.id]?.error : undefined;
@@ -151,9 +141,8 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
     });
   }, [activeTabId]);
   const isHtmlPreview = activeTab?.language === 'html' || activeTab?.language === 'htm';
-  const htmlVisualizationEnabled = Boolean(
-    isHtmlPreview && activeTab && getFilePreviewView(activeTab) === 'preview' && shouldUseHtmlVisualization(activeTab.contentSize, 'visualization'),
-  );
+  const { sandboxedHtmlDocument, images: htmlPreviewImages, pending: htmlPreviewImagesPending } =
+    useHtmlPreviewDocument(isOpen && isHtmlPreview ? activeTab : undefined);
 
   useEffect(() => {
     panelWidthRef.current = width;
@@ -168,21 +157,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
 
   useEffect(() => {
     setMobileInfo(null);
-    setHtmlScriptConfirmationOpen(false);
   }, [activeTabId, panelVisible]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const root = document.documentElement;
-    const updateTheme = () => {
-      const style = window.getComputedStyle(root);
-      setVisualizationTheme(buildVisualizationThemeVariables((name) => style.getPropertyValue(name)));
-    };
-    updateTheme();
-    const observer = new MutationObserver(updateTheme);
-    observer.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-style', 'data-text-scale', 'data-advanced-theme', 'style'] });
-    return () => observer.disconnect();
-  }, [appliedSettings, device, effectiveTheme]);
 
   useEffect(() => {
     const handlePreviewMessage = (event: MessageEvent) => {
@@ -277,30 +252,26 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   }, [closeOverlay, isDragging, updatePanelWidth]);
 
 
-  const sandboxedHtmlDocument = useMemo(() => (
-    isOpen && htmlVisualizationEnabled && activeTab ? buildSandboxedHtmlDocument(activeTab.content, visualizationTheme, {
-      nonce: createHtmlPreviewNonce(),
-      allowUserScripts: activeTab.htmlPreviewScriptsEnabled === true,
-    }) : ''
-  ), [activeTab?.id, activeTab?.content, activeTab?.htmlPreviewScriptsEnabled, htmlVisualizationEnabled, isOpen, visualizationTheme]);
-
-  const handlePreviewView = useCallback((mode: FilePreviewView) => {
+  const handlePreviewView = useCallback((mode: FilePreviewView, previewLine?: RightPanelTab['previewLine']) => {
     if (!activeTab) return;
     if(activeTab.previewView!==mode)tracker.action({feature:'file_preview',action:'mode',surface:'preview_toolbar',mode:mode==='git-diff'?'git_diff':mode==='preview'?'rendered':'source'});
     updateRightPanelTab(activeTab.id, {
       previewView: mode,
+      ...(previewLine ? { previewLine } : {}),
       ...(isHtmlPreview && mode !== 'git-diff' ? { htmlPreviewMode: mode === 'preview' ? 'visualization' as const : 'source' as const } : {}),
     });
   }, [activeTab, isHtmlPreview, updateRightPanelTab]);
 
-  const handleRefresh = useCallback(async (tab: RightPanelTab, preserve = false) => {
-    const report=preserve?()=>false:tracker.captureResult({feature:'file_preview',action:'refresh',surface:'preview_toolbar'});
+  const handleRefresh = useCallback(async (tab: RightPanelTab, mode: 'manual' | 'preferences' | 'restore' = 'manual') => {
+    const preserve = mode === 'preferences';
+    const operationId = mode === 'manual' ? generateUUID() : undefined;
+    const report=operationId?tracker.captureResult({feature:'file_preview',action:'refresh',surface:'preview_toolbar',operationId}):()=>false;
     cancelDownload(tab.id);
     const sourcePath = tab.sourcePath || tab.title;
     // Tabs must retain their original absolute path, even after switching projects.
     const resolution = resolveCodexFileReferencePathResult(sourcePath);
     if (!resolution.ok) {
-      report('error',{reasonCode:'INVALID_INPUT'});
+      report('invalid_input',{reasonCode:'INVALID_INPUT'});
       updateRightPanelTab(tab.id, {
         loading: false, previewError: resolution.reason,
         fileMetadataLoading: false, fileMetadataError: resolution.reason,
@@ -312,13 +283,16 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
     if (preserve) setUpdatingTabs(state => ({ ...state, [tab.id]: request.generation }));
     if (tab.fileAccessToken) filePreviewRequestManager.trackAccessToken(tab.id, request.generation, tab.fileAccessToken);
     if (!preserve) updateRightPanelTab(tab.id, { ...EMPTY_FILE_PREVIEW_MODES, loading: true, fileMetadataLoading: true });
-    void buildFileMetadataUpdate(sourcePath, tab.fileAccessToken, request.signal).then((update) => {
-      if (filePreviewRequestManager.isCurrent(tab.id, request.generation)) updateRightPanelTab(tab.id, update);
-    }).catch(() => undefined);
+    let accessToken = tab.fileAccessToken;
     try {
-      const data = await readFile(sourcePath, tab.fileAccessToken, { signal: request.signal });
-      const update = await buildFilePreviewUpdate(data, sourcePath, tab.fileAccessToken, request.signal);
-      if (!filePreviewRequestManager.isCurrent(tab.id, request.generation) || !updateRightPanelTab(tab.id, update)) {
+      const data = await readOpenedPreviewFile(sourcePath, {
+        tabId: tab.id, request, accessToken, operationId, surface: 'preview_toolbar',
+        revalidate: mode === 'restore',
+        onGrant: (token) => { accessToken = token; },
+        onMetadata: (update) => updateRightPanelTab(tab.id, update),
+      });
+      const update = await buildFilePreviewUpdate(data, sourcePath, accessToken, request.signal);
+      if (!filePreviewRequestManager.isCurrent(tab.id, request.generation) || !updateRightPanelTab(tab.id, { ...update, fileAccessToken: accessToken })) {
         disposeFilePreviewUpdate(update);
         report('cancelled');
         return;
@@ -327,41 +301,45 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
       if(update.previewError)report('error',{reasonCode:'LOAD_FAILED'});
       else report('success');
     } catch (error) {
-      if(request.signal.aborted||!filePreviewRequestManager.isCurrent(tab.id,request.generation))report('cancelled');
-      else report('error',{reasonCode:filePreviewFailureReason(error)});
-      if (!filePreviewRequestManager.isCurrent(tab.id, request.generation)) return;
+      if (!filePreviewRequestManager.isCurrent(tab.id, request.generation)) {
+        report('cancelled');
+        return;
+      }
+      const { result, reasonCode } = filePreviewFailureOutcome(error);
+      report(result, { reasonCode });
       const message = error instanceof ApiError ? error.data?.error || '刷新文件失败' : '刷新文件失败，请重试';
       filePreviewRequestManager.replaceObjectUrls(tab.id, request.generation);
       updateRightPanelTab(tab.id, {
         ...EMPTY_FILE_PREVIEW_MODES, loading: false, content: message, previewError: message,
-        forceAccessAvailable: error instanceof ApiError && error.status === 403 && error.data?.code === 'PATH_NOT_ALLOWED' && error.data?.canForceAccess === true,
+        fileAccessToken: accessToken,
       });
     }
     finally { if (preserve) setUpdatingTabs(state => completePreviewOperation(state, tab.id, request.generation)); }
   }, [updateRightPanelTab, cancelDownload]);
 
+  const preferencesVersion = preferencesUserId + ':' + preferencesRevision;
+  useLayoutEffect(() => {
+    const restoring = isOpen && !wasOpen.current;
+    wasOpen.current = isOpen;
+    if (!restoring || !activeTab || activeTab.loading) return;
+    previewVersions.current.set(activeTab.id, preferencesVersion);
+    void handleRefresh(activeTab, 'restore');
+  }, [isOpen, activeTab, preferencesVersion, handleRefresh]);
+
   useEffect(() => {
     if (!isOpen || !activeTab) return;
-    const version = preferencesUserId + ':' + preferencesRevision;
     const previous = previewVersions.current.get(activeTab.id);
-    if (!preferencesLoaded) {
-      if (previous === undefined) previewVersions.current.set(activeTab.id, version);
+    if (!preferencesLoaded || activeTab.loading) {
+      if (previous === undefined) previewVersions.current.set(activeTab.id, preferencesVersion);
       return;
     }
-    previewVersions.current.set(activeTab.id, version);
-    if (previous !== undefined && previous !== version) void handleRefresh(activeTab, true);
-  }, [isOpen, activeTabId, preferencesUserId, preferencesLoaded, preferencesRevision, handleRefresh]);
+    previewVersions.current.set(activeTab.id, preferencesVersion);
+    if (previous !== undefined && previous !== preferencesVersion) void handleRefresh(activeTab, 'preferences');
+  }, [isOpen, activeTabId, activeTab?.loading, preferencesLoaded, preferencesVersion, handleRefresh]);
   useEffect(() => {
     const ids = new Set(tabs.map(tab => tab.id));
     for (const id of previewVersions.current.keys()) if (!ids.has(id)) previewVersions.current.delete(id);
   }, [tabs]);
-
-  const enableHtmlScripts = useCallback(() => {
-    if (!activeTab || !isHtmlPreview) return;
-    tracker.action({feature:'file_preview',action:'enable_scripts',surface:'preview_toolbar'});
-    updateRightPanelTab(activeTab.id, { htmlPreviewScriptsEnabled: true });
-    setHtmlScriptConfirmationOpen(false);
-  }, [activeTab, isHtmlPreview, updateRightPanelTab]);
 
   const handleDownload = useCallback(async (tab: RightPanelTab) => {
     if (downloadRequests.current.has(tab.id) || !useChatStore.getState().rightPanelTabs.some(item => item.id === tab.id)) return;
@@ -392,57 +370,15 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
 
   const handleCloseTab = useCallback((tab: RightPanelTab) => {
     cancelDownload(tab.id);
-    setForceOperations((state) => completePreviewOperation(state, tab.id));
     setCompressOperations((state) => completePreviewOperation(state, tab.id));
     onCloseTab(tab.id);
   }, [onCloseTab, cancelDownload]);
 
   const handleCloseAllTabs = useCallback(() => {
     for (const id of downloadRequests.current.keys()) cancelDownload(id);
-    setForceOperations({});
     setCompressOperations({});
     closeAllRightPanelTabs();
   }, [closeAllRightPanelTabs, cancelDownload]);
-
-  const handleForceAccess = useCallback(async (tab: RightPanelTab) => {
-    const sourcePath = tab.sourcePath || tab.title;
-    const request = filePreviewRequestManager.begin(tab.id);
-    let authorizedAccessToken: string | undefined;
-    setForceOperations((state) => ({ ...state, [tab.id]: request.generation }));
-    try {
-      const authorization = await authorizeFile(sourcePath, { signal: request.signal });
-      if (!filePreviewRequestManager.trackAccessToken(tab.id, request.generation, authorization.accessToken)) {
-        void revokeFile(authorization.accessToken).catch(() => undefined);
-        return;
-      }
-      authorizedAccessToken = authorization.accessToken;
-      updateRightPanelTab(tab.id, { fileMetadataLoading: true, fileMetadataError: undefined });
-      void buildFileMetadataUpdate(sourcePath, authorization.accessToken, request.signal).then((metadataUpdate) => {
-        if (filePreviewRequestManager.isCurrent(tab.id, request.generation)) {
-          updateRightPanelTab(tab.id, metadataUpdate);
-        }
-      }).catch(() => undefined);
-      const data = await readFile(sourcePath, authorization.accessToken, { signal: request.signal });
-      const update = {
-        ...(await buildFilePreviewUpdate(data, sourcePath, authorization.accessToken, request.signal)),
-        fileAccessToken: authorization.accessToken,
-      };
-      if (!filePreviewRequestManager.isCurrent(tab.id, request.generation)
-        || !updateRightPanelTab(tab.id, update)) {
-        disposeFilePreviewUpdate(update);
-        return;
-      }
-      const objectUrl = getFilePreviewObjectUrl(update);
-      if (objectUrl) {
-        filePreviewRequestManager.trackObjectUrl(tab.id, request.generation, objectUrl);
-      }
-    } catch (err) {
-      if (request.signal.aborted || !filePreviewRequestManager.isCurrent(tab.id, request.generation)) return;
-      updateRightPanelTab(tab.id, buildForceAccessFailureUpdate(err, authorizedAccessToken));
-    } finally {
-      setForceOperations((state) => completePreviewOperation(state, tab.id, request.generation));
-    }
-  }, [updateRightPanelTab]);
 
   const handleCompressedPreview = useCallback(async (tab: RightPanelTab) => {
     const request = filePreviewRequestManager.begin(tab.id, { retainAccessToken: true });
@@ -535,10 +471,11 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
           rightPanelPinned={rightPanelPinned}
           copiedPath={copiedPath}
           mobileInfo={mobileInfo}
-          forceLoadingTabId={forceLoadingTabId}
           compressingTabId={compressingTabId}
           downloading={Boolean(activeTab && downloadStates[activeTab.id]?.busy)}
           isHtmlPreview={isHtmlPreview}
+          htmlPreviewImages={htmlPreviewImages}
+          htmlPreviewImagesPending={htmlPreviewImagesPending}
           sandboxedHtmlDocument={sandboxedHtmlDocument}
           htmlPreviewHeight={htmlPreviewHeight}
           htmlIframeRef={htmlIframeRef}
@@ -551,12 +488,10 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
           setIsMaximized={setIsMaximized}
           onCloseAllTabs={handleCloseAllTabs}
           onCopyPath={(filePath) => void handleCopyPath(filePath)}
-          onForceAccess={(tab) => void handleForceAccess(tab)}
           onDownload={(tab) => void handleDownload(tab)}
           onCompressedPreview={(tab) => void handleCompressedPreview(tab)}
           onPreviewView={handlePreviewView}
           onRefresh={(tab) => void handleRefresh(tab)}
-          onRequestHtmlScripts={() => {featureAction('file_preview','request_scripts','preview_toolbar');setHtmlScriptConfirmationOpen(true);}}
           setMobileInfo={(info) => {if(info==='file-info'&&mobileInfo!==info)featureAction('file_preview','details','preview_toolbar');setMobileInfo(info);}}
         />
 
@@ -576,18 +511,6 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
         tone="danger"
       />
 
-      <ConfirmDialog
-        open={htmlScriptConfirmationOpen}
-        title="确认启用 HTML 脚本"
-        description="脚本可能修改预览内容或访问白名单中的网络资源。只应为你信任的文件启用。"
-        subject={activeTab ? { label: '当前文件', value: getFileName(activeTab.title), detail: activeTab.title } : undefined}
-        impacts={['仅对当前文件标签生效', '关闭标签后自动撤销授权', '预览仍在无同源权限的隔离 iframe 中运行']}
-        notice={{ tone: 'warning', title: '安全提示', description: '来源不明的 HTML 请保持脚本禁用。' }}
-        confirmLabel="启用脚本"
-        onConfirm={enableHtmlScripts}
-        onCancel={() => {featureAction('file_preview','cancel_scripts','preview_toolbar');setHtmlScriptConfirmationOpen(false);}}
-        tone="warning"
-      />
     </>
   );
 }

@@ -1,9 +1,19 @@
 import { resolveCodexFileReferencePathResult } from './codex-file-directives.ts';
 
-export function normalizeMessageFilePath(href: string | undefined): string {
+export const ABSOLUTE_FILE_PATH_PATTERN = /((?:[A-Za-z]:[\\/](?:[^<>:"|?*\s]+[\\/])*(?:[^<>:"|?*\s]+\.[A-Za-z0-9]{1,10}|\.[A-Za-z0-9][A-Za-z0-9._-]{0,63})|\/(?:[^/\s<>]+\/)+(?:[^/\s<>]+\.[A-Za-z0-9]{1,10}|\.[A-Za-z0-9][A-Za-z0-9._-]{0,63}))(?::\d+)?)/g;
+
+export function parseMessageFileTarget(href: string | undefined): { path: string; line?: number } {
   let path = (href ?? '').trim();
   try { path = decodeURIComponent(path); } catch { /* Keep literal percent signs in filenames. */ }
-  return path.replace(/^\/+([A-Za-z]:)/, '$1').replace(/^([A-Za-z]):\/\/+/u, '$1:/').replace(/#.*$/, '').replace(/:\d+$/, '');
+  path = path.replace(/^\/+([A-Za-z]:)/, '$1').replace(/^([A-Za-z]):\/\/+/u, '$1:/').replace(/#.*$/, '');
+  const suffix = /:(\d+)$/.exec(path);
+  if (!suffix) return { path };
+  const line = Number(suffix[1]);
+  return { path: path.slice(0, suffix.index), line: Number.isSafeInteger(line) && line > 0 ? line : undefined };
+}
+
+export function normalizeMessageFilePath(href: string | undefined): string {
+  return parseMessageFileTarget(href).path;
 }
 
 interface PreviewProjectContext {

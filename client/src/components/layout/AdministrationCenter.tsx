@@ -12,6 +12,7 @@ const sections = [
     { icon: 'feishu', label: '飞书管理', href: appPageRoutes.feishu_bots.path },
     { icon: 'pages', label: '页面托管', panel: 'pages' },
     { icon: 'analytics', label: '访问与功能使用', href: appPageRoutes.analytics_admin.path },
+    { icon: 'ai_usage', label: 'AI 用量', href: appPageRoutes.ai_usage_admin.path },
   ] },
   { title: '运行与维护', items: [
     { icon: 'server', label: 'Relay 维护', panel: 'server' },
@@ -37,11 +38,12 @@ export default function AdministrationCenter({ open, mobile, onClose, onSelect }
             <span className="min-w-0 flex-1">{item.label}</span>
             <MenuDestinationIcon external={external} />
           </>;
-          const trackFeishu = () => {
+          const trackOpen = () => {
             if (item.icon === 'feishu') featureAction('feishu_admin', 'open_feishu', 'user_menu');
+            if (item.icon === 'ai_usage') featureAction('ai_usage', 'open', 'user_menu');
           };
           return external
-            ? <a key={item.icon} className="user-menu__item" href={item.href} target="_blank" rel="noopener noreferrer" onClick={trackFeishu} onAuxClick={event => { if (event.button === 1) trackFeishu(); }}>{content}<span className="sr-only">（新标签页打开）</span></a>
+            ? <a key={item.label} className="user-menu__item" href={item.href} target="_blank" rel="noopener noreferrer" onClick={trackOpen} onAuxClick={event => { if (event.button === 1) trackOpen(); }}>{content}<span className="sr-only">（新标签页打开）</span></a>
             : <button key={item.icon} type="button" className="user-menu__item" onClick={() => onSelect(item.panel)}>{content}</button>;
         })}
       </section>)}

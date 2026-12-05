@@ -15,6 +15,7 @@ import {
 import { getDeviceId } from '../../utils/device-id';
 import ApprovalDetails from '../authorization/ApprovalDetails';
 import { getApprovalPresentation } from '../authorization/approval-presentation.ts';
+import { isDesktopHandoff } from '../../../../server/src/browser/handoff-guidance';
 import {
   getInitialInteractionPanelExpanded,
   shouldAutoCollapseInteractionPanel,
@@ -43,41 +44,63 @@ function UserInputBody({ details, answers, setAnswers }: {
   setAnswers: (answers: Record<string, string[]>) => void;
 }) {
   const questions = Array.isArray(details.questions) ? details.questions : [];
+  const prompt = typeof details.message === 'string' ? details.message : '';
   return (
     <div className="interaction-form interaction-form--user-input space-y-4">
-      {questions.length === 0 && <p className="text-xs text-[var(--color-text-secondary)]">Codex 没有提供具体问题，可以提交空回答继续，或取消本次请求。</p>}
+      {prompt && !questions.some((question: any) => question.question === prompt) && (
+        <p className="whitespace-pre-wrap text-xs text-[var(--color-text-secondary)]">{prompt}</p>
+      )}
+      {questions.length === 0 && !prompt && (
+        <p className="text-xs text-[var(--color-text-secondary)]">引擎没有提供具体问题，可以提交空回答继续，或取消本次请求。</p>
+      )}
       {questions.map((question: any, questionIndex: number) => {
-        const options = Array.isArray(question.options) ? question.options : [];
-        const value = answers[question.id]?.[0] || '';
+        const options = Array.isArray(question.options)
+          ? question.options.filter((option: any) => typeof option?.label === 'string') : [];
+        const multiple = question.multiSelect === true;
+        const selected = answers[question.id] ?? [];
+        const optionValue = (option: { label: string; value?: string }) =>
+          details.method === 'interaction/requestUserInput' ? option.value ?? option.label : option.label;
+        const optionValues = new Set(options.map(optionValue));
+        const customValue = selected.find((value) => !optionValues.has(value)) ?? '';
         return (
           <fieldset key={question.id} className="interaction-field space-y-2">
-            <legend className="text-xs font-medium text-[var(--color-text)]">{question.header || question.question}</legend>
+            <legend className="text-xs font-medium text-[var(--color-text)]">
+              {question.header || question.question}{question.required === false ? '（选填）' : ''}
+            </legend>
             {question.header && <p className="text-xs text-[var(--color-text-secondary)]">{question.question}</p>}
             {options.length > 0 && (
               <div className="space-y-1.5">
-                {options.map((option: any) => (
-                  <label key={option.label} className="interaction-choice flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--color-border-light)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-hover)]">
-                    <input
-                      type="radio"
-                      name={`interaction-${question.id}`}
-                      value={option.label}
-                      checked={value === option.label}
-                      onChange={() => setAnswers({ ...answers, [question.id]: [option.label] })}
-                      className="mt-0.5 accent-[var(--color-status-processing)]"
-                    />
-                    <span className="min-w-0 text-xs">
-                      <span className="block font-medium text-[var(--color-text)]">{option.label}</span>
-                      {option.description && <span className="block text-[var(--color-text-tertiary)]">{option.description}</span>}
-                    </span>
-                  </label>
-                ))}
+                {options.map((option: any) => {
+                  const value = optionValue(option);
+                  return (
+                    <label key={option.label} className="interaction-choice flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--color-border-light)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-hover)]">
+                      <input
+                        type={multiple ? 'checkbox' : 'radio'}
+                        name={`interaction-${question.id}`}
+                        value={value}
+                        checked={selected.includes(value)}
+                        onChange={(event) => setAnswers({ ...answers, [question.id]: !multiple
+                          ? [value]
+                          : event.target.checked ? [...selected, value] : selected.filter((entry) => entry !== value) })}
+                        className="mt-0.5 accent-[var(--color-status-processing)]"
+                      />
+                      <span className="min-w-0 text-xs">
+                        <span className="block font-medium text-[var(--color-text)]">{option.label}</span>
+                        {option.description && <span className="block text-[var(--color-text-tertiary)]">{option.description}</span>}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             )}
             {(options.length === 0 || question.isOther) && (
               <input
                 type={question.isSecret ? 'password' : 'text'}
-                value={options.length > 0 && value !== '__other__' && options.some((option: any) => option.label === value) ? '' : value}
-                onChange={(event) => setAnswers({ ...answers, [question.id]: [event.target.value] })}
+                value={customValue}
+                onChange={(event) => setAnswers({ ...answers, [question.id]: [
+                  ...(multiple ? selected.filter((value) => optionValues.has(value)) : []),
+                  ...(event.target.value ? [event.target.value] : []),
+                ] })}
                 enterKeyHint={questionIndex === questions.length - 1 ? 'done' : 'next'}
                 placeholder={options.length > 0 ? '其他答案' : '请输入答案'}
                 className="interaction-control w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
@@ -103,12 +126,14 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
   useFeatureView('interaction',Boolean(effectiveExpanded),'message');
   const wasPendingRef = useRef(pending);
   const kind = String(details.interactionKind || 'unsupported_request');
+  const browserHandoff = isDesktopHandoff(details);
+  const browserWaitEnded = browserHandoff && details.resolvedAction === 'resolved_elsewhere';
   const approvalPresentation = kind === 'command_approval' || kind === 'file_approval' || kind === 'permissions_approval'
     ? getApprovalPresentation({ kind, fallbackTitle: String(details.title || ''), details })
     : null;
   const approvalAvailability = useMemo(() => getApprovalDecisionAvailability(details), [details]);
-  const decisionSourceLabel = getApprovalSourceLabel(details, getDeviceId() || null);
-  const resolvedActionLabel = getApprovalResultLabel(details);
+  const decisionSourceLabel = browserWaitEnded ? null : getApprovalSourceLabel(details, getDeviceId() || null);
+  const resolvedActionLabel = browserWaitEnded ? '等待已结束' : getApprovalResultLabel(details);
   const approvalHasVisibleActions = approvalAvailability.accept
     || approvalAvailability.acceptForSession
     || approvalAvailability.decline;
@@ -128,7 +153,8 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
   const canSubmit = useMemo(() => {
     if (kind !== 'user_input') return true;
     const questions = Array.isArray(details.questions) ? details.questions : [];
-    return questions.every((question: any) => (answers[question.id]?.[0] || '').trim());
+    return questions.every((question: any) =>
+      question.required === false || answers[question.id]?.some((answer) => answer.trim()));
   }, [answers, details.questions, kind]);
 
   useEffect(() => {
@@ -204,7 +230,8 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
         {!pending && details.serverName && <div className="mb-2 text-[11px] text-[var(--color-text-tertiary)]">来源：{String(details.serverName)}</div>}
         {!pending && decisionSourceLabel && <div className="mb-2 text-[11px] text-[var(--color-text-tertiary)]">决定来源：{decisionSourceLabel}</div>}
         {(kind === 'command_approval' || kind === 'file_approval' || kind === 'permissions_approval') && <ApprovalDetails details={details} />}
-        {kind === 'user_input' && <UserInputBody details={details} answers={answers} setAnswers={setAnswers} />}
+        {browserHandoff && <p className="text-xs text-[var(--color-text-secondary)]">{String(details.message || '')}</p>}
+        {kind === 'user_input' && !browserHandoff && <UserInputBody details={details} answers={answers} setAnswers={setAnswers} />}
         {kind === 'mcp_elicitation' && (
           <>
             <McpElicitationForm
@@ -226,7 +253,7 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
           {kind === 'user_input' ? (
             <>
               <button type="button" disabled={submitting} onClick={() => respond('cancel')} className="interaction-action interaction-action--secondary rounded-lg px-3 py-1.5 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]">取消</button>
-              <button type="button" disabled={submitting || !canSubmit} onClick={() => respond('submit', { answers })} className="interaction-action interaction-action--primary rounded-lg bg-[var(--color-text)] px-3 py-1.5 text-xs text-[var(--color-bg)] disabled:opacity-40">提交回答</button>
+              <button type="button" disabled={submitting || !canSubmit} onClick={() => respond('submit', browserHandoff ? undefined : { answers })} className="interaction-action interaction-action--primary rounded-lg bg-[var(--color-text)] px-3 py-1.5 text-xs text-[var(--color-bg)] disabled:opacity-40">{browserHandoff ? '继续' : '提交回答'}</button>
             </>
           ) : kind === 'mcp_elicitation' ? (
             <>

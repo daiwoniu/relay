@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const source = await readFile(new URL('./useRelayWebSocket.ts', import.meta.url), 'utf8');
 const runtimePolicySource = await readFile(new URL('./runtime-snapshot-policy.ts', import.meta.url), 'utf8');
+const chatStoreSource = await readFile(new URL('../stores/chat.ts', import.meta.url), 'utf8');
 
 test('WebSocket Hook 使用重复 subscribe 获取权威快照', () => {
   assert.match(source, /const resyncSession = useCallback/);
@@ -18,11 +19,14 @@ test('processing 空白快照保持已启动阶段', () => {
   assert.match(runtimePolicySource, /hasVisibleProcessPresentation\(input\.processContent, input\.processSteps\)/);
 });
 
-test('最终回复落库后原子收敛消息和临时气泡但保留权威会话转换', () => {
+test('成功和失败的终态消息都原子收敛历史与临时气泡', () => {
   assert.match(
     source,
-    /case 'message_saved':[\s\S]*?store\.applyMessageSaved\([\s\S]*?isAssistantTerminalMessage\(msg\.message\)[\s\S]*?!msg\.message\.isError[\s\S]*?isCurrentSession \|\| isTrackedStreamingSession[\s\S]*?\);/,
+    /case 'message_saved':[\s\S]*?const terminal = isAssistantTerminalMessage\(msg\.message\)[\s\S]*?store\.applyMessageSaved\([\s\S]*?tracksStream && !busy && \(terminal \|\| msg\.message\.isError === true\),[\s\S]*?\);/,
   );
+  const savedBranch = source.slice(source.indexOf("case 'message_saved':"), source.indexOf("case 'session_reads':"));
+  assert.doesNotMatch(savedBranch, /finishStreaming/);
+  assert.match(chatStoreSource, /settleStreaming && disposition !== 'stale' && state\.streaming\.streamingSessionId === sessionId\s*\? \{ streaming: idleStreamingState\(\) \}/);
   const messageCompleteBranch = source.slice(
     source.indexOf("case 'message_complete':"),
     source.indexOf("case 'token_usage':"),

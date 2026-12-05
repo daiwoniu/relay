@@ -1,17 +1,19 @@
 import type { EngineConnection, EngineConnectionOptions } from './adapter.js';
 import type { EngineEventEnvelope } from './events.js';
 
-export const RELAY_HOST_CONTEXT_VERSION = 1;
-function buildRelayHostContext(entryDescription: string) {
+export const RELAY_HOST_CONTEXT_VERSION = 4;
+function buildRelayHostContext(entryDescription: string, desktopGuidance?: string) {
   return [
     '<relay_host_context>',
     '【宿主平台信息：由 Relay 自动附加，非用户输入】',
     `当前对话通过 Relay 平台接入，${entryDescription}。此信息仅用于说明本次对话的宿主平台，不改变你的引擎或模型身份，不新增工具能力或权限，也不修改引擎、会话及项目的既有规则。对话中的“平台”“软件”等指代，应结合用户语境判断。`,
+    ...(desktopGuidance ? [desktopGuidance] : []),
     '</relay_host_context>',
   ].join('\n');
 }
 
-export const RELAY_HOST_CONTEXT = buildRelayHostContext('用户通过 Relay 界面与你交互');
+export const RELAY_HOST_CONTEXT = buildRelayHostContext('用户通过 Relay 界面与你交互，可能正在用手机浏览器',
+  '命令自动获准只表示可以执行，用户可能看不到 Windows 桌面或终端输出。确实必须由用户操作已打开的桌面窗口时，优先用可用的 Relay 原生接手工具或 relay_desktop_action，说明窗口、操作和完成标志，并等待用户确认或取消。如果当前 Codex 会话没有 relay_desktop_action，但可使用阻塞的 request_user_input，则提交单个问题，id 为 relay_desktop_action，header 写窗口或动作，question 写具体步骤和完成标志，选项 label 只用「继续」和「取消」两项，不收集自由输入或凭据。「继续」后核实实际结果，「取消」后回收由你打开的窗口。普通进度用聊天消息。两种交互工具均不可用时，在当前会话明确写出要做的动作和当前停在哪一步；已不需要用户操作时明确告知。凭据只在本机窗口输入。');
 export const FEISHU_HOST_CONTEXT = { version: 2, text: buildRelayHostContext('用户通过飞书聊天与你交互') } as const;
 
 export function readRelayHostContextMarker(raw: unknown, externalSessionId: string | null, compactionCount: number, version: number):

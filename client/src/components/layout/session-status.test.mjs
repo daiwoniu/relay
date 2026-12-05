@@ -44,6 +44,7 @@ test('只有当前结果已读才能收起成功和主动停止，异常仍保�
 test('等待交互展示结合请求类型和操作权限', () => {
   assert.equal(getSessionStatusPresentation('awaiting_action', 'approval').label, '待授权');
   assert.equal(getSessionStatusPresentation('awaiting_action', 'input').label, '待回答');
+  assert.equal(getSessionStatusPresentation('awaiting_action', 'desktop').label, '等待操作');
   assert.equal(getSessionStatusPresentation('awaiting_action', 'mixed').label, '等待操作');
   assert.equal(getSessionStatusPresentation('awaiting_action', 'approval', false).label, '等待会话所有人处理');
 });

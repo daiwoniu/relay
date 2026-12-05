@@ -339,7 +339,7 @@ export default function ProcessFlow({ context, steps, timeline, mode, streaming,
   const activityTitle = specialStatus ? runtimeStatus.label : current ? current.step?.type === 'reasoning' ? '正在分析（引擎已报告）' : `当前：${current.title}` : `${runtimeStatus?.label || '处理中'} · 等待新事件`;
   const activityDetail = runtimeStatus?.state === 'stopping' ? '正在等待引擎确认停止结果。'
     : runtimeStatus?.state === 'recovering' ? '正在恢复连接与执行状态。'
-      : waiting ? '等待用户回答或授权，请使用上方交互面板。'
+      : waiting ? '请查看上方待处理事项。'
         : current ? current.subtitle : terminal && terminal.category !== 'input' ? `最近记录：${terminal.title} · ${terminal.subtitle}；当前未报告下一步。` : '暂未收到新的可展示事件，当前内部步骤未提供。';
   const groupWindow = windows[mode] || { limit: 40 };
   const selectedGroup = groups.findIndex(group => group.nodes.some(node => node.id === context.ui.selectedNodeId || node.children?.some(child => child.id === context.ui.selectedNodeId)));

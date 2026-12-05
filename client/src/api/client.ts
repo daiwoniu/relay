@@ -20,7 +20,7 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions extends RequestInit {
-  analytics?:Omit<AnalyticsFeatureProperties,'result'|'operationId'|'durationMs'>;
+  analytics?:Omit<AnalyticsFeatureProperties,'result'|'durationMs'>;
   notifyUnauthorized?: boolean;
   timeoutMs?: number;
   allowNullJson?: boolean;
@@ -110,11 +110,12 @@ export async function requestJson<T>(input: RequestInfo | URL, options: RequestO
   // Opt-in semantic main points only. No URL/body inference and no response-as-success tracking.
   if(analytics){try{
     const entry=findAnalyticsRegistration('feature_action',analytics.feature,analytics.action);
-    const headers=new Headers(requestOptions.headers??(input instanceof Request?input.headers:undefined)),operationId=entry?.correlated?generateUUID():undefined;
+    const {operationId:correlationId,...properties}=analytics;
+    const headers=new Headers(requestOptions.headers??(input instanceof Request?input.headers:undefined)),operationId=entry?.correlated?(correlationId??generateUUID()):undefined;
     if(operationId)headers.set('x-relay-analytics-operation',operationId);
     if(entry?.outcome==='required'){
-      const captured=tracker.capture();reportLocal=result=>{captured.track('feature_action',{...analytics,result});};
-    }else tracker.action({...analytics,...(operationId?{operationId}:{})});
+      const captured=tracker.capture();reportLocal=result=>{captured.track('feature_action',{...properties,result});};
+    }else tracker.action({...properties,...(operationId?{operationId}:{})});
     requestOptions.headers=headers;
   }catch{/* Telemetry cannot prevent a request. */}}
   const method = (requestOptions.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();

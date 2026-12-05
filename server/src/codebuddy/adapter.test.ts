@@ -434,7 +434,7 @@ test('CodeBuddy 仅按明确容量 metadata 分类，普通业务失败保持 un
   for (const harness of [rateLimited, overloaded]) harness.connection.close();
 });
 
-test('CodeBuddy softFail 时把 codebuddy.ai/errorMessage 原文透传到 originalMessage', async () => {
+test('CodeBuddy 额度耗尽有专用提示，其他软失败保留原诊断', async () => {
   const quota = createHarness();
   await initialize(quota);
   quota.connection.send('触发额度拒绝');
@@ -443,12 +443,14 @@ test('CodeBuddy softFail 时把 codebuddy.ai/errorMessage 原文透传到 origin
     'codebuddy.ai/outcome': 'FAILED_MODEL_REQUEST',
     'codebuddy.ai/errorMessage': '429 额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage',
     'codebuddy.ai/finishReason': 'tool_calls',
+    'codebuddy.ai/cancelReason': 'provider aborted',
   } } });
   await tick();
   const diagnostic = quota.events.find((event) => event.type === 'error')?.diagnostic;
-  assert.ok(diagnostic?.originalMessage, 'softFail 应携带 originalMessage');
-  assert.match(diagnostic!.originalMessage!, /^429 额度已用尽/);
-  assert.match(diagnostic!.originalMessage!, /FAILED_MODEL_REQUEST/);
+  assert.equal(diagnostic?.code, 'CODEBUDDY_QUOTA_EXHAUSTED');
+  assert.equal(diagnostic?.retryable, false);
+  assert.match(diagnostic?.userMessage ?? '', /账号积分已用尽/);
+  assert.equal(diagnostic?.originalMessage, undefined);
 
   const noErrorMessage = createHarness();
   await initialize(noErrorMessage);
@@ -463,6 +465,99 @@ test('CodeBuddy softFail 时把 codebuddy.ai/errorMessage 原文透传到 origin
   assert.equal(fallback?.originalMessage, 'PROVIDER_OVERLOADED · stop');
 
   for (const harness of [quota, noErrorMessage]) harness.connection.close();
+});
+
+test('CodeBuddy JSON-RPC 的 429 积分耗尽和普通限流保留不同结果', async () => {
+  for (const category of ['quota', 'rate_limit']) {
+    const h = createHarness();
+    try {
+      await initialize(h);
+      h.connection.send('测试模型拒绝');
+      await tick();
+      h.transport.receive({ jsonrpc: '2.0', id: 3, error: {
+        code: -32003, message: 'Model request failed', data: {
+          statusCode: 429, category, ...(category === 'quota' ? { code: 14018 } : {}),
+        },
+      } });
+      await tick();
+      const diagnostic = h.events.find(event => event.type === 'error')?.diagnostic;
+      assert.equal(diagnostic?.code === 'CODEBUDDY_QUOTA_EXHAUSTED', category === 'quota');
+    } finally {
+      h.connection.close();
+    }
+  }
+});
+
+test('CodeBuddy steer 将纯文本绑定当前 prompt，拒绝旧轮和不确定回执', async () => {
+  const h = createHarness();
+  try {
+    await initialize(h);
+    h.connection.send('开始长任务');
+    await tick();
+    const request = h.transport.sent.find(message => message.method === 'session/prompt')!;
+    const requestId = (request.params as { _meta: Record<string, string> })._meta['codebuddy.ai/conversationRequestId']!;
+    assert.match(requestId, /^[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$/);
+    const turn = h.events.find(event => event.type === 'turn_start')!;
+    const input = { expectedTurnId: turn.turnId, messageId: 'relay-followup', content: '补充要求' };
+    const steer = h.connection.steer!;
+    assert.equal(await steer({ ...input, expectedTurnId: 'old-turn' }), 'turn_changed');
+    assert.equal(h.transport.sent.some(message => message.method === 'session/steer'), false);
+    const accept = steer(input);
+    const sent = h.transport.sent.at(-1)!;
+    assert.equal(sent.method, 'session/steer');
+    assert.deepEqual(sent.params, {
+      sessionId: 'cb-session',
+      expectedRequestId: requestId,
+      clientUserMessageId: input.messageId,
+      contentBlocks: [{ type: 'text', text: input.content }],
+    });
+    h.transport.receive({ jsonrpc: '2.0', id: sent.id, result: { steered: true, ownerRequestId: requestId } });
+    assert.equal(await accept, 'accepted');
+    for (const [kind, owner] of [
+      ['user_message_chunk', requestId],
+      ['agent_message_chunk', requestId],
+      ['agent_message_chunk', 'old-request'],
+    ]) h.transport.receive({ jsonrpc: '2.0', method: 'session/update', params: {
+      sessionId: 'cb-session',
+      update: { sessionUpdate: kind, content: { type: 'text', text: `${kind}:${owner}` },
+        _meta: { 'codebuddy.ai/conversationRequestId': owner } },
+    } });
+    assert.deepEqual(h.events.filter(event => event.type === 'delta').map(event => event.content), [`agent_message_chunk:${requestId}`]);
+
+    for (const reason of ['idle', 'stale'] as const) {
+      const rejected = steer(input);
+      h.transport.receive({ jsonrpc: '2.0', id: h.transport.sent.at(-1)!.id, result: { steered: false, reason } });
+      assert.equal(await rejected, 'turn_changed');
+    }
+    const unsupported = steer(input);
+    h.transport.receive({ jsonrpc: '2.0', id: h.transport.sent.at(-1)!.id, error: { code: -32601, message: 'Method not found' } });
+    assert.equal(await unsupported, 'unsupported');
+    const ambiguous = steer(input);
+    h.transport.receive({ jsonrpc: '2.0', id: h.transport.sent.at(-1)!.id, result: { steered: true, ownerRequestId: 'different-turn' } });
+    await assert.rejects(ambiguous, /CODEBUDDY_STEER_OWNER_UNCONFIRMED/);
+    const unknownReason = steer(input);
+    h.transport.receive({ jsonrpc: '2.0', id: h.transport.sent.at(-1)!.id, result: { steered: false, reason: 'unknown' } });
+    await assert.rejects(unknownReason, /CODEBUDDY_STEER_RESULT_UNCONFIRMED/);
+    assert.equal(h.transport.sent.filter(message => message.method === 'session/prompt').length, 1);
+  } finally {
+    h.connection.close();
+  }
+});
+
+test('CodeBuddy steer 回执超时保留未确认结果，原 prompt 继续运行', async () => {
+  const h = createHarness(null, 50);
+  try {
+    await initialize(h);
+    h.connection.send('执行中');
+    await tick();
+    const turn = h.events.find(event => event.type === 'turn_start')!;
+    const input = { expectedTurnId: turn.turnId, messageId: 'timed-out', content: '补充' };
+    await assert.rejects(h.connection.steer!(input), { name: 'JsonRpcTimeoutError', method: 'session/steer' });
+    assert.equal(h.events.some(event => event.type === 'error'), false);
+    assert.equal(h.transport.sent.filter(message => message.method === 'session/prompt').length, 1);
+  } finally {
+    h.connection.close();
+  }
 });
 
 test('session/load 的历史 replay 不进入 Relay 事件，实时事件正常进入', async () => {

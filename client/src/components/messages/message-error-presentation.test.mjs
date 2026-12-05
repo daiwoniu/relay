@@ -46,6 +46,10 @@ test('三个引擎已定义错误码覆盖人性化描述', () => {
     description: 'Codex 使用额度已达到限制。',
     suggestion: '请检查额度后稍后重新发送。',
   });
+  assert.deepEqual(getMessageErrorGuidance('CODEBUDDY_QUOTA_EXHAUSTED', undefined, { safeToRetry: true }), {
+    description: '当前 CodeBuddy 账号没有可用积分。',
+    suggestion: '请查看 CodeBuddy 的「套餐与用量」，等积分恢复后再发送。',
+  });
   assert.deepEqual(getMessageErrorGuidance('RESTART_RECOVERY_FAILED'), {
     description: '恢复重启前的任务失败。',
     suggestion: '请打开原会话查看已保留的结果，必要时重新发送。',

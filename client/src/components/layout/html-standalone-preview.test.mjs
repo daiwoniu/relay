@@ -17,7 +17,7 @@ test('独立预览使用完整视口，保留原样式且不注入主题和高�
   assert.doesNotMatch(document, /relay-preview-measure|postMessage|color-scheme|font-size-base/);
 });
 
-test('独立预览沿用文件脚本授权，保留同源隔离和网络限制', () => {
+test('独立预览直接运行脚本，保留同源隔离和网络限制', () => {
   const content = '<script>window.test = 1</script><meta http-equiv="refresh" content="0;url=https://example.com">';
   const wrapper = buildStandaloneHtmlPreview(content, 'x');
   const document = innerDocument(wrapper);
@@ -25,13 +25,9 @@ test('独立预览沿用文件脚本授权，保留同源隔离和网络限制',
   assert.doesNotMatch(wrapper, /allow-same-origin/);
   assert.match(document, /default-src 'none'/);
   assert.doesNotMatch(document, /http-equiv="refresh"/);
-  const nonce = document.match(/script-src 'nonce-([a-f0-9]+)'/)?.[1];
-  assert.ok(nonce);
-  assert.match(document, new RegExp(`<script nonce="${nonce}">[^<]+viz-carousel`));
-  assert.doesNotMatch(document, /script-src[^;]*'unsafe-inline'/);
-  const authorized = innerDocument(buildStandaloneHtmlPreview(content, 'x', true));
-  assert.match(authorized, /script-src 'unsafe-inline'/);
-  assert.doesNotMatch(authorized, /script-src 'nonce-/);
+  assert.match(document, /script-src 'unsafe-inline'/);
+  assert.match(document, /<script>window\.test = 1<\/script>/);
+  assert.match(document, /<script>[^<]+viz-carousel/);
 });
 
 test('标题和 srcdoc 无法逃逸到外层文档', () => {
@@ -41,4 +37,15 @@ test('标题和 srcdoc 无法逃逸到外层文档', () => {
   assert.equal((wrapper.match(/<iframe /g) || []).length, 1);
   assert.doesNotMatch(wrapper, /<script>/);
   assert.match(wrapper, /&lt;\/title&gt;/);
+});
+
+test('新标签页复用已准备的本地和 HTTPS 图片', () => {
+  const wrapper = buildStandaloneHtmlPreview('<img src="./cover.png">', 'x', {
+    inline: [[['./cover.png'], 'data:image/png;base64,eA==']],
+    origins: ['https://images.example'],
+  });
+  const document = innerDocument(wrapper);
+  assert.match(document, /img-src[^;]*https:\/\/images\.example/);
+  assert.match(document, /data:image\/png;base64,eA==/);
+  assert.doesNotMatch(wrapper, /allow-same-origin/);
 });

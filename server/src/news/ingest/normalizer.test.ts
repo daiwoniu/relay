@@ -34,6 +34,13 @@ test('社区来源仅丢弃明显无关内容，未知但有 AI 线索保留', (
   assert.equal(isLikelyAi({ sourceId: source.id, baseUrl: source.url, rawUrl: '/b', title: 'A new bicycle route', description: null, rawPublishedAt: null }, community), false);
 });
 
+test('小红书允许管理员配置的具体词命中标题或摘录', () => {
+  const xiaohongshu: NewsSource = { ...source, kind: 'xiaohongshu_search', keywords: ['人形机器人'] };
+  const candidate = { sourceId: source.id, baseUrl: source.url, rawUrl: '/note', title: '双足步态展示', rawPublishedAt: null };
+  assert.equal(isLikelyAi({ ...candidate, description: '这是一段人形机器人的步态演示' }, xiaohongshu), true);
+  assert.equal(isLikelyAi({ ...candidate, description: null }, xiaohongshu), false);
+});
+
 test('国内模型品牌报道可采集并标注主体', () => {
   const now = Date.parse('2026-10-16T10:00:00Z');
   const candidate = { sourceId: source.id, baseUrl: source.url, rawUrl: '/kimi-update', title: 'Kimi 新版本上线', description: null, rawPublishedAt: now };
@@ -41,6 +48,44 @@ test('国内模型品牌报道可采集并标注主体', () => {
   const normalized = normalizeCandidate(candidate, source, now);
   assert.deepEqual(normalized.entityIds, ['kimi']);
   assert.equal(normalized.eventTypeId, 'update');
+});
+
+test('按文章内容分栏并区分发布方、对比对象和正文提及', () => {
+  const item = normalizeCandidate({
+    sourceId: source.id, baseUrl: source.url, rawUrl: '/ergo', rawPublishedAt: null,
+    title: '亚马逊发布开放权重 AI 模型 Ergo，宣称比 Kimi K3.1 Pro 更快',
+    description: '模型已在 Hugging Face 上线，改善 AI 推理成本。',
+  }, source, Date.now());
+  assert.equal(item.categoryId, 'models_products');
+  assert.equal(item.eventTypeId, 'release');
+  assert.deepEqual(item.entityIds, ['amazon']);
+  assert.deepEqual(item.relatedEntityIds, ['huggingface', 'kimi']);
+  assert.deepEqual(item.topicIds, ['inference']);
+});
+
+test('官方论文、项目版本与媒体合作报道使用不同事件类型', () => {
+  const now = Date.now();
+  const candidate = { sourceId: source.id, baseUrl: source.url, rawUrl: 'https://arxiv.org/abs/2611.41906',
+    title: 'A new optimization algorithm', description: null, rawPublishedAt: now };
+  const paper = normalizeCandidate(candidate, source, now);
+  assert.deepEqual([paper.categoryId, paper.eventTypeId], ['research', 'research']);
+  const version = normalizeCandidate({ ...candidate, rawUrl: 'https://github.com/openai/openai-python/releases/tag/v3.61.0', title: 'v3.61.0' }, source, now);
+  assert.deepEqual([version.categoryId, version.eventTypeId], ['open_source', 'release']);
+  const partnership = normalizeCandidate({ ...candidate, rawUrl: '/partnership', title: 'OpenAI and AWS expand partnership at re:Invent' }, source, now);
+  assert.deepEqual([partnership.categoryId, partnership.eventTypeId, partnership.entityIds], ['industry', 'partnership', ['openai', 'amazon']]);
+});
+
+test('模型揭晓和正式开放进入发布，泄露与研究发现沿用各自口径', () => {
+  const now = Date.now();
+  const classify = (title: string) => normalizeCandidate({
+    sourceId: source.id, baseUrl: source.url, rawUrl: '/ergo', title, description: null, rawPublishedAt: now,
+  }, source, now);
+  for (const title of ['AWS Reveals Open-Weight Model Ergo', 'Amazon Ergo open weight foundation model is now available on Amazon Bedrock']) {
+    const item = classify(title);
+    assert.deepEqual([item.categoryId, item.eventTypeId, item.entityIds], ['models_products', 'release', ['amazon']]);
+  }
+  assert.equal(classify('Leak reveals Amazon’s next model').eventTypeId, null);
+  assert.equal(classify('New study reveals how Claude’s model behaves').eventTypeId, 'research');
 });
 
 test('英文版本号附中文官方说明仍标记为中文可读', () => {

@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import {
   buildCodePreviewMarkdown,
   buildPreviewLineNumbers,
+  hasPreviewLine,
   isLargeCodePreview,
   MAX_HIGHLIGHTED_PREVIEW_BYTES,
   MAX_PREVIEW_LINE_NUMBERS,
@@ -34,6 +35,13 @@ test('文件预览行号兼容空内容及 LF、CRLF、CR 换行', () => {
 
 test('超过行号上限时停止生成大字符串', () => {
   assert.equal(buildPreviewLineNumbers('\n'.repeat(MAX_PREVIEW_LINE_NUMBERS)), null);
+});
+
+test('定位兼容混合换行和隐藏行号的大文件，忽略越界行号', () => {
+  assert.equal(hasPreviewLine('one\r\ntwo\rthree\n', 4), true);
+  assert.equal(hasPreviewLine('one\r\ntwo\rthree\n', 5), false);
+  assert.equal(hasPreviewLine('\n'.repeat(MAX_PREVIEW_LINE_NUMBERS), MAX_PREVIEW_LINE_NUMBERS + 1), true);
+  assert.equal(hasPreviewLine('one', 0), false);
 });
 
 test('代码预览为正文选择安全围栏并保持单一代码块', () => {

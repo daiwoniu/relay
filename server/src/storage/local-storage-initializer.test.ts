@@ -11,6 +11,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { initializeLocalStorage } from './local-storage-initializer.js';
 import { NativeStore } from './native-store.js';
 import { initializeNewsMetadataSchema } from '../news/storage/news-repository-core.js';
+import { newsMigrationRequired } from '../news/storage/native-news-migrations.js';
 import type { NewsDatabase } from '../news/storage/news-storage-driver.js';
 
 const schema=fs.readFileSync(new URL('./application-schema-v1.sql',import.meta.url),'utf8');
@@ -27,6 +28,57 @@ function legacy(filename:string){
   db.prepare('UPDATE users SET avatar_data=? WHERE id=?').run(Buffer.from([0,1,255]),'owner');db.close();
 }
 const digest=(filename:string)=>createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
+const newsSchemaDigest=(db:DatabaseSync)=>createHash('sha256').update(JSON.stringify(
+  db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all())).digest('hex');
+
+test('published news metadata v1 upgrades snapshots with a verified backup and keeps existing rows',async()=>{
+  const f=fixture();
+  try{
+    const initial=await initializeLocalStorage(f.filename);await initial.owner.release();
+    const filename=path.join(f.root,'news','news.db'),db=new DatabaseSync(filename);
+    db.exec("INSERT INTO news_sources (id,payload) VALUES ('existing','retained'); DROP TABLE news_snapshots");
+    db.prepare('UPDATE _relay_news_migrations SET version=1,script_digest=?,schema_digest=?')
+      .run('46e109188622ff5e441b80d419d206b9af4050d19eb8469914d8384029daf391',newsSchemaDigest(db));
+    assert.throws(()=>newsMigrationRequired(db,'metadata',false),/NEWS_MIGRATION_REQUIRED/);
+    db.close();
+    const upgraded=await initializeLocalStorage(f.filename);
+    try{
+      assert.equal(upgraded.action,'current');assert.equal(upgraded.backups.length,1);
+      const saved=new DatabaseSync(filename,{readOnly:true});
+      try{
+        assert.equal(saved.prepare('SELECT version FROM _relay_news_migrations').get()?.version,2);
+        assert.equal(saved.prepare("SELECT payload FROM news_sources WHERE id='existing'").get()?.payload,'retained');
+        assert.equal(saved.prepare("SELECT name FROM sqlite_master WHERE name='news_snapshots'").get()?.name,'news_snapshots');
+      }finally{saved.close();}
+      const backup=new DatabaseSync(upgraded.backups[0],{readOnly:true});
+      try{
+        assert.equal(backup.prepare('SELECT version FROM _relay_news_migrations').get()?.version,1);
+        assert.equal(backup.prepare("SELECT name FROM sqlite_master WHERE name='news_snapshots'").get(),undefined);
+      }finally{backup.close();}
+    }finally{await upgraded.owner.release();}
+    const repeated=await initializeLocalStorage(f.filename);
+    try{assert.equal(repeated.action,'current');assert.deepEqual(repeated.backups,[]);}finally{await repeated.owner.release();}
+  }finally{f.cleanup();}
+});
+
+test('pre-journal news metadata adds snapshots without changing existing rows',async()=>{
+  const f=fixture();
+  try{
+    const initial=await initializeLocalStorage(f.filename);await initial.owner.release();
+    const filename=path.join(f.root,'news','news.db'),db=new DatabaseSync(filename);
+    db.exec("INSERT INTO news_sources (id,payload) VALUES ('existing','retained'); DROP TABLE news_snapshots; DROP TABLE _relay_news_migrations");
+    db.close();
+    const upgraded=await initializeLocalStorage(f.filename);
+    try{
+      assert.equal(upgraded.backups.length,1);
+      const saved=new DatabaseSync(filename,{readOnly:true});
+      try{
+        assert.equal(saved.prepare('SELECT version FROM _relay_news_migrations').get()?.version,2);
+        assert.equal(saved.prepare("SELECT payload FROM news_sources WHERE id='existing'").get()?.payload,'retained');
+      }finally{saved.close();}
+    }finally{await upgraded.owner.release();}
+  }finally{f.cleanup();}
+});
 
 test('published Native v1 upgrades workspace links with one verified backup and no repeated migration',async()=>{
   const f=fixture();

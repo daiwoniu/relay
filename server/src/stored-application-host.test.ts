@@ -27,6 +27,7 @@ test('Native host owns before build, activates explicitly, and retains ownership
     assert.equal(host.status,'prepared');assert.deepEqual(events,[]);assert.equal((await host.app.request('/api/health')).status,503);
     assert.equal((await host.activate()).restored,0);
     assert.equal(host.status,'ready');assert.deepEqual(events,['recover','resume']);assert.equal((await host.app.request('/api/health')).status,200);
+    assert.equal(host.app.routes.some(({path})=>/^\/api\/admin\/wechat(?:\/|$)/.test(path)),false);
     await assert.rejects(host.close(),/physical closer unconfirmed/);assert.equal(host.status,'closing');
     await assert.rejects(StoreOwner.acquire(f.filename),/CONFLICT/);
     assert.ok(await fs.stat(f.filename+'.relay-owner'));

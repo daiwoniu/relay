@@ -10,7 +10,8 @@ const require = createRequire(import.meta.url);
 const entry = fileURLToPath(new URL('./RightPanel.tsx', import.meta.url));
 const boundaries = {
   '../../stores/chat': 'store', '../ui/ConfirmDialog': 'ui', '../ui/Tooltip': 'ui',
-  '../ui/OverlayProvider': 'overlay', '../../hooks/useTheme': 'theme',
+  '../ui/OverlayProvider': 'overlay',
+  './useHtmlPreviewDocument': 'html-preview-hook',
   './RightPanelContent': 'content', './html-preview-document': 'html',
   './file-preview-request-manager': 'requests',
   '../settings/PreviewSettings': 'ui', '../../stores/preview-preferences': 'preferences',
@@ -18,8 +19,12 @@ const boundaries = {
 const bundle = (await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'cjs',
   jsx: 'automatic', write: false, external: ['react', 'react/jsx-runtime', 'react-dom'],
   plugins: [{ name: 'component-boundaries', setup(build) {
-    build.onResolve({ filter: /.*/ }, args => args.importer.replaceAll('\\', '/') === entry.replaceAll('\\', '/') && boundaries[args.path]
-      ? { path: `fixture:${boundaries[args.path]}`, external: true } : undefined);
+    build.onResolve({ filter: /.*/ }, args => {
+      const importer = args.importer.replaceAll('\\', '/');
+      const forPanel = importer === entry.replaceAll('\\', '/');
+      const forPreviewAccess = importer.endsWith('/preview-file-access.ts') && args.path === './file-preview-request-manager';
+      if ((forPanel || forPreviewAccess) && boundaries[args.path]) return { path: `fixture:${boundaries[args.path]}`, external: true };
+    });
   } }],
 })).outputFiles[0].text;
 
@@ -57,10 +62,10 @@ function harness(t) {
     'fixture:store': { useChatStore }, 'fixture:ui': { __esModule: true, default: () => null },
     'fixture:content': { __esModule: true, default: Content, getFileName: p => p.split('/').pop() },
     'fixture:overlay': { useOverlay: () => ({ closeAllOverlays() {}, closeOverlay() {}, openOverlay() {} }) },
-    'fixture:theme': { useTheme: () => ({ effectiveTheme: 'light', appliedSettings: {}, device: 'desktop' }) },
+    'fixture:html-preview-hook': { useHtmlPreviewDocument: () => ({ sandboxedHtmlDocument: '', pending: false }) },
     'fixture:requests': { filePreviewRequestManager: requests },
     'fixture:preferences': { usePreviewPreferences: selector => selector(preferences), getEffectivePreviewPreferences: () => ({ image: { maxDimension: 2048, qualityPercent: 82 } }) },
-    'fixture:html': { buildSandboxedHtmlDocument: () => '', buildVisualizationThemeVariables: () => ({}), createHtmlPreviewNonce: () => 'nonce' },
+    'fixture:html': {},
   };
   const compiled = { exports: {} };
   new Function('require', 'module', 'exports', bundle)(name => name === 'react' ? hooks : fixtures[name] || require(name), compiled, compiled.exports);
@@ -135,6 +140,68 @@ test('a preview opened before preference bootstrap is refreshed when saved non-d
   refresh.resolve(Response.json({ type: 'text', content: 'saved preference preview', language: 'txt', size: 24 }));
   await h.settle(); await h.settle();
   assert.equal(h.tab.content, 'saved preference preview');
+});
+
+test('explicit refresh automatically loads a file outside project roots using its single-file grant', async t => {
+  const h = harness(t);
+  h.render().onRefresh(h.tab);
+  h.pending[0].resolve(Response.json({ error: '项目外文件', code: 'PATH_NOT_ALLOWED', canForceAccess: true }, { status: 403 }));
+  await h.settle();
+  assert.equal(h.pending[1].url, '/api/filesystem/authorize-file');
+  h.pending[1].resolve(Response.json({ ok: true, accessToken: 'temporary-file-token' }));
+  await h.settle();
+  assert.match(h.pending[2].url, /\/read\?.*accessToken=temporary-file-token/);
+  h.pending[2].resolve(Response.json({ type: 'text', content: 'external preview', language: 'txt', size: 16 }));
+  await h.settle();
+  assert.equal(h.tab.content, 'external preview');
+  assert.equal(h.tab.fileAccessToken, 'temporary-file-token');
+  assert.equal(h.tab.loading, false);
+  assert.match(h.pending[3].url, /\/metadata\?.*accessToken=temporary-file-token/);
+});
+
+test('closing a preview during authorization revokes the late grant without reading the file', async t => {
+  const h = harness(t);
+  h.render().onRefresh(h.tab);
+  h.pending[0].resolve(Response.json({ error: '项目外文件', code: 'PATH_NOT_ALLOWED', canForceAccess: true }, { status: 403 }));
+  await h.settle();
+  const grant = h.pending[1];
+  assert.equal(grant.url, '/api/filesystem/authorize-file');
+  h.render().onCloseTab(h.tab);
+  grant.resolve(Response.json({ ok: true, accessToken: 'late-file-token' }));
+  await h.settle();
+  assert.deepEqual(h.pending.slice(2).map(({ url }) => url), ['/api/filesystem/revoke-file']);
+  assert.equal(h.store.rightPanelTabs.length, 0);
+});
+
+test('background settings refresh cannot acquire a new file grant', async t => {
+  const h = harness(t);
+  h.render();
+  h.preferences.revision = 1;
+  h.render();
+  const read = h.pending.find(({ url }) => url.includes('/read?'));
+  read.resolve(Response.json({ error: '项目外文件', code: 'PATH_NOT_ALLOWED', canForceAccess: true }, { status: 403 }));
+  await h.settle();
+  assert.equal(h.pending.some(({ url }) => url.endsWith('/authorize-file')), false);
+  assert.equal(h.tab.fileAccessToken, undefined);
+});
+
+test('settings arriving during an explicit open wait for its grant instead of canceling it', async t => {
+  const h = harness(t);
+  h.render().onRefresh(h.tab);
+  const firstRead = h.pending[0];
+  h.preferences.revision = 1;
+  h.render();
+  assert.equal(firstRead.signal.aborted, false);
+  assert.equal(h.pending.length, 1);
+  firstRead.resolve(Response.json({ error: '项目外文件', code: 'PATH_NOT_ALLOWED', canForceAccess: true }, { status: 403 }));
+  await h.settle();
+  h.pending[1].resolve(Response.json({ ok: true, accessToken: 'temporary-file-token' }));
+  await h.settle();
+  h.pending[2].resolve(Response.json({ type: 'text', content: 'external preview', language: 'txt', size: 16 }));
+  await h.settle();
+  h.render();
+  assert.match(h.pending.at(-1).url, /\/read\?.*accessToken=temporary-file-token/);
+  assert.equal(h.pending.filter(({ url }) => url.endsWith('/authorize-file')).length, 1);
 });
 
 test('the actual panel prevents duplicate in-flight downloads and exposes failure without changing content', async t => {

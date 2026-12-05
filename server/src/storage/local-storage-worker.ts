@@ -10,6 +10,7 @@ import { applyNewsMigration, newsMigrationRequired } from '../news/storage/nativ
 import type { NewsDatabase } from '../news/storage/news-storage-driver.js';
 import type { LocalStorageResult } from './local-storage-initializer.js';
 import { nativeQueries } from './native-queries.js';
+import { TURN_PROCESS_CHECKPOINT_SQL } from './turn-process-checkpoint.js';
 import { PREVIEW_PREFERENCES_SCHEMA_SQL } from '../contracts/preview-preferences.js';
 import { TOOLS_SCHEMA_SQL } from './tools-contract.js';
 import { FEISHU_IM_BINDINGS_SQL, FEISHU_IM_GROUPS_SQL, FEISHU_IM_RECEIPTS_SQL, FEISHU_IM_REPLY_FILES_SQL, FEISHU_IM_RUNTIME_SQL, FEISHU_IM_SCHEMA_SQL, FEISHU_IM_SETTINGS_SQL, FEISHU_IM_USER_ACCESS_SQL } from './native-feishu-im.js';
@@ -20,6 +21,8 @@ import { hashPassword } from '../auth/password.js';
 import { assertStorageRuntime } from '../../../scripts/lib/storage-runtime.mjs';
 import { ensureAdminAuditTable, needsAdminAuditTableUpgrade } from '../db/admin-audit.js';
 import { ensureUserProfileColumns, MODEL_DEFAULT_PROFILE_COLUMNS } from '../db/user-profile.js';
+import { migrateTokenConsumptionSchema, tokenConsumptionNeedsMigration, TOKEN_CONSUMPTION_SCHEMA_SQL } from './native-token-consumption.js';
+import { CODEX_HISTORY_STAGE_SQL } from './native-codex-history.js';
 
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const schema = fs.readFileSync(new URL('./application-schema-v1.sql', import.meta.url), 'utf8');
@@ -27,11 +30,12 @@ const assertOwner = () => assertWorkerWriter(workerData.proof);
 const has = (db: DatabaseSync, name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 
 /** Compare existing business rows inside the migration transaction, before committing any change. */
-function contents(db: DatabaseSync, ignoreModelDefaults = false) {
+function contents(db: DatabaseSync, ignoreModelDefaults = false, ignoreNewsSnapshots = false) {
   const hash = createHash('sha256');
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,7)<>'_relay_' ORDER BY name").all();
   for (const table of tables) {
     const name = String(table.name);
+    if (ignoreNewsSnapshots && name === 'news_snapshots') continue;
     const columns = db.prepare(`PRAGMA table_info(${quote(name)})`).all().map(row => String(row.name))
       .filter(column=>(name!=='workspace_console_links'||!['workspace_id','connection_scope','target_ref'].includes(column))
         && (!ignoreModelDefaults||name!=='users'||!MODEL_DEFAULT_PROFILE_COLUMNS.some(([field])=>field===column)));
@@ -73,14 +77,14 @@ async function makeBackup(db: DatabaseSync, filename: string, backups: string[],
   try { fs.fsyncSync(handle); } finally { fs.closeSync(handle); }
   backups.push(target);
 }
-function transaction(db: DatabaseSync, migrate: () => void, expectedContents: string | null, ignoreModelDefaults = false) {
+function transaction(db: DatabaseSync, migrate: () => void, expectedContents: string | null, ignoreModelDefaults = false, ignoreNewsSnapshots = false) {
   assertOwner();
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000');
   if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') throw Error('STORAGE_WAL_REQUIRED');
   db.exec('BEGIN IMMEDIATE');
   try {
     migrate(); check(db);
-    if (expectedContents !== null && contents(db, ignoreModelDefaults) !== expectedContents) throw Error('STORAGE_MIGRATION_CONTENT_CHANGED');
+    if (expectedContents !== null && contents(db, ignoreModelDefaults, ignoreNewsSnapshots) !== expectedContents) throw Error('STORAGE_MIGRATION_CONTENT_CHANGED');
     assertOwner(); db.exec('COMMIT');
   } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
 }
@@ -140,6 +144,11 @@ async function initialize() {
     }
     // Additive business schema upgrade; historical Native support migration SQL stays immutable.
     const bridge = nativeQueries(db);
+    if (!has(db, 'turn_process_checkpoints')) {
+      if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
+      transaction(db, () => db.exec(TURN_PROCESS_CHECKPOINT_SQL), null);
+      if (action === 'current') action = 'migrated';
+    }
     const userColumns = new Set(bridge.all('PRAGMA table_info(users)').map(row=>String(row.name)));
     if (MODEL_DEFAULT_PROFILE_COLUMNS.some(([name])=>!userColumns.has(name))) {
       const before = contents(db, true);
@@ -167,6 +176,20 @@ async function initialize() {
     if (!has(db, 'analytics_events')) {
       if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
       transaction(db, () => db.exec(ANALYTICS_SCHEMA_SQL), null);
+      if (action === 'current') action = 'migrated';
+    }
+    const hasTokenConsumption = has(db, 'ai_token_consumption');
+    if (!hasTokenConsumption || tokenConsumptionNeedsMigration(db)) {
+      if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
+      transaction(db, () => {
+        if (hasTokenConsumption) migrateTokenConsumptionSchema(db);
+        else db.exec(TOKEN_CONSUMPTION_SCHEMA_SQL);
+      }, null);
+      if (action === 'current') action = 'migrated';
+    }
+    if (!has(db, 'codex_history_stage')) {
+      if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
+      transaction(db, () => db.exec(CODEX_HISTORY_STAGE_SQL), null);
       if (action === 'current') action = 'migrated';
     }
     if (!has(db, 'user_tools_settings')) {
@@ -248,11 +271,13 @@ async function initialize() {
           }
         }
       }
-      if (newsMigrationRequired(news, kind, true)) {
+      const migration = newsMigrationRequired(news, kind, true);
+      if (migration) {
+        const addsSnapshots = kind === 'metadata' && !has(news, 'news_snapshots');
         let before: string | null = null;
-        if (existing) { check(news); before = contents(news); await makeBackup(news, target, backups, before); }
+        if (existing) { check(news); before = contents(news, false, addsSnapshots); await makeBackup(news, target, backups, before); }
         const database = news;
-        transaction(news, () => applyNewsMigration(database, newsBridge(database), kind), before);
+        transaction(news, () => applyNewsMigration(database, newsBridge(database), kind, migration), before, false, addsSnapshots);
       }
       complete = true;
     } finally {

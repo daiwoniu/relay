@@ -1,4 +1,6 @@
 import type { NewsSource } from './source-types.js';
+import { wechatSearchUrl } from './wechat-search-parser.js';
+import { browserSearchPlatforms, keywordPlatformNames, platformSearchUrl } from './keyword-platforms.js';
 
 function rss(id: string, name: string, url: string, categoryId: string, intervalMinutes: number, disabledReason?: string, region: 'cn' | 'global' = 'global'): NewsSource {
   return {
@@ -21,6 +23,20 @@ export const SEED_SOURCES: NewsSource[] = [
   rss('aiera-rss', '新智元 · 中文报道', 'https://aiera.com.cn/feed/', 'industry', 30, undefined, 'cn'),
   rss('ifanr-rss', '爱范儿 · 中文报道', 'https://www.ifanr.com/feed', 'industry', 30, undefined, 'cn'),
   rss('tmtpost-rss', '钛媒体 · 中文报道', 'https://www.tmtpost.com/rss.xml', 'industry', 30, undefined, 'cn'),
+  {
+    id: 'cn-wechat-embodied-ai', name: '微信公众号', kind: 'wechat_search',
+    url: wechatSearchUrl('具身智能').href, allowedHosts: ['www.sogou.com'],
+    keywords: ['具身智能'], collectorAccountIds: [],
+    enabled: true, intervalMinutes: 60, categoryId: 'industry', region: 'cn',
+  },
+  ...browserSearchPlatforms.map((platform): NewsSource => {
+    const url = platformSearchUrl(platform, '具身智能');
+    return {
+      id: `cn-${platform}-search`, name: keywordPlatformNames[platform], kind: `${platform}_search`,
+      url: url.href, allowedHosts: [url.hostname], keywords: ['具身智能'], collectorAccountIds: [],
+      enabled: false, intervalMinutes: 60, categoryId: 'industry', region: 'cn',
+    };
+  }),
   releases('deepseek-v3-releases', 'DeepSeek V3 · 官方发布', 'deepseek-ai/DeepSeek-V3', 'cn'),
   releases('internlm-releases', '书生·浦语 · 官方发布', 'internlm/internlm', 'cn'),
   releases('minicpm-v-releases', 'MiniCPM-V · 官方发布', 'OpenBMB/MiniCPM-V', 'cn'),

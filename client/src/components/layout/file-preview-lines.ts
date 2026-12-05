@@ -36,16 +36,25 @@ export function buildCodePreviewMarkdown(content: string, language: string): str
   return `${fence}${safeLanguage}\n${content}${closingSeparator}${fence}`;
 }
 
-export function buildPreviewLineNumbers(content: string): string | null {
+function countPreviewLines(content: string, limit: number): number {
   let lineCount = 1;
-  for (let index = 0; index < content.length; index += 1) {
+  for (let index = 0; index < content.length && lineCount < limit; index += 1) {
     if (content[index] === '\n') {
       lineCount += 1;
     } else if (content[index] === '\r') {
       lineCount += 1;
       if (content[index + 1] === '\n') index += 1;
     }
-    if (lineCount > MAX_PREVIEW_LINE_NUMBERS) return null;
   }
+  return lineCount;
+}
+
+export function buildPreviewLineNumbers(content: string): string | null {
+  const lineCount = countPreviewLines(content, MAX_PREVIEW_LINE_NUMBERS + 1);
+  if (lineCount > MAX_PREVIEW_LINE_NUMBERS) return null;
   return Array.from({ length: lineCount }, (_, index) => String(index + 1)).join('\n');
+}
+
+export function hasPreviewLine(content: string, line: number): boolean {
+  return Number.isSafeInteger(line) && line > 0 && countPreviewLines(content, line) === line;
 }

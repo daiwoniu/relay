@@ -112,7 +112,7 @@ export type RelayWSMessage =
   | { type: 'error'; message: string; code?: string; retryAfterMs?: number }
   | { type: 'sync'; sessions: any[]; messages: any[] }
   | { type: 'model_info'; model: string; platformOs?: string; modelProvider?: string; reasoningEffort?: string }
-  | { type: 'token_usage'; usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number; totalTokens: number; modelContextWindow: number | null } }
+  | { type: 'token_usage'; usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number; totalTokens: number; modelContextWindow: number | null }; consumption?: import('../engine/token-consumption.js').TokenConsumption; turnId?: string }
   | {
     type: 'recovery_snapshot';
     turnId: string;

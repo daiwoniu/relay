@@ -5,7 +5,9 @@ import path from 'node:path';
 import initSqlJs from 'sql.js';
 import { openNewsRepository } from './news-repository.js';
 import { persistDatabase } from './news-database.js';
+import { SEED_SOURCES } from '../sources/seed-sources.js';
 import type { NewsItemInput } from '../types.js';
+import { snapshotFromItem } from '../snapshot/archive.js';
 
 function fixtureDirectory(): string {
   const root = path.resolve('..', '.relay-dev', 'news-tests');
@@ -20,6 +22,175 @@ function item(id: string, publishedAt: number, eventId = id): NewsItemInput {
     categoryId: 'research', topicIds: ['agent'], entityIds: [], eventTypeId: 'release', language: 'en',
   };
 }
+
+test('补齐快照正文时同步重算标签，保留正式采集状态和人工事件', async () => {
+  const dir = fixtureDirectory();
+  const repo = await openNewsRepository(dir);
+  try {
+    const at = Date.UTC(2026, 11, 2);
+    const original = { ...item('harmony', at), title: '把 AI 塞进操作系统之后发生了什么？',
+      categoryId: 'industry', topicIds: [], eventTypeId: null };
+    await repo.upsertBatch({ sourceId: original.sourceId, fetchedAt: at, nextFetchAt: at + 60_000, items: [original] });
+    const sourceState = repo.getSourceState(original.sourceId);
+    repo.saveEditorialEvent(original, null, 'admin');
+    const manualEvent = repo.getOriginalItem(original.id, at)?.eventId;
+    const capture = { ...snapshotFromItem(original, at + 10_000), body: '华为把端侧 AI 和智能体接入鸿蒙系统。' };
+    await repo.saveSnapshotBackfill(original.sourceId, at + 10_000, [{ item: original, snapshot: capture }]);
+    const revised = repo.getOriginalItem(original.id, at);
+    assert.deepEqual(revised?.entityIds, ['huawei']);
+    assert.deepEqual(revised?.topicIds, ['on_device', 'agent']);
+    assert.equal(revised?.eventId, manualEvent);
+    assert.equal(repo.getSnapshot(original.id)?.body, capture.body);
+    assert.deepEqual(repo.getSourceState(original.sourceId), sourceState);
+    assert.equal(repo.getSourceItemCounts()[original.sourceId], 1);
+  } finally {
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('近 30 天翻修只更新分类投影，保留人工纠错，并且备份只做一次', async () => {
+  const dir = fixtureDirectory();
+  const repo = await openNewsRepository(dir);
+  try {
+    const now = Date.UTC(2026, 11, 2);
+    const touched = {
+      ...item('ergo', now - 86_400_000), title: '亚马逊发布 AI 模型 Ergo，宣称比 Kimi 更快',
+      categoryId: 'industry', eventTypeId: null, topicIds: [],
+    };
+    const old = { ...item('older', now - 40 * 86_400_000), title: touched.title };
+    await repo.upsertBatch({ sourceId: touched.sourceId, fetchedAt: now, nextFetchAt: now + 60_000, items: [old, touched] });
+    repo.saveCorrection(touched.id, { hidden: false, topicIds: ['inference'] }, 'admin');
+    let backups = 0;
+    await repo.backfillTaxonomy(async (months) => { backups++; assert.deepEqual(months, ['2026-12']); return 'backup'; }, now);
+    const revised = repo.getOriginalItem(touched.id, touched.publishedAt)!;
+    assert.deepEqual([revised.categoryId, revised.eventTypeId, revised.entityIds, revised.relatedEntityIds],
+      ['models_products', 'release', ['amazon'], ['kimi']]);
+    assert.equal(revised.firstFetchedAt, touched.firstFetchedAt);
+    assert.equal(repo.getOriginalItem(old.id, old.publishedAt)?.eventId, old.eventId);
+    assert.deepEqual(repo.getCorrection(touched.id)?.topicIds, ['inference']);
+    await repo.backfillTaxonomy(async () => { backups++; return 'unexpected'; }, now);
+    assert.equal(backups, 1);
+    repo.saveEditorialEvent(revised, old, 'admin');
+    assert.equal(repo.getOriginalItem(revised.id, revised.publishedAt)?.eventId, old.eventId);
+    repo.setItemReviewed(revised.id, revised.publishedAt, false, 'admin');
+    repo.saveEditorialEvent(revised, null, 'admin');
+    assert.notEqual(repo.getOriginalItem(revised.id, revised.publishedAt)?.eventId, old.eventId);
+    assert.deepEqual(repo.getCorrection(revised.id)?.topicIds, ['inference']);
+  } finally {
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('再次采到的笔记可补齐摘录、标题和真实时间，跨月保留标识及审核记录', async () => {
+  const dir = fixtureDirectory();
+  const repo = await openNewsRepository(dir);
+  try {
+    const fetchedAt = Date.parse('2026-11-02T08:00:00Z');
+    const publishedAt = Date.parse('2026-10-29T08:00:00Z');
+    const original = { ...item('note', fetchedAt, 'old-event'), firstFetchedAt: fetchedAt, timeIsFallback: true };
+    const batch = { sourceId: original.sourceId, fetchedAt, nextFetchAt: fetchedAt + 60_000, enrichExisting: true };
+    const first = await repo.upsertBatch({ ...batch, items: [original] });
+    repo.saveCorrection(original.id, { hidden: false, categoryId: 'industry' }, 'admin');
+    const next = { ...original, publishedAt, timeIsFallback: false, title: '原帖标题', description: '原帖摘录' };
+    const enriched = await repo.upsertBatch({ ...batch, items: [next] });
+    assert.equal(enriched.inserted, 0);
+    assert.ok(enriched.version > first.version);
+    assert.deepEqual(await repo.upsertBatch({ ...batch, items: [next] }), enriched);
+    const all = (await repo.list({ from: publishedAt, to: fetchedAt, limit: 10 })).items;
+    assert.equal(all.length, 1);
+    assert.equal(all[0]?.title, next.title);
+    assert.equal(all[0]?.description, next.description);
+    assert.equal(all[0]?.publishedAt, publishedAt);
+    assert.equal(all[0]?.firstFetchedAt, fetchedAt);
+    assert.equal(all[0]?.eventId, 'old-event');
+    assert.equal(repo.getItemMaintenance(original.id).reviewed, true);
+    assert.equal(repo.getSourceItemCounts()[original.sourceId], 1);
+  } finally {
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('来源时间按真实配置记录回填，未知添加时间保持为空', async (t) => {
+  const dir = fixtureDirectory();
+  let tick = Date.parse('2026-11-26T00:00:00Z');
+  t.mock.method(Date, 'now', () => tick);
+  const source = { id: 'old-source', name: '旧来源', kind: 'rss_atom' as const, url: 'https://example.org/feed',
+    allowedHosts: ['example.org'], enabled: true, categoryId: 'industry', intervalMinutes: 60 };
+  try {
+    const repo = await openNewsRepository(dir);
+    repo.ensureSources([source]);
+    assert.deepEqual(repo.getSourceConfigTimes()[source.id], { addedAt: tick, updatedAt: tick });
+    repo.saveSource({ ...source, id: 'audited-source' }, 'admin');
+    const addedAt = tick;
+    tick += 10_000;
+    repo.saveSource({ ...source, id: 'audited-source', enabled: false }, 'admin');
+    await repo.close();
+    const filename = path.join(dir, 'news.db');
+    const SQL = await initSqlJs({ locateFile: () => path.resolve('node_modules/sql.js/dist/sql-wasm.wasm') });
+    const metadata = new SQL.Database(fs.readFileSync(filename));
+    metadata.run("DELETE FROM news_meta WHERE key GLOB 'source-times:*'");
+    fs.writeFileSync(filename, Buffer.from(metadata.export()));
+    metadata.close();
+    const reopened = await openNewsRepository(dir);
+    try {
+      reopened.ensureSourceConfigTimes();
+      assert.deepEqual(reopened.getSourceConfigTimes()['audited-source'], { addedAt, updatedAt: tick });
+      assert.deepEqual(reopened.getSourceConfigTimes()[source.id], { addedAt: null, updatedAt: null });
+    } finally { await reopened.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('资讯维护查询按原文分页，跨月按两种时间排序并在分页前筛选', async () => {
+  const dir = fixtureDirectory();
+  const repo = await openNewsRepository(dir);
+  try {
+    const january = Date.parse('2026-01-31T08:00:00Z');
+    const february = Date.parse('2026-02-01T08:00:00Z');
+    const late = { ...item('january', january, 'same-event'), firstFetchedAt: february + 2000 };
+    const early = { ...item('february', february, 'same-event'), firstFetchedAt: february + 1000, sourceId: 'source-b' };
+    await repo.upsertBatch({ sourceId: late.sourceId, fetchedAt: late.firstFetchedAt, nextFetchAt: late.firstFetchedAt + 60_000, items: [late] });
+    await repo.upsertBatch({ sourceId: early.sourceId, fetchedAt: early.firstFetchedAt, nextFetchAt: early.firstFetchedAt + 60_000, items: [early] });
+    repo.saveCorrection(late.id, { hidden: true }, 'admin');
+    repo.saveCorrection(early.id, { hidden: false, categoryId: 'industry' }, 'admin');
+    const base = { to: february + 3000, date: 'published' as const, direction: 'newest' as const, status: 'all' as const, limit: 1 };
+    const first = repo.listMaintenanceItems(base);
+    assert.deepEqual(first.items.map(({ id }) => id), [early.id]);
+    assert.ok(first.nextCursor);
+    assert.deepEqual(repo.listMaintenanceItems({ ...base, cursor: first.nextCursor }).items.map(({ id }) => id), [late.id]);
+    assert.deepEqual(repo.listMaintenanceItems({ ...base, date: 'ingested' }).items.map(({ id }) => id), [late.id]);
+    assert.deepEqual(repo.listMaintenanceItems({ ...base, status: 'hidden', q: 'january', source: late.sourceId }).items.map(({ id }) => id), [late.id]);
+    assert.deepEqual(repo.listMaintenanceItems({ ...base, status: 'corrected' }).items.map(({ id }) => id), [early.id]);
+  } finally { await repo.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('资讯可以完成维护并重新打开，处理进度保留已有隐藏状态', async () => {
+  const dir = fixtureDirectory();
+  const repo = await openNewsRepository(dir);
+  try {
+    const publishedAt = Date.parse('2026-11-27T01:00:00Z');
+    const article = item('needs-review', publishedAt);
+    await repo.upsertBatch({ sourceId: article.sourceId, fetchedAt: publishedAt + 1000, nextFetchAt: publishedAt + 60_000, items: [article] });
+    const view = { to: publishedAt + 2000, status: 'all' as const, date: 'published' as const, direction: 'newest' as const, limit: 20 };
+    assert.deepEqual(repo.listMaintenanceItems({ ...view, review: 'pending' }).items.map(({ id }) => id), [article.id]);
+    const version = repo.getStatus().version;
+    assert.equal(repo.setItemReviewed(article.id, publishedAt, true, 'admin'), true);
+    assert.equal(repo.setItemReviewed('missing', publishedAt, true, 'admin'), false);
+    assert.equal(repo.getStatus().version, version);
+    assert.equal(repo.listMaintenanceItems({ ...view, review: 'pending' }).items.length, 0);
+    assert.equal(repo.getItemMaintenance(article.id).reviewed, true);
+    assert.equal(repo.getCorrection(article.id)?.hidden, false);
+    assert.deepEqual(repo.listMaintenanceItems({ ...view, review: 'reviewed' }).items.map(({ id }) => id), [article.id]);
+    repo.saveCorrection(article.id, { hidden: true }, 'admin');
+    assert.equal(repo.setItemReviewed(article.id, publishedAt, false, 'admin'), true);
+    assert.equal(repo.getCorrection(article.id)?.hidden, true);
+    assert.deepEqual(repo.listMaintenanceItems({ ...view, status: 'hidden', review: 'pending' }).items.map(({ id }) => id), [article.id]);
+    repo.saveCorrection(article.id, { hidden: false, categoryId: 'research' }, 'admin');
+    assert.deepEqual(repo.listMaintenanceItems({ ...view, status: 'corrected', review: 'reviewed' }).items.map(({ id }) => id), [article.id]);
+  } finally { await repo.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('资讯写入独立月份文件并在重开后保留', async () => {
   const dir = fixtureDirectory();
@@ -152,6 +323,45 @@ test('升级时清理无入库记录的旧停用默认源，恢复可用源并�
     const reopened = await openNewsRepository(dir);
     assert.deepEqual(reopened.listSources().map((source) => source.id), ['edited', 'historical', 'revived']);
     await reopened.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('补齐微信公众号默认来源时保留同关键词的已有来源和启用状态', async () => {
+  const dir = fixtureDirectory();
+  try {
+    const repo = await openNewsRepository(dir);
+    try {
+      const seed = SEED_SOURCES.find((source) => source.id === 'cn-wechat-embodied-ai')!;
+      const existing = { ...seed, id: 'custom-wechat', name: '我的具身智能来源', enabled: false };
+      repo.saveSource(existing, 'admin');
+      repo.ensureSources(SEED_SOURCES);
+      repo.ensureSources(SEED_SOURCES);
+      assert.deepEqual(repo.listSources().filter((source) => source.kind === 'wechat_search'), [existing]);
+    } finally {
+      await repo.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('旧公众号来源保留历史 ID 与已有账号，明确公开搜索的来源不继承账号', async () => {
+  const dir = fixtureDirectory();
+  try {
+    const repo = await openNewsRepository(dir);
+    try {
+      const seed = SEED_SOURCES.find((source) => source.id === 'cn-wechat-embodied-ai')!;
+      const account = { id: 'account-old', name: '原来的账号', profile: 'old', enabled: true, status: 'ready' as const, lastUsedAt: null };
+      repo.saveCollectorAccounts([account]);
+      repo.saveSource({ ...seed, name: '微信公众号 · 具身智能', keywords: undefined, collectorAccountIds: undefined }, 'admin');
+      repo.saveSource({ ...seed, id: 'public-source', collectorAccountIds: [] }, 'admin');
+      repo.ensureCollectorBindings();
+      repo.saveCollectorAccounts([account, { ...account, id: 'new-account', profile: 'new' }]);
+      repo.ensureCollectorBindings();
+      const sources = repo.listSources();
+      assert.deepEqual(sources.find((entry) => entry.id === seed.id), { ...seed, collectorAccountIds: [account.id] });
+      assert.deepEqual(sources.find((entry) => entry.id === 'public-source')?.collectorAccountIds, []);
+    } finally {
+      await repo.close();
+    }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

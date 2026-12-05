@@ -11,7 +11,7 @@ import { parseStoragePrincipal,StorageContractError,canonicalJson } from '../sto
 type Principal=Extract<StoragePrincipal,{kind:'user'}>;
 const reads=new Set(['/metadata','/git-diff','/read','/preview-pdf-source','/preview-spreadsheet-sheet','/preview-image-source']);
 const gets=new Set([...reads,'/browse','/browse-files']),posts=new Set(['/directories','/authorize-file','/authorize-host-files','/revoke-file']);
-type Proof={path:string;realPath:string;dev:number;ino:number;size:number;mtimeMs:number};
+type Proof={path:string;realPath:string;dev:number;ino:number;size:number;mtimeMs:number;ctimeMs:number};
 /** Bounded physical IO ownership: an HTTP timeout never releases a still-running file operation's slot. */
 export class StoredFilesystem{
   private closed=false;private readonly active=new Set<Promise<unknown>>();
@@ -19,11 +19,11 @@ export class StoredFilesystem{
     this.options=Object.freeze({...options});
     if(options.timeoutMs!==undefined&&(!Number.isSafeInteger(options.timeoutMs)||options.timeoutMs<1||options.timeoutMs>300000))throw new StorageContractError('INVALID_ARGUMENT');
   }
-  request(raw:Principal,url:string,method:string,body?:string){
+  request(raw:Principal,url:string,method:string,body?:string,localPreview=false){
     if(this.closed)return Promise.reject(new StorageContractError('NOT_SUBMITTED'));
     if(this.active.size>=4)return Promise.reject(new StorageContractError('OVERLOADED'));
     let timedOut=false,timer:ReturnType<typeof setTimeout>;
-    const work=this.run(raw,url,method,body,()=>!timedOut&&!this.closed).catch(error=>{
+    const work=this.run(raw,url,method,body,localPreview,()=>!timedOut&&!this.closed).catch(error=>{
       // Native preflight/postflight IO must retain a missing-file outcome instead
       // of turning a stale path into a generic service outage. Never expose raw paths.
       if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code??''))throw new StorageContractError('NOT_FOUND');
@@ -33,7 +33,7 @@ export class StoredFilesystem{
     void work.finally(()=>{clearTimeout(timer);this.active.delete(work);}).catch(()=>undefined);
     return Promise.race([work,deadline]);
   }
-  private async run(raw:Principal,rawUrl:string,method:string,body:string|undefined,current:()=>boolean){
+  private async run(raw:Principal,rawUrl:string,method:string,body:string|undefined,localPreview:boolean,current:()=>boolean){
     const parsed=parseStoragePrincipal(raw);if(parsed.kind!=='user')throw new StorageContractError('FORBIDDEN');const principal=parsed;
     const url=new URL(rawUrl,'http://native-files');
     if(rawUrl.length>65536||!rawUrl.startsWith('/')||url.origin!=='http://native-files'||!(method==='GET'?gets:method==='POST'?posts:new Set()).has(url.pathname)||Buffer.byteLength(body??'')>128*1024)throw new StorageContractError('INVALID_ARGUMENT');
@@ -47,19 +47,20 @@ export class StoredFilesystem{
       if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw new StorageContractError('CONFLICT');
       // Private recovery journals never become public previews, even with a host grant.
       for(const value of [supplied,realPath]){const parts=value.toLowerCase().split(/[\\/]/);if(parts.some((part,index)=>part==='.relay_upload'&&['.incoming','.promotions','.quarantine','.trash-quarantine','.cleanup'].includes(parts[index+1]??'')))throw new StorageContractError('FORBIDDEN');}
-      proof={path:supplied,realPath,dev:stat.dev,ino:stat.ino,size:stat.size,mtimeMs:stat.mtimeMs};
+      proof={path:supplied,realPath,dev:stat.dev,ino:stat.ino,size:stat.size,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs};
       if(this.options.grants.allows(realPath,url.searchParams.get('accessToken')??undefined,principal.userId))allowedPath=realPath;
     }
     await this.options.assertExclusiveWriter();if(!current())throw new StorageContractError('NOT_SUBMITTED');
     const preferences=['/read','/preview-pdf-source','/preview-spreadsheet-sheet'].includes(url.pathname)?effectivePreviewPreferences(await this.options.port.readPreviewPreferences({principal}),user.role==='admin'):undefined;
     if(!current())throw new StorageContractError('NOT_SUBMITTED');
-    const worker=new Worker(new URL('./filesystem-worker-bootstrap.mjs',import.meta.url),{workerData:{previewPreferences:preferences,actor:{userId:principal.userId,role:user.role},roots:beforeRoots.map(root=>root.path),allowedPath,url:url.pathname+url.search,method,body,proof}});
+    const worker=new Worker(new URL('./filesystem-worker-bootstrap.mjs',import.meta.url),{workerData:{previewPreferences:preferences,localPreview,actor:{userId:principal.userId,role:user.role},roots:beforeRoots.map(root=>root.path),allowedPath,url:url.pathname+url.search,method,body,proof}});
     let result:any;
     try{result=await new Promise<any>((resolve,reject)=>{worker.once('message',resolve);worker.once('error',()=>reject(new StorageContractError('STORAGE_UNAVAILABLE')));worker.once('exit',()=>reject(new StorageContractError('STORAGE_UNAVAILABLE')));});}
     finally{await worker.terminate();}
-    if(!result?.ok||!(result.body instanceof ArrayBuffer)||result.body.byteLength>32*1024*1024)throw new StorageContractError('CONFLICT');
+    const localPdf = localPreview && url.pathname === '/preview-pdf-source' && new Headers(result?.headers).get('Content-Type') === 'application/pdf';
+    if(!result?.ok||!(result.body instanceof ArrayBuffer)||(!localPdf&&result.body.byteLength>32*1024*1024))throw new StorageContractError('CONFLICT');
     await access();if(canonicalJson(await roots())!==canonicalJson(beforeRoots))throw new StorageContractError('CONFLICT');
-    if(proof){const realPath=await fs.realpath(proof.path),stat=await fs.lstat(realPath);if(realPath!==proof.realPath||stat.dev!==proof.dev||stat.ino!==proof.ino||stat.size!==proof.size||stat.mtimeMs!==proof.mtimeMs||!stat.isFile()||stat.nlink!==1)throw new StorageContractError('CONFLICT');}
+    if(proof){const realPath=await fs.realpath(proof.path),stat=await fs.lstat(realPath);if(realPath!==proof.realPath||stat.dev!==proof.dev||stat.ino!==proof.ino||stat.size!==proof.size||stat.mtimeMs!==proof.mtimeMs||stat.ctimeMs!==proof.ctimeMs||!stat.isFile()||stat.nlink!==1)throw new StorageContractError('CONFLICT');}
     if(allowedPath&&!this.options.grants.allows(allowedPath,url.searchParams.get('accessToken')??undefined,principal.userId))throw new StorageContractError('FORBIDDEN');
     if(!current())throw new StorageContractError('NOT_SUBMITTED');
     let output:BodyInit=new Uint8Array(result.body);

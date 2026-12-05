@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const CODEBUDDY_CONVERSATION_REQUEST_ID = 'codebuddy.ai/conversationRequestId';
+
 export const AcpInitializeResultSchema = z.object({
   protocolVersion: z.number(),
   agentCapabilities: z.record(z.unknown()).optional(),
@@ -41,9 +43,14 @@ export const AcpPromptResultSchema = z.object({
     'codebuddy.ai/finishReason': z.string().optional(),
     'codebuddy.ai/businessFailed': z.boolean().optional(),
     'codebuddy.ai/cancelReason': z.string().optional(),
-    'codebuddy.ai/errorMessage': z.string().optional(),
+    'codebuddy.ai/errorMessage': z.union([z.string(), z.record(z.unknown())]).optional(),
   }).passthrough().optional(),
 }).passthrough();
+
+export const AcpSteerResultSchema = z.discriminatedUnion('steered', [
+  z.object({ steered: z.literal(true), ownerRequestId: z.string().min(1) }),
+  z.object({ steered: z.literal(false), reason: z.string().optional() }),
+]);
 
 export const AcpSessionUpdateSchema = z.object({
   sessionId: z.string(),

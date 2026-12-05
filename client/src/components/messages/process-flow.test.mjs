@@ -1240,10 +1240,10 @@ test('初次恢复不猜补充位置；本页新收到补充保留观察锚点',
 });
 
 test('补充排队、取消和送达不冒充已采用', () => {
-  assert.equal(makeFlowFollowup(followup('q', 'queued')).delivery, '等待下一轮处理');
+  assert.equal(makeFlowFollowup(followup('q', 'queued')).delivery, '等待下一轮');
   assert.equal(makeFlowFollowup(followup('u', 'uncertain')).state, 'unknown');
   assert.equal(makeFlowFollowup(followup('c', 'cancelled')).state, 'stopped');
-  assert.equal(makeFlowFollowup(followup('s')).delivery, '已送入当前执行');
+  assert.equal(makeFlowFollowup(followup('s')).delivery, '已加入当前任务');
 });
 
 test('会话和回合明确隔离，不关联相邻但不同回合的消息', () => {

@@ -19,3 +19,14 @@ test('source configuration rejects internal targets and unsupported adapters', (
   }
   assert.throws(() => validateSourceConfig({ ...base, kind: 'browser' }));
 });
+
+test('微信公众号关键词来源固定到公开搜索入口并规范化关键词', () => {
+  const url = 'https://www.sogou.com/iweixin?tab=weixin_vertical&query=%20AI%20';
+  const source = { id: 'wechat', name: 'Wechat', kind: 'wechat_search', url, allowedHosts: ['www.sogou.com'], enabled: true, intervalMinutes: 60, categoryId: 'industry' };
+  assert.equal(validateSourceConfig(source).url, url.replace('%20AI%20', 'AI'));
+  assert.equal(validateSourceConfig(source).region, 'cn');
+  for (const invalid of [url.replace('/iweixin', '/other'), url + '&query=other', url + '#fragment', url.replace('%20AI%20', ''), url.replace('www.sogou.com', 'example.com')]) {
+    assert.throws(() => validateSourceConfig({ ...source, url: invalid, allowedHosts: [new URL(invalid).hostname] }));
+  }
+  assert.throws(() => validateSourceConfig({ ...source, allowedHosts: ['www.sogou.com', 'example.com'] }));
+});

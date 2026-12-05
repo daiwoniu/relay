@@ -119,3 +119,11 @@ test('MCP 待处理请求使用独立类型和补充信息语义', () => {
     purpose: '请选择发布环境',
   });
 });
+
+test('桌面接手在手机待处理卡显示等待操作和实际窗口标题', () => {
+  assert.deepEqual(getApprovalPresentation({
+    kind: 'user_input',
+    fallbackTitle: '请处理 Windows 草稿窗口',
+    details: { interactionKind: 'user_input', method: 'relay/browser/handoff' },
+  }), { typeLabel: '等待操作', purpose: '请处理 Windows 草稿窗口' });
+});

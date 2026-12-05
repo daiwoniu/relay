@@ -27,6 +27,8 @@ import { discoverOpenCodeModels, parseOpenCodeModelCatalog } from './model-catal
 import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
 import { createAcpInteractionAdapter } from '../engine/acp/interactions.js';
+import { captureOpenCodePromptCursor, defaultOpenCodeHistoryDatabase, readOpenCodePromptSteps } from '../storage/opencode-token-history.js';
+import { normalizeOpenCodeStep, type OpenCodeHistoryRequest } from '../storage/codex-history-contract.js';
 
 const DEFAULT_CANCEL_CONFIRMATION_TIMEOUT_MS = 10_000;
 export const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 20 * 60_000;
@@ -43,7 +45,7 @@ interface ActiveOpenCodePrompt {
   finalContent: string;
   finalItemId: string | null;
   processContent: string;
-  latestUsage: OpenCodeUsage | null;
+  contextWindow: number | null;
   cancelRequested: boolean;
   started: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -100,6 +102,7 @@ export interface OpenCodeAdapterOptions {
   listModels?: () => Promise<EngineModelCatalog>;
   modelDiscoveryCwd?: string;
   onModelCatalog?: (catalog: EngineModelCatalog) => void;
+  usageDatabase?: string;
 }
 
 export class OpenCodeAdapter implements EngineAdapter {
@@ -113,6 +116,7 @@ export class OpenCodeAdapter implements EngineAdapter {
   private readonly diagnostic: (message: string) => void;
   private readonly listModelsImpl: () => Promise<EngineModelCatalog>;
   private readonly onModelCatalog: (catalog: EngineModelCatalog) => void;
+  private readonly usageDatabase: string;
   private defaultModelId: string | null = null;
   readonly health;
   readonly concurrency = {
@@ -140,6 +144,7 @@ export class OpenCodeAdapter implements EngineAdapter {
     this.listModelsImpl = options.listModels
       ?? (() => discoverOpenCodeModels(this.manager, options.modelDiscoveryCwd ?? process.cwd()));
     this.onModelCatalog = options.onModelCatalog ?? (() => undefined);
+    this.usageDatabase = options.usageDatabase ?? defaultOpenCodeHistoryDatabase();
     this.health = {
       inspectLocal: options.inspectLocalHealth ?? (async () => {
         const availability = this.getCurrentAvailability();
@@ -255,19 +260,8 @@ export class OpenCodeAdapter implements EngineAdapter {
         return;
       }
       if (kind === 'usage_update') {
-        const usage = update._meta?.usage;
-        const inputTokens = Number(usage?.inputTokens ?? update.used ?? 0);
-        const outputTokens = Number(usage?.outputTokens ?? 0);
-        const latestUsage = {
-          inputTokens,
-          cachedInputTokens: 0,
-          outputTokens,
-          reasoningOutputTokens: 0,
-          totalTokens: Number(usage?.totalTokens ?? inputTokens + outputTokens),
-          modelContextWindow: Number.isFinite(Number(update.size)) ? Number(update.size) : null,
-        };
-        if (activePrompt) activePrompt.latestUsage = latestUsage;
-        emit({ type: 'token_usage', usage: latestUsage });
+        // ACP used is context occupancy. The native step records supply consumption.
+        if (activePrompt && Number.isSafeInteger(update.size) && update.size > 0) activePrompt.contextWindow = update.size;
         return;
       }
       if (kind === 'config_option_update') {
@@ -364,7 +358,7 @@ export class OpenCodeAdapter implements EngineAdapter {
         finalContent: '',
         finalItemId: null,
         processContent: '',
-        latestUsage: null,
+        contextWindow: null,
         cancelRequested: false,
         started: false,
         idleTimer: null,
@@ -391,14 +385,31 @@ export class OpenCodeAdapter implements EngineAdapter {
           }
           if (currentModelId) emit({ type: 'model_info', model: currentModelId, modelProvider: 'OpenCode' });
           if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
+          const nativeSessionId = externalSessionId;
+          const cursor = nativeSessionId ? this.readUsage(() =>
+            captureOpenCodePromptCursor(this.usageDatabase, nativeSessionId)) : null;
           prompt.started = true;
           refreshPromptActivity();
           options.onPerformanceMilestone?.('provider_request_sent');
           emit({ type: 'turn_start', turnId: prompt.turnId });
-          const result = AcpPromptResultSchema.parse(await Promise.race([rpc.request('session/prompt', {
-            sessionId: externalSessionId,
-            prompt: [{ type: 'text', text: content }],
-          }, { timeoutMs: null }), stall]));
+          let result: ReturnType<typeof AcpPromptResultSchema.parse>;
+          let usage: OpenCodeUsage | null = null;
+          try {
+            result = AcpPromptResultSchema.parse(await Promise.race([rpc.request('session/prompt', {
+              sessionId: externalSessionId,
+              prompt: [{ type: 'text', text: content }],
+            }, { timeoutMs: null }), stall]));
+          } finally {
+            // An ACP error can follow successful model steps in the same prompt.
+            if (!closed && cursor && nativeSessionId) {
+              const steps = this.readUsage(() =>
+                readOpenCodePromptSteps(this.usageDatabase, nativeSessionId, cursor, content));
+              if (steps?.length) {
+                usage = this.sumSteps(steps, prompt.contextWindow);
+                if (usage) emit({ type: 'token_usage', usage, openCodeSteps: steps }, 'request_response');
+              }
+            }
+          }
           options.onInputAccepted?.(prompt.turnId, content);
           emit({ type: 'turn_complete', turnId: prompt.turnId }, 'request_response');
           if (result.stopReason === 'cancelled') {
@@ -425,10 +436,10 @@ export class OpenCodeAdapter implements EngineAdapter {
               content: prompt.finalContent,
               ...(prompt.processContent ? { processContent: prompt.processContent } : {}),
               ...(prompt.finalItemId ? { finalAnswerItemId: prompt.finalItemId } : {}),
-              ...(prompt.latestUsage ? { usage: {
-                promptTokens: prompt.latestUsage.inputTokens,
-                completionTokens: prompt.latestUsage.outputTokens,
-                totalTokens: prompt.latestUsage.totalTokens,
+              ...(usage ? { usage: {
+                promptTokens: usage.inputTokens,
+                completionTokens: usage.outputTokens,
+                totalTokens: usage.totalTokens,
               } } : {}),
             }, 'request_response');
           }
@@ -489,5 +500,26 @@ export class OpenCodeAdapter implements EngineAdapter {
         closeTransport(false, false);
       },
     };
+  }
+
+  private readUsage<T>(read: () => T): T | null {
+    try { return read(); }
+    catch {
+      this.diagnostic('OPENCODE_USAGE_DATABASE_READ_FAILED');
+      return null;
+    }
+  }
+
+  private sumSteps(steps: OpenCodeHistoryRequest[], modelContextWindow: number | null): OpenCodeUsage | null {
+    const usage: OpenCodeUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0, modelContextWindow };
+    for (const step of steps) {
+      const { input, output, cacheRead, reasoning, total } = normalizeOpenCodeStep(step);
+      usage.inputTokens += input;
+      usage.outputTokens += output;
+      usage.cachedInputTokens += cacheRead;
+      usage.reasoningOutputTokens += reasoning;
+      usage.totalTokens += total;
+    }
+    return Number.isSafeInteger(usage.totalTokens) ? usage : null;
   }
 }

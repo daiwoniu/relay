@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FilePreviewRequestManager } from './file-preview-request-manager.ts';
+import { disposeFilePreviewTab, FilePreviewRequestManager } from './file-preview-request-manager.ts';
+
+test('releases an unmanaged streamed image URL without revoking inline image data', t => {
+  const released = [];
+  t.mock.method(URL, 'revokeObjectURL', url => released.push(url));
+  disposeFilePreviewTab({ id: 'unmanaged-file', imageUrl: 'blob:large-image' });
+  disposeFilePreviewTab({ id: 'inline-file', imageUrl: 'data:image/png;base64,AA==' });
+  assert.deepEqual(released, ['blob:large-image']);
+});
 
 test('configuration refresh retains the visible PDF until replacement and releases URLs exactly once', () => {
   const released = [];

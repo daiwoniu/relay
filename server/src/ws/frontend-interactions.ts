@@ -9,6 +9,7 @@ import {
   type NormalizedInteractionKind,
 } from '../engine/interactions.js';
 import type { RuntimeTurnItem } from '../engine/runtime.js';
+import { DESKTOP_BROWSER_HANDOFF } from '../browser/handoff-guidance.js';
 
 const APPROVAL_INTERACTION_METHODS = new Set([
   'session/request_permission',
@@ -60,7 +61,8 @@ export function getPendingApprovalResolution(
   method: string,
   action: RespondInteractionCommand['action'],
 ): PendingApprovalResolution | null {
-  if (method === 'item/tool/requestUserInput' || method === 'session/request_user_input') {
+  if (method === 'item/tool/requestUserInput' || method === 'session/request_user_input'
+    || method === 'interaction/requestUserInput' || method === DESKTOP_BROWSER_HANDOFF) {
     return action === 'submit' ? 'submitted' : action === 'cancel' ? 'cancel' : null;
   }
   if (method === 'mcpServer/elicitation/request') {
@@ -98,7 +100,8 @@ export function createInteractionItem(
     details: {
       interactionKind: presentationKind(normalized.kind),
       requestId: normalized.requestId,
-      method,
+      // The pending request keeps its original engine method for the response.
+      method: normalized.desktopAction ? DESKTOP_BROWSER_HANDOFF : method,
       ...normalized.snapshot,
     },
   };

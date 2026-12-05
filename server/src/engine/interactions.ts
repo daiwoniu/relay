@@ -40,6 +40,7 @@ export interface NormalizedInteraction {
   readonly requestId: string | number;
   readonly kind: NormalizedInteractionKind;
   readonly snapshot: InteractionSnapshot;
+  readonly desktopAction?: true;
   readonly availableActions: readonly InteractionAction[];
   readonly autoApprovable: boolean;
 }
@@ -87,22 +88,22 @@ function sanitizeSnapshotText(value: string): string {
     .slice(0, MAX_STRING_LENGTH);
 }
 
-function sanitizeSnapshotValue(value: unknown, depth: number): unknown {
+function sanitizeSnapshotValue(value: unknown, depth: number, maxDepth: number): unknown {
   if (value == null || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'string') return sanitizeSnapshotText(value);
-  if (depth >= MAX_DEPTH) return null;
+  if (depth >= maxDepth) return null;
   if (Array.isArray(value)) {
     return value
       .slice(0, MAX_ARRAY_LENGTH)
-      .map((entry) => sanitizeSnapshotValue(entry, depth + 1));
+      .map((entry) => sanitizeSnapshotValue(entry, depth + 1, maxDepth));
   }
   if (typeof value !== 'object') return undefined;
 
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>).slice(0, MAX_OBJECT_KEYS)) {
     if (SECRET_FIELD.test(key)) continue;
-    const sanitized = sanitizeSnapshotValue(entry, depth + 1);
+    const sanitized = sanitizeSnapshotValue(entry, depth + 1, maxDepth);
     if (sanitized !== undefined) result[key] = sanitized;
   }
   return result;
@@ -112,7 +113,8 @@ export function createInteractionSnapshot(input: Record<string, unknown>): Inter
   const snapshot: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input)) {
     if (!SNAPSHOT_FIELDS.has(key) || SECRET_FIELD.test(key)) continue;
-    const sanitized = sanitizeSnapshotValue(value, 0);
+    // questions[] → question → options[] → option requires one extra object level.
+    const sanitized = sanitizeSnapshotValue(value, 0, key === 'questions' ? MAX_DEPTH + 1 : MAX_DEPTH);
     if (sanitized !== undefined) snapshot[key] = sanitized;
   }
   if (typeof snapshot.title !== 'string' || !snapshot.title.trim()) {
@@ -134,6 +136,7 @@ export function defineNormalizedInteraction(input: {
   requestId: string | number;
   kind: NormalizedInteractionKind;
   snapshot: Record<string, unknown>;
+  desktopAction?: true;
   availableActions: readonly InteractionAction[];
 }): NormalizedInteraction {
   if (!(NORMALIZED_INTERACTION_KINDS as readonly string[]).includes(input.kind)) {
@@ -159,6 +162,7 @@ export function defineNormalizedInteraction(input: {
     requestId: input.requestId,
     kind: input.kind,
     snapshot,
+    ...(input.kind === 'user_input' && input.desktopAction ? { desktopAction: true } : {}),
     availableActions,
     autoApprovable,
   };

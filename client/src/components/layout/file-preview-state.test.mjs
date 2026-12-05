@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildForceAccessFailureUpdate, filePreviewFailureReason } from './file-preview-failure.ts';
+import { filePreviewFailureOutcome, filePreviewFailureReason } from './file-preview-failure.ts';
 import { ApiError } from '../../api/client.ts';
 
 test('预览失败只上报结构化原因，对话正文、文件路径和原始错误不进入原因码',()=>{
@@ -12,34 +12,13 @@ test('预览失败只上报结构化原因，对话正文、文件路径和原�
   assert.equal(filePreviewFailureReason(new Error('PRIVATE_SENTINEL')),'LOAD_FAILED');
 });
 
-test('临时授权成功但预览失败时保留令牌并切换为下载状态', () => {
-  assert.deepEqual(buildForceAccessFailureUpdate(new Error('请下载后查看'), 'access-token'), {
-    isImage: false,
-    imageUrl: undefined,
-    language: undefined,
-    documentPreview: undefined,
-    mediaPreview: undefined,
-    compressedPreviewAvailable: false,
-    content: '请下载后查看',
-    previewError: '请下载后查看',
-    loading: false,
-    forceAccessAvailable: false,
-    fileAccessToken: 'access-token',
-  });
-});
-
-test('授权本身失败时保留强制访问入口', () => {
-  assert.deepEqual(buildForceAccessFailureUpdate(new Error('没有权限')), {
-    isImage: false,
-    imageUrl: undefined,
-    language: undefined,
-    documentPreview: undefined,
-    mediaPreview: undefined,
-    compressedPreviewAvailable: false,
-    content: '强制访问失败：没有权限',
-    previewError: '强制访问失败：没有权限',
-    loading: false,
-    forceAccessAvailable: true,
-    fileAccessToken: undefined,
-  });
+test('预览区分临时授权、登录失效、权限拒绝和实际加载异常', () => {
+  assert.deepEqual(filePreviewFailureOutcome(new ApiError(403,{code:'PATH_NOT_ALLOWED',canForceAccess:true})),
+    {result:'rejected',reasonCode:'PREVIEW_ACCESS_REQUIRED'});
+  assert.deepEqual(filePreviewFailureOutcome(new ApiError(403,{code:'PATH_NOT_ALLOWED'})),
+    {result:'rejected',reasonCode:'PERMISSION_DENIED'});
+  assert.deepEqual(filePreviewFailureOutcome(new ApiError(401,null)),
+    {result:'rejected',reasonCode:'PREVIEW_SIGN_IN_REQUIRED'});
+  assert.deepEqual(filePreviewFailureOutcome(new ApiError(404,null)),
+    {result:'error',reasonCode:'NOT_FOUND'});
 });

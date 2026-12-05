@@ -1,5 +1,6 @@
 import type { RelayWSMessage } from './protocol.js';
 import { isAsyncAgentMessage } from './async-questions.js';
+import { readTokenConsumption } from '../engine/token-consumption.js';
 
 const NON_RETRYABLE_TRACE_ITEM_TYPES = new Set([
   'commandExecution', 'fileChange', 'collabAgentToolCall', 'subAgentActivity',
@@ -99,6 +100,15 @@ export function extractThreadTokenUsage(params: any): Extract<RelayWSMessage, { 
       ? tokenUsage.modelContextWindow
       : null,
   };
+}
+
+export function extractCodexRequestConsumption(params: any, activeTurnId: string | null, usage: NonNullable<ReturnType<typeof extractThreadTokenUsage>>) {
+  const turnId = extractTurnId(params);
+  if (!turnId || turnId !== activeTurnId) return undefined;
+  const { modelContextWindow, ...requestUsage } = usage;
+  const cacheWrite = params?.tokenUsage?.last?.cacheWriteInputTokens;
+  return readTokenConsumption({ ...requestUsage, source: 'codex_request', turnId, threadTotal: params?.tokenUsage?.total?.totalTokens,
+    ...(cacheWrite === undefined ? {} : { cacheWriteInputTokens: cacheWrite }) });
 }
 
 export function extractTurnId(value: any): string | null {

@@ -87,8 +87,11 @@ export function createArchivedThreadCache(
   };
 }
 
-async function openRpcClient(maxPayload?: number): Promise<RpcClient> {
+async function openRpcClient(maxPayload?: number, signal?: AbortSignal): Promise<RpcClient> {
+  signal?.throwIfAborted();
   const ws = new WebSocket(resolveCodexEndpoint().wsUrl, maxPayload === undefined ? {} : { maxPayload });
+  const abort = () => ws.close();
+  signal?.addEventListener('abort', abort, { once: true });
   let requestId = 0;
   const pending = new Map<number, {
     resolve: (value: any) => void;
@@ -115,17 +118,17 @@ async function openRpcClient(maxPayload?: number): Promise<RpcClient> {
     else callback.resolve(message.result);
   });
 
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('连接 Codex app-server 超时')), RPC_TIMEOUT_MS);
-    ws.once('open', () => {
-      clearTimeout(timer);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('连接 Codex app-server 超时')), RPC_TIMEOUT_MS);
+      ws.once('open', () => { clearTimeout(timer); resolve(); });
+      ws.once('error', (error) => { clearTimeout(timer); reject(error); });
     });
-    ws.once('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
+  } catch (error) {
+    signal?.removeEventListener('abort', abort);
+    ws.close();
+    throw error;
+  }
 
   const request: RpcRequest = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++requestId;
@@ -141,6 +144,7 @@ async function openRpcClient(maxPayload?: number): Promise<RpcClient> {
     request,
     notify: (method, params = {}) => ws.send(JSON.stringify({ method, params })),
     close: () => {
+      signal?.removeEventListener('abort', abort);
       for (const callback of pending.values()) {
         clearTimeout(callback.timer);
         callback.reject(new Error('Codex 管理连接已关闭'));
@@ -151,6 +155,7 @@ async function openRpcClient(maxPayload?: number): Promise<RpcClient> {
   };
 
   try {
+    signal?.throwIfAborted();
     await client.request('initialize', {
       clientInfo: { name: 'relay', title: 'Relay Browser Client', version: '1.0.0' },
       capabilities: { experimentalApi: true },
@@ -161,6 +166,12 @@ async function openRpcClient(maxPayload?: number): Promise<RpcClient> {
     client.close();
     throw error;
   }
+}
+
+export async function withCodexHistoryReader<T>(signal: AbortSignal, read: (request: RpcRequest) => Promise<T>): Promise<T> {
+  const client = await openRpcClient(2 * 1024 * 1024, signal);
+  try { return await read(client.request); }
+  finally { client.close(); }
 }
 
 export async function collectArchivedThreadIds(request: RpcRequest): Promise<Set<string>> {

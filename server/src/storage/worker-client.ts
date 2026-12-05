@@ -31,6 +31,7 @@ export interface StorageWorkerOptions {
 export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePort {
   appendAnalytics(input:Parameters<CoreStoragePort['appendAnalytics']>[0]):ReturnType<CoreStoragePort['appendAnalytics']>{return this.request('appendAnalytics',input);}
   readAnalytics(input:Parameters<CoreStoragePort['readAnalytics']>[0]):ReturnType<CoreStoragePort['readAnalytics']>{return this.request('readAnalytics',input);}
+  readAiUsage(input: Parameters<CoreStoragePort['readAiUsage']>[0]): ReturnType<CoreStoragePort['readAiUsage']> { return this.request('readAiUsage', input); }
   readCreditResetJob(input:Parameters<CoreStoragePort['readCreditResetJob']>[0]):ReturnType<CoreStoragePort['readCreditResetJob']>{return this.request('readCreditResetJob',input);}
   readMaintenanceState(input:Parameters<CoreStoragePort['readMaintenanceState']>[0]):ReturnType<CoreStoragePort['readMaintenanceState']>{return this.request('readMaintenanceState',input);}
   readResourceEvent(input:Parameters<CoreStoragePort['readResourceEvent']>[0]):ReturnType<CoreStoragePort['readResourceEvent']>{return this.request('readResourceEvent',input);}

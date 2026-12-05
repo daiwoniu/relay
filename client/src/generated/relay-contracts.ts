@@ -460,7 +460,7 @@ export interface SessionDto {
     createdAt: number;
     executionStage?: 'accepted' | 'started' | 'responding';
   } | null;
-  pending_action_kind?: 'approval' | 'input' | 'mixed' | null;
+  pending_action_kind?: 'approval' | 'input' | 'desktop' | 'mixed' | null;
   execution_stage?: 'accepted' | 'started' | 'responding' | null;
   active_attempt_id?: string | null;
   engine_preferences: EnginePreferencesDto;
@@ -495,7 +495,7 @@ export interface SessionDetailsDto {
     createdAt: number;
     executionStage?: 'accepted' | 'started' | 'responding';
   } | null;
-  pending_action_kind?: 'approval' | 'input' | 'mixed' | null;
+  pending_action_kind?: 'approval' | 'input' | 'desktop' | 'mixed' | null;
   execution_stage?: 'accepted' | 'started' | 'responding' | null;
   active_attempt_id?: string | null;
   engine_preferences: EnginePreferencesDto;
@@ -1836,6 +1836,56 @@ export type PublicShareResponseDto = {
   state: 'unreadable';
 };
 
+export const NEWS_TOPICS = [
+  ["agent","智能体"],
+  ["coding","编程"],
+  ["multimodal","多模态"],
+  ["inference","推理"],
+  ["safety","安全"],
+  ["robotics","具身智能与机器人"],
+  ["compute","芯片与算力"],
+  ["on_device","端侧 AI"],
+] as const;
+
+export const NEWS_ENTITIES = [
+  ["qwen","通义千问"],
+  ["deepseek","DeepSeek"],
+  ["kimi","Kimi"],
+  ["doubao","豆包"],
+  ["wenxin","文心"],
+  ["zhipu","智谱"],
+  ["internlm","书生·浦语"],
+  ["minimax","MiniMax"],
+  ["huawei","华为／鸿蒙"],
+  ["alibaba","阿里巴巴／阿里云"],
+  ["tencent","腾讯"],
+  ["bytedance","字节跳动"],
+  ["baidu","百度"],
+  ["xiaomi","小米"],
+  ["modelscope","魔搭"],
+  ["openai","OpenAI"],
+  ["anthropic","Anthropic"],
+  ["google","Google"],
+  ["meta","Meta"],
+  ["nvidia","NVIDIA"],
+  ["microsoft","Microsoft"],
+  ["huggingface","Hugging Face"],
+  ["ollama","Ollama"],
+  ["vllm","vLLM"],
+  ["amazon","亚马逊／AWS"],
+  ["apple","苹果"],
+  ["perplexity","Perplexity"],
+] as const;
+
+export const NEWS_EVENT_TYPES = [
+  ["release","发布"],
+  ["update","更新"],
+  ["research","研究"],
+  ["partnership","合作"],
+  ["business","融资与收购"],
+  ["regulation","监管与诉讼"],
+] as const;
+
 export interface NewsPublicItemDto {
   id: string;
   eventId: string;
@@ -1848,6 +1898,7 @@ export interface NewsPublicItemDto {
   categoryId: string;
   topicIds: string[];
   entityIds: string[];
+  relatedEntityIds?: string[];
   eventTypeId: string | null;
   language: string | null;
   originalPublisher: string | null;
@@ -1866,6 +1917,7 @@ export interface NewsPublicEventDto {
   categoryId: string;
   topicIds: string[];
   entityIds: string[];
+  relatedEntityIds?: string[];
   eventTypeId: string | null;
   language: string | null;
   originalPublisher: string | null;
@@ -1894,14 +1946,37 @@ export interface NewsPublicPageDto {
     name: string;
   }[];
 }
+export interface NewsSnapshotDto {
+  id: string;
+  title: string;
+  url: string;
+  capturedAt: number;
+  body: string;
+  partial: boolean;
+  media: {
+    kind: 'image' | 'video';
+    index: number;
+  }[];
+  blocks?: ({
+    kind: 'paragraph' | 'heading' | 'quote';
+    text: string;
+  } | {
+    kind: 'media';
+    index: number;
+  })[];
+  videoUnavailable?: boolean;
+}
 
 export interface NewsSourceConfigDto {
   id: string;
   name: string;
-  kind: 'rss_atom' | 'github_releases' | 'hacker_news';
+  kind: 'rss_atom' | 'github_releases' | 'hacker_news' | 'wechat_search' | 'xiaohongshu_search' | 'kuaishou_search' | 'douyin_search';
   url: string;
   allowedHosts: string[];
   enabled: boolean;
+  manualOnly?: boolean;
+  keywords?: string[];
+  collectorAccountIds?: string[];
   intervalMinutes: number;
   categoryId: string;
   region?: 'cn' | 'global';
@@ -1919,15 +1994,19 @@ export interface NewsSourceStateDto {
   failureCount: number;
   lastDurationMs: number | null;
   lastFetchedCount: number | null;
+  lastInsertedCount?: number | null;
 }
 
 export interface NewsAdminSourceDto {
   id: string;
   name: string;
-  kind: 'rss_atom' | 'github_releases' | 'hacker_news';
+  kind: 'rss_atom' | 'github_releases' | 'hacker_news' | 'wechat_search' | 'xiaohongshu_search' | 'kuaishou_search' | 'douyin_search';
   url: string;
   allowedHosts: string[];
   enabled: boolean;
+  manualOnly?: boolean;
+  keywords?: string[];
+  collectorAccountIds?: string[];
   intervalMinutes: number;
   categoryId: string;
   region?: 'cn' | 'global';
@@ -1943,18 +2022,29 @@ export interface NewsAdminSourceDto {
     failureCount: number;
     lastDurationMs: number | null;
     lastFetchedCount: number | null;
+    lastInsertedCount?: number | null;
   } | null;
   totalItemCount: number;
+  latestPublishedAt?: number | null;
+  addedAt?: number | null;
+  updatedAt?: number | null;
+  activeRun?: {
+    trigger: 'automatic' | 'manual';
+    startedAt: number;
+  } | null;
 }
 
 export interface NewsAdminSourcesDto {
   sources: {
     id: string;
     name: string;
-    kind: 'rss_atom' | 'github_releases' | 'hacker_news';
+    kind: 'rss_atom' | 'github_releases' | 'hacker_news' | 'wechat_search' | 'xiaohongshu_search' | 'kuaishou_search' | 'douyin_search';
     url: string;
     allowedHosts: string[];
     enabled: boolean;
+    manualOnly?: boolean;
+    keywords?: string[];
+    collectorAccountIds?: string[];
     intervalMinutes: number;
     categoryId: string;
     region?: 'cn' | 'global';
@@ -1970,8 +2060,27 @@ export interface NewsAdminSourcesDto {
       failureCount: number;
       lastDurationMs: number | null;
       lastFetchedCount: number | null;
+      lastInsertedCount?: number | null;
     } | null;
     totalItemCount: number;
+    latestPublishedAt?: number | null;
+    addedAt?: number | null;
+    updatedAt?: number | null;
+    activeRun?: {
+      trigger: 'automatic' | 'manual';
+      startedAt: number;
+    } | null;
+  }[];
+  accounts?: {
+    id: string;
+    name: string;
+    profile: string;
+    enabled: boolean;
+    platform?: 'wechat' | 'xiaohongshu' | 'kuaishou' | 'douyin';
+    status: 'unchecked' | 'ready' | 'login_required' | 'access_restricted' | 'profile_missing' | 'browser_unavailable';
+    lastUsedAt: number | null;
+    attentionKeyword?: string;
+    loginWindow?: 'open' | 'background' | 'checking';
   }[];
 }
 
@@ -2024,6 +2133,7 @@ export interface NewsMemberEventDto {
   categoryId: string;
   topicIds: string[];
   entityIds: string[];
+  relatedEntityIds?: string[];
   eventTypeId: string | null;
   language: string | null;
   originalPublisher: string | null;
@@ -2057,6 +2167,7 @@ export interface NewsMemberPageDto {
     categoryId: string;
     topicIds: string[];
     entityIds: string[];
+    relatedEntityIds?: string[];
     eventTypeId: string | null;
     language: string | null;
     originalPublisher: string | null;

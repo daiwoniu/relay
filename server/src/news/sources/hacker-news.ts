@@ -1,4 +1,5 @@
 import type { SourceCandidate } from './source-types.js';
+import { htmlSnapshot } from '../snapshot/source-content.js';
 
 interface HackerNewsItem {
   id?: unknown;
@@ -17,5 +18,6 @@ export function parseHackerNewsItem(value: HackerNewsItem, sourceId: string): So
   return {
     sourceId, rawUrl, baseUrl: 'https://news.ycombinator.com/', title: value.title.trim(),
     description: null, rawPublishedAt: typeof value.time === 'number' ? value.time : null,
+    ...(typeof value.text === 'string' && value.text.trim() ? { snapshot: htmlSnapshot(value.text, rawUrl, false) } : {}),
   };
 }

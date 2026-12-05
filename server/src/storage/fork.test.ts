@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './storage-fixture.test-support.js';
 import { StorageWorkerClient } from './worker-client.js';
+import { TOKEN_CONSUMPTION_SCHEMA_SQL } from './native-token-consumption.js';
 import type { CoreCommandInputs, CoreCommandName, CoreCommandOutputs } from './contracts.js';
 
 const principal = (userId = 'owner') => ({ kind: 'user' as const, userId, authSessionHash: `auth-${userId}` });
@@ -22,6 +23,10 @@ async function prepared() {
 test('fork preparation, exclusive claim, acknowledged child and final copy are durable and idempotent', async () => {
   const p = await prepared();
   try {
+    p.f.mutate(TOKEN_CONSUMPTION_SCHEMA_SQL);
+    p.f.mutate(`UPDATE messages SET metadata='{"tokenUsage":{"inputTokens":100,"cachedInputTokens":0,"outputTokens":20,"reasoningOutputTokens":0,"totalTokens":120,"modelContextWindow":null}}' WHERE id='m1';
+      INSERT INTO ai_token_consumption(engine,engine_session_id,engine_turn_id,source,counter,session_id,attempt_id,project_id,observed_at,input_tokens,output_tokens,total_tokens)
+      VALUES('codex','thread','turn','codex_request',120,'session','attempt','project',1,100,20,120)`);
     const begin = await p.begin(), scope = { sessionId: 'session', externalOperationId: begin.externalOperationId };
     assert.equal(p.f.scalar('SELECT count(*) FROM sessions'), 1);
     assert.equal((await p.begin()).externalOperationId, begin.externalOperationId);
@@ -34,6 +39,8 @@ test('fork preparation, exclusive claim, acknowledged child and final copy are d
     assert.equal(finished.forkedSessionId, begin.forkedSessionId);
     assert.equal(p.f.scalar(`SELECT engine_session_id FROM sessions WHERE id='${finished.forkedSessionId}'`), 'new-child');
     assert.equal(p.f.scalar(`SELECT count(*) FROM messages WHERE session_id='${finished.forkedSessionId}'`), 2);
+    assert.equal(p.f.scalar(`SELECT sum(json_extract(metadata,'$.tokenUsage.totalTokens')) FROM messages`), 240);
+    assert.equal(p.f.scalar('SELECT sum(total_tokens) FROM ai_token_consumption'), 120);
     assert.equal((await p.port.lookup({ storeId: 'store', operationId: 'finish', principal: principal() })).state, 'committed');
     assert.equal((await p.commit('session.finishFork', { ...scope, uploads: [] })).forkedSessionId, finished.forkedSessionId);
     assert.equal(p.f.scalar('SELECT count(*) FROM sessions'), 2);

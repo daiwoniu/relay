@@ -1,4 +1,5 @@
 import type { ProcessItemDto } from '../contracts/index.js';
+import type { EngineTurnItem } from '../engine/adapter.js';
 import { presentProcessItems } from './presenter.js';
 
 const COMMAND_FIELD_LIMIT = 8 * 1024;
@@ -112,6 +113,35 @@ function normalizeStoredOutputSummary(value: unknown): StoredOutputSummary | und
   };
 }
 
+function compactOutputFields(details: Record<string, unknown>, keepSummary: boolean): void {
+  const previousSummary = keepSummary ? normalizeStoredOutputSummary(details.outputSummary) : undefined;
+  let summary: StoredOutputSummary | undefined;
+  delete details.outputSummary;
+  for (const key of OUTPUT_FIELDS) {
+    if (keepSummary && !summary && details[key] !== undefined) summary = summarizeOutput(key, details[key]);
+    delete details[key];
+  }
+  summary ??= previousSummary;
+  if (summary) details.outputSummary = summary;
+}
+
+/** Keep provider fields used by recovery while removing large display-only outputs. */
+export function compactRecoveryProcessItem(item: EngineTurnItem): EngineTurnItem {
+  const image = item.type === 'imageGeneration';
+  if (!image && !OUTPUT_ITEM_TYPES.has(item.type)) return item;
+  const compactOutput = <T extends Record<string, unknown>>(source: T): T => {
+    const copy = { ...source };
+    compactOutputFields(copy, !image);
+    return copy;
+  };
+  const result = compactOutput(item);
+  for (const key of ['raw', 'details']) {
+    const source = result[key];
+    if (isRecord(source)) result[key] = compactOutput(source);
+  }
+  return result;
+}
+
 function compactFileChanges(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   return value.flatMap((entry) => {
@@ -137,9 +167,7 @@ function compactFileChanges(value: unknown): unknown {
 function compactDetails(item: ProcessItemDto): Record<string, unknown> {
   const details = { ...item.details };
   // Image bytes already live in saved files. Never duplicate base64 in message history.
-  if (item.type === 'imageGeneration') {
-    for (const key of OUTPUT_FIELDS) delete details[key];
-  }
+  if (item.type === 'imageGeneration') compactOutputFields(details, false);
   for (const key of FILE_CHANGE_FIELDS) {
     if (details[key] !== undefined) details[key] = compactFileChanges(details[key]);
   }
@@ -167,15 +195,7 @@ function compactDetails(item: ProcessItemDto): Record<string, unknown> {
   for (const key of NARRATIVE_FIELDS) {
     if (details[key] !== undefined) details[key] = boundField(details[key], NARRATIVE_FIELD_LIMIT);
   }
-  if (OUTPUT_ITEM_TYPES.has(item.type)) {
-    let outputSummary = normalizeStoredOutputSummary(details.outputSummary);
-    delete details.outputSummary;
-    for (const source of OUTPUT_FIELDS) {
-      if (!outputSummary && details[source] !== undefined) outputSummary = summarizeOutput(source, details[source]);
-      delete details[source];
-    }
-    if (outputSummary) details.outputSummary = outputSummary;
-  }
+  if (OUTPUT_ITEM_TYPES.has(item.type)) compactOutputFields(details, true);
   return details;
 }
 

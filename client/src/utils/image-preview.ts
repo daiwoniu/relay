@@ -47,7 +47,7 @@ function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number):
   return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
 }
 
-function blobToDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
+export function blobToDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     throwIfAborted(signal);
     const reader = new FileReader();
@@ -59,7 +59,10 @@ function blobToDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
       signal?.removeEventListener('abort', abort);
       resolve(String(reader.result));
     };
-    reader.onerror = () => reject(new Error('压缩图片读取失败'));
+    reader.onerror = () => {
+      signal?.removeEventListener('abort', abort);
+      reject(new Error('图片读取失败'));
+    };
     signal?.addEventListener('abort', abort, { once: true });
     reader.readAsDataURL(blob);
   });

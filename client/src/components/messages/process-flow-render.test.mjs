@@ -948,7 +948,7 @@ test('状态栏展示实际当前动作，停止与恢复状态优先于旧工�
   const context=makeContext([{id:'read',type:'commandExecution',status:'in_progress',details:{command:'cat src/main.ts'}}]);
   assert.match(render(context), /当前：查看文件/);
   assert.match(render(context), /src\/main.ts/);
-  for (const [state,label,detail] of [['stopping','停止中','等待引擎确认停止结果'],['recovering','恢复中','恢复连接与执行状态'],['awaiting_action','等待回答','等待用户回答或授权']]) {
+  for (const [state,label,detail] of [['stopping','停止中','等待引擎确认停止结果'],['recovering','恢复中','恢复连接与执行状态'],['awaiting_action','等待操作','请查看上方待处理事项']]) {
     const html=render(context,{runtimeStatus:{state,label}});
     assert.match(html,new RegExp(label)); assert.match(html,new RegExp(detail));
   }
@@ -1132,7 +1132,7 @@ test('排队补充不会被当成用户待回答，也不抢占当前操作定�
   context.inputs=[{id:'queued',label:'用户补充要求',content:'下一轮再处理',delivery:'等待下一轮处理',state:'waiting',positionKnown:true}];
   const html=render(context,{runtimeStatus:{state:'processing',label:'处理中'}});
   assert.match(html,/等待下一轮处理/); assert.match(html,/暂未收到新的可展示事件/);
-  assert(!html.includes('等待用户回答或授权')); assert(!html.includes('回到当前'));
+  assert(!html.includes('请查看上方待处理事项')); assert(!html.includes('回到当前'));
 });
 
 test('三种分类默认全部折叠，活跃或选中节点也不自动展开', () => {

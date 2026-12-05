@@ -42,10 +42,10 @@ export default function UserMenu({
   useFeatureView('user_menu',anchorRect!==null,mobile?'mobile_sheet':'sidebar');
   const navigateMenu = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
     if (!items.length) return;
     event.preventDefault();
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const current = items.indexOf(document.activeElement as HTMLElement);
     const last = items.length - 1;
     const target = event.key === 'Home' ? 0 : event.key === 'End' ? last
       : event.key === 'ArrowDown' ? (current + 1) % items.length

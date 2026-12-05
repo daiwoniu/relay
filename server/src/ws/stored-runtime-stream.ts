@@ -22,7 +22,8 @@ export async function projectStoredRuntimeStream(runtime:SessionRuntime,envelope
     &&!['interaction','contextCompaction','systemNotice'].includes(event.item.type);
   if(!tool&&!['delta','request_forwarded','turn_start'].includes(event.type))return false;
   guard.assertCurrent();
-  if(envelope.meta.source!=='realtime'&&envelope.meta.source!=='request_response')return true;
+  if(envelope.meta.source!=='realtime'&&envelope.meta.source!=='request_response'
+    && !(event.type==='request_forwarded'&&envelope.meta.source==='local'))return true;
   const identity=`${envelope.meta.source}:${event.type}:${envelope.meta.eventId??envelope.meta.sequence}`;
   let seen=seenEvents.get(runtime);if(!seen){seen=new Set();seenEvents.set(runtime,seen);}
   if(seen.has(identity))return true;
@@ -34,7 +35,11 @@ export async function projectStoredRuntimeStream(runtime:SessionRuntime,envelope
     if(event.phase==='commentary'||event.phase==='final_answer'){
       const id=event.itemId||event.phase;
       runtime.processTimeline=appendNarrativeDelta(runtime.processTimeline,id,event.content,runtime.engine==='codex'?envelope.meta.observedAt:undefined);
-      if(event.phase==='final_answer'){runtime.lastFinalAnswerItemId=id;runtime.finalAnswerContent+=event.content;}
+      if(event.phase==='final_answer'){
+        runtime.lastFinalAnswerItemId=id;
+        runtime.finalAnswerItemIds.add(id);
+        runtime.finalAnswerContent+=event.content;
+      }
       else runtime.commentaryContent+=event.content;
     }
     publication={...event,sessionId:runtime.sessionId,...(runtime.engine==='codex'&&runtime.processTimeline.length>timelineLength?{observedAt:envelope.meta.observedAt}:{})};

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LEGACY_DISABLED_SEED_SOURCES, SEED_SOURCES } from './seed-sources.js';
+import { validateSourceConfig } from '../policy/global-policy.js';
 
 test('种子清单只包含可采集来源且覆盖多类来源', () => {
   assert.ok(SEED_SOURCES.length >= 12);
@@ -11,7 +12,7 @@ test('种子清单只包含可采集来源且覆盖多类来源', () => {
   for (const source of SEED_SOURCES) {
     assert.equal(new URL(source.url).protocol, 'https:');
     assert.ok(source.allowedHosts.includes(new URL(source.url).hostname));
-    assert.equal(source.enabled, true);
+    assert.deepEqual(validateSourceConfig(source), source);
   }
   assert.equal(LEGACY_DISABLED_SEED_SOURCES.length, 5);
   assert.ok(LEGACY_DISABLED_SEED_SOURCES.every((source) => !source.enabled && Boolean(source.disabledReason)));
@@ -50,5 +51,26 @@ test('近期可采集的国内中文媒体订阅源已启用并标记为国内',
     assert.equal(source?.enabled, true);
     assert.equal(source?.region, 'cn');
     assert.deepEqual(source?.allowedHosts, [new URL(url).hostname]);
+  }
+});
+
+test('具身智能作为启用的国内微信公众号关键词来源随服务启动', () => {
+  const source = SEED_SOURCES.find((entry) => entry.id === 'cn-wechat-embodied-ai');
+  assert.ok(source);
+  assert.deepEqual(validateSourceConfig(source), source);
+  assert.equal(source.kind, 'wechat_search');
+  assert.equal(source.enabled, true);
+  assert.equal(source.region, 'cn');
+  assert.equal(new URL(source.url).searchParams.get('query'), '具身智能');
+});
+
+test('三个社交关键词来源默认停用，并限制到各平台的搜索域名', () => {
+  const sources = SEED_SOURCES.filter((source) => !source.enabled);
+  assert.deepEqual(sources.map((source) => source.kind), ['xiaohongshu_search', 'kuaishou_search', 'douyin_search']);
+  for (const source of sources) {
+    assert.equal(source.region, 'cn');
+    assert.deepEqual(source.keywords, ['具身智能']);
+    assert.deepEqual(source.collectorAccountIds, []);
+    assert.throws(() => validateSourceConfig({ ...source, allowedHosts: ['example.com'], url: 'https://example.com/search' }), /对应平台/);
   }
 });

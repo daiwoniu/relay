@@ -5,6 +5,8 @@ import type { EngineDescriptor } from './catalog.js';
 import type { EngineDiagnostic } from './diagnostics.js';
 import type { EngineCapacityObservation } from './diagnostics.js';
 import type { EngineEventEnvelope } from './events.js';
+import type { TokenConsumption } from './token-consumption.js';
+import type { OpenCodeHistoryRequest } from '../storage/codex-history-contract.js';
 import type { EnginePerformanceMilestone } from './performance-observability.js';
 import type {
   EngineAvailabilityAdapter,
@@ -41,7 +43,7 @@ export type EngineEvent =
   | { type: 'message_complete'; turnId: string; content: string; processContent?: string; finalAnswerItemId?: string; usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } | null }
   | { type: 'error'; diagnostic: EngineDiagnostic }
   | { type: 'model_info'; model: string; platformOs?: string; modelProvider?: string; reasoningEffort?: string }
-  | { type: 'token_usage'; usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number; totalTokens: number; modelContextWindow: number | null } }
+  | { type: 'token_usage'; usage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number; totalTokens: number; modelContextWindow: number | null }; consumption?: TokenConsumption; openCodeSteps?: OpenCodeHistoryRequest[] }
   | {
       type: 'recovery_snapshot';
       turnId: string;
@@ -83,6 +85,8 @@ export interface EngineAvailability {
 }
 
 export interface EngineTurnOptions {
+  /** Set only by the authenticated, stored desktop-owner dispatch. */
+  desktopBrowser?: { targets: readonly string[]; manualHandoff?: true };
   preferences: {
     modelId: string | null;
     reasoningEffort: string | null;

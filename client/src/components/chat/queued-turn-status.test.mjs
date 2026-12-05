@@ -40,7 +40,7 @@ test('输入区只显示简短排队提示且不恢复上方排队卡', async ()
     submissionPhase: 'idle',
     deletingAttachment: false,
     hasUnreadyAttachments: false,
-  })?.message, '消息已排队');
+  })?.message, '等待引擎名额');
   assert.match(chatInput, /composerStatusNotices = getComposerStatusNotices\(\{[\s\S]*isQueued: isQueueWaiting/);
   assert.match(chatInput, /useDelayedComposerStatusNotices\(composerStatusNotices, attachmentDraftKey\)/);
   assert.doesNotMatch(chatInput, /可在上方取消/);
@@ -55,7 +55,7 @@ test('排队时在输入框内保留取消入口', async () => {
   ]);
   assert.match(chatView, /cancelQueuedTurn/);
   assert.match(chatInput, /onCancelQueued=\{onCancelQueued\}/);
-  assert.match(submitControl, /if \(isQueued\)[\s\S]*aria-label=\{isCancellingQueued \? '正在取消排队' : '取消排队'\}/);
+  assert.match(submitControl, /if \(isQueued\)[\s\S]*aria-label=\{isCancellingQueued \? '正在取消回合' : '取消待运行回合'\}/);
   assert.match(submitControl, /if \(isQueued\)[\s\S]*\{sendControl\}/);
 });
 

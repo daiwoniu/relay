@@ -41,10 +41,15 @@ test('解析三种 Codex 文件指令并生成目标路径', () => {
 });
 
 test('支持行号定位并拒绝缺失目标、未知字段和未加引号属性', () => {
-  assert.equal(
-    parseCodexDirective(':codex-file-citation{path="src/app.ts" line_start="12" line_end="18"}')?.locator,
-    '第 12–18 行',
-  );
+  const citation = parseCodexDirective(':codex-file-citation{path="src/app.ts" line_start="12" line_end="18"}');
+  assert.equal(citation?.locator, '第 12–18 行');
+  assert.equal(citation?.line, 12);
+  const malformed = parseCodexDirective(':codex-file-citation{path="src/app.ts" line_start="12abc"}');
+  assert.equal(malformed?.locator, undefined);
+  assert.equal(malformed?.line, undefined);
+  const page = parseCodexDirective(':codex-file-citation{path="notes.pdf" page_number="4" line_start="12"}');
+  assert.equal(page?.locator, '第 4 页');
+  assert.equal(page?.line, undefined);
   assert.equal(parseCodexDirective(':codex-file-citation{purpose="output"}'), null);
   assert.equal(parseCodexDirective('::codex-inline-vis{file=demo.html}'), null);
   assert.equal(parseCodexDirective('::codex-inline-vis{file="demo.html" title="标题"}'), null);

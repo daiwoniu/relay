@@ -17,6 +17,8 @@ export function summarizeTaskCardStatus(input:{
   const current=relations.filter(row=>row.current&&!row.completed);
   const uncovered=current.filter(row=>!active.some(ledger=>ledger.task.feishuWorkItemIds.includes(row.id)||row.ledgers?.some(item=>item.task.id===ledger.task.id)));
   const root=input.sources.find(row=>row.source==='飞书');
+  const rootAction=input.parentCurrent&&!input.parentEnded;
+  const newOrReopened=(status:string)=>/^(新建|重新打开)$/.test(status);
   const finish=(label:string,tone:CardStatus['tone'],reason:string):CardStatus=>{
     const preview=(rows:string[],limit=3)=>[...rows.slice(0,limit),...(rows.length>limit?[`另有 ${rows.length-limit} 项，详见卡片及详情。`]:[])];
     return {source:'汇总',label,tone,description:[`汇总：${label}`,reason,
@@ -33,11 +35,10 @@ export function summarizeTaskCardStatus(input:{
   if(states.includes('doing'))return finish('处理中','doing','存在明确登记为处理中的本地工作；不代表已核实远端进程正在运行。');
   if(states.some(state=>!['todo','waiting','paused','review_pending'].includes(state??'')))return finish('待核实','unknown','本地存在未登记或无法识别的状态，不能推断为完成。');
   if(states.includes('todo'))return finish('待处理','waiting','存在本地明确登记的待处理工作。');
-  if(current.some(row=>/^(新建|重新打开)$/.test(row.status)))return finish('待处理','waiting','存在新建或重新打开的本人未完成事项，既有交付不能覆盖这次新增工作。');
-  if(input.personalCompleted&&!active.length&&!current.length&&!input.uncertain&&!input.stale&&!input.parentEnded)return finish('本轮已完成','completed','本人本轮交付已完成，飞书仍待验收；保留的经办身份不视为新的待办。');
-  const rootAction=input.parentCurrent&&!input.parentEnded;
+  if(current.some(row=>newOrReopened(row.status))||rootAction&&root&&newOrReopened(root.label))return finish('待处理','waiting','存在新建或重新打开的本人未完成事项，既有交付不能覆盖这次新增工作。');
+  if(input.personalCompleted&&!input.parentExplicit&&!active.length&&!current.length&&!input.uncertain&&!input.stale&&!input.parentEnded)return finish('本轮已完成','completed','本人本轮交付已完成，飞书仍待验收；保留的经办身份不视为新的待办。');
   const sourceAcceptance=!!root&&acceptance(root.label);
-  if((current.length>0||sourceAcceptance)&&(!rootAction||sourceAcceptance)&&current.every(row=>acceptance(row.status))
+  if((current.length>0||sourceAcceptance)&&(!rootAction||sourceAcceptance&&!input.parentExplicit)&&current.every(row=>acceptance(row.status))
     &&states.every(state=>state==='waiting'||state==='review_pending'))return finish('待验收','waiting','当前未完成的飞书事项均处于待验收阶段；不据此推断验收操作者是你。');
   const actionable=(row:CardRelation)=>row.target?.kind==='subtask'||row.target?.kind==='parent'||row.target?.kind==='project'&&(row.target.item.actionability==='current'||/^(新建|待处理|重新打开|处理中)$/.test(row.status));
   if(uncovered.some(actionable))return finish('待处理','waiting','存在本人当前未完成的子任务或明确待办，需要继续处理。');
@@ -46,7 +47,7 @@ export function summarizeTaskCardStatus(input:{
   if(states.includes('paused'))return finish('已暂停','unknown','尚未完成的本地工作均已暂停；不能当作正在执行或已完成。');
   if(current.length||rootAction){
     if(ledgers.length)return finish('待确认','waiting','本地交付已结束，但飞书仍有本人当前责任；需核对是否已有新的可执行工作，不自动重开台账。');
-    const explicitRoot=rootAction&&(input.parentExplicit||!!root&&/^(新建|待处理|重新打开|处理中)$/.test(root.label));
+    const explicitRoot=rootAction&&(input.parentExplicit||!!root&&/^(待处理|处理中)$/.test(root.label));
     return current.some(actionable)||explicitRoot
       ?finish('待处理','waiting','飞书本人当前节点或明确的新建／待处理事项尚未完成。')
       :finish('待确认','waiting','飞书仍有未完成责任；仅状态责任或归属不能证明当前需要执行具体操作。');

@@ -8,6 +8,7 @@ import { FileAccessGrants } from '../file-access.js';
 import { StoredFilesystem } from './stored-filesystem.js';
 import { hashSessionToken } from '../auth/session.js';
 import { Hono } from 'hono';
+import { PDFDocument } from 'pdf-lib';
 import { createStoredFilesystemRouter } from '../routes/stored-filesystem.js';
 
 test('Native filesystem Worker preserves previews and host grants with current account/project fences',async()=>{
@@ -15,7 +16,11 @@ test('Native filesystem Worker preserves previews and host grants with current a
   f.mutate(`UPDATE projects SET path='${project.replaceAll("'","''")}' WHERE id='project'`);
   const port=await StorageWorkerClient.open({filename:f.filename,storeId:'store',generation:1,initialize:true}),grants=new FileAccessGrants();
   let revokeBeforeDispatch=false;
-  const service=new StoredFilesystem({port,grants,assertExclusiveWriter:async()=>{if(revokeBeforeDispatch)f.mutate("UPDATE users SET disabled_at=1 WHERE id='owner'");}});
+  let editBeforeDispatch: (() => Promise<void>) | undefined;
+  const service=new StoredFilesystem({port,grants,assertExclusiveWriter:async()=>{
+    if(revokeBeforeDispatch)f.mutate("UPDATE users SET disabled_at=1 WHERE id='owner'");
+    await editBeforeDispatch?.();
+  }});
   const owner={kind:'user' as const,userId:'owner',authSessionHash:hashSessionToken('synthetic-files-owner')},other={...owner,userId:'other',authSessionHash:hashSessionToken('synthetic-files-other')};
   f.mutate(`UPDATE auth_sessions SET token_hash='${owner.authSessionHash}' WHERE user_id='owner';UPDATE auth_sessions SET token_hash='${other.authSessionHash}' WHERE user_id='other'`);
   const read=(file:string,token?:string)=>'/read?'+new URLSearchParams({path:file,...(token?{accessToken:token}:{})});
@@ -41,6 +46,73 @@ test('Native filesystem Worker preserves previews and host grants with current a
     const jsResult=await service.request(owner,read(currentJs),'GET');
     assert.equal(jsResult.status,200);
     assert.equal((await jsResult.json() as any).content,jsContent);
+    const largeText = path.join(project, 'large.txt');
+    const largeContent = 'a'.repeat(3 * 1024 * 1024 + 1);
+    await fs.writeFile(largeText, largeContent);
+    const preview = async (host: string, peer?: string, clientAddress?: string) => {
+      const response = await app.request(`http://${host}/api/filesystem${read(largeText)}`, {
+        headers: {
+          cookie: 'relay_session=synthetic-files-owner',
+          'x-forwarded-for': '192.168.1.10',
+          ...(clientAddress ? { 'x-relay-client-address': clientAddress } : {}),
+        },
+      }, { incoming: { socket: { remoteAddress: peer } } });
+      assert.equal(response.status, 200);
+      return await response.json() as { content: string; truncated?: boolean };
+    };
+    assert.equal((await preview('localhost', '::1', '::ffff:127.0.0.1')).content, largeContent);
+    assert.equal((await preview('192.168.1.2:9081', '127.0.0.1', '192.168.1.10')).content, largeContent);
+    assert.equal((await preview('[fd12::2]:9081', '::1', 'fd12::10')).content, largeContent);
+    assert.equal((await preview('relay.example', '127.0.0.1', '192.168.1.10')).truncated, true);
+    assert.equal((await preview('192.168.1.2:9081', '127.0.0.1', '203.0.113.10')).truncated, true);
+    assert.equal((await preview('192.168.1.2:9081', '203.0.113.10', '192.168.1.10')).truncated, true);
+    assert.equal((await preview('localhost', '::1')).truncated, true);
+    assert.equal((await preview('localhost', '::1', 'invalid-ip')).truncated, true);
+    assert.equal((await preview('localhost')).truncated, true);
+    const cacheHeaders = { cookie: 'relay_session=synthetic-files-owner' };
+    const readCached = (version: string, file = largeText) => app.request(
+      'https://relay.example/api/filesystem' + read(file) + '&previewVersion=' + encodeURIComponent(version),
+      { headers: cacheHeaders },
+    );
+    const initialTime = new Date('2026-01-01T00:00:00Z');
+    await fs.utimes(largeText, initialTime, initialTime);
+    const cacheable = await readCached('');
+    assert.equal(cacheable.headers.get('Cache-Control'), 'private, no-store');
+    const initial = await cacheable.json() as { content: string; truncated: boolean; previewVersion: string };
+    assert.equal(initial.truncated, true);
+    assert.ok(initial.previewVersion);
+    const unchanged = await readCached(initial.previewVersion);
+    assert.deepEqual(await unchanged.json(), { type: 'preview-not-modified', previewVersion: initial.previewVersion });
+    editBeforeDispatch = async () => {
+      await fs.writeFile(largeText, 'b' + largeContent.slice(1));
+      await fs.utimes(largeText, initialTime, initialTime);
+    };
+    try {
+      await assert.rejects(service.request(owner, read(largeText) + '&previewVersion=' + initial.previewVersion, 'GET'), { code: 'CONFLICT' });
+    } finally {
+      editBeforeDispatch = undefined;
+    }
+    const changed = await (await readCached(initial.previewVersion)).json() as typeof initial;
+    assert.notEqual(changed.previewVersion, initial.previewVersion);
+    assert.equal(changed.truncated, true);
+    assert.ok(changed.content.startsWith('b'));
+    await fs.unlink(largeText);
+    assert.equal((await readCached(changed.previewVersion)).status, 404);
+    const pdfPath = path.join(project, 'large.pdf');
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage();
+    const comments = Buffer.from('% preview fixture\n'.repeat(200_000));
+    page.node.addContentStream(pdf.context.register(pdf.context.stream(comments)));
+    await fs.writeFile(pdfPath, await pdf.save());
+    const pdfSource = '?'+new URLSearchParams({ path: pdfPath });
+    const pdfHeaders = { cookie: 'relay_session=synthetic-files-owner', 'x-relay-client-address': '192.168.1.10' };
+    const env = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
+    const publicPdf = await app.request('https://relay.example/api/filesystem/preview-pdf-source'+pdfSource, { headers: pdfHeaders }, env);
+    assert.equal(publicPdf.status, 400);
+    const localPdf = await app.request('http://192.168.1.2/api/filesystem/preview-pdf-source'+pdfSource, { headers: pdfHeaders }, env);
+    assert.equal(localPdf.status, 200);
+    assert.equal(localPdf.headers.get('Content-Type'), 'application/pdf');
+    assert.ok((await localPdf.arrayBuffer()).byteLength > 3 * 1024 * 1024);
     const denied=await service.request(owner,read(host),'GET');assert.equal(denied.status,403);
     const journal=path.join(project,'.relay_upload','.promotions','intent.json');await fs.mkdir(path.dirname(journal),{recursive:true});await fs.writeFile(journal,'private');
     const journalToken=grants.grant(journal,'owner');await assert.rejects(service.request(owner,read(journal,journalToken),'GET'),{code:'FORBIDDEN'});

@@ -5,6 +5,7 @@ import { ProjectFileActivities } from '../uploads/project-file-activities.js';
 import { UploadPromoter } from '../uploads/upload-promoter.js';
 import type { FileAccessGrants } from '../file-access.js';
 import fs from 'node:fs/promises';
+import { z } from 'zod';
 import { feishuAttachmentOwnerId, isFeishuExecutionResource } from '../integrations/feishu-im/native-session-scope.js';
 import { composeMessageCodexInput } from '../messages/message-attachments.js';
 import { assertUploadScope } from './stored-upload-reads.js';
@@ -38,8 +39,16 @@ export class StoredMessageAttachments{
   }
   async prepareEngineInput(claim:QueueClaim,payload:StoredClaimedTurn,signal:AbortSignal):Promise<string>{
     let metadata:unknown;try{metadata=JSON.parse(payload.message.metadata??'{}');}catch{throw new StorageContractError('INVALID_ARGUMENT');}
-    const attachments=MessageAttachmentDtoSchema.array().max(10).parse((metadata as {attachments?:unknown})?.attachments??[]);
+    const stored=metadata as {attachments?:unknown;followupAttachmentSources?:unknown}|null;
+    const attachments=MessageAttachmentDtoSchema.array().max(10).parse(stored?.attachments??[]);
     if(!attachments.length)return payload.message.content;
+    const sources=z.array(z.string().min(1)).length(attachments.length).optional().parse(stored?.followupAttachmentSources);
+    const bySource=new Map<string,MessageAttachmentDto[]>();
+    for(const [index,attachment] of attachments.entries()){
+      const messageId=sources?.[index]??payload.message.id;
+      const group=bySource.get(messageId)??[];
+      group.push(attachment);bySource.set(messageId,group);
+    }
     const physicalRoot=await fs.realpath(payload.session.projectPath);
     const guard=async()=>{if(this.closed||signal.aborted)throw new StorageContractError('NOT_SUBMITTED');await this.options.assertExclusiveWriter();
       if(await fs.realpath(payload.session.projectPath)!==physicalRoot)throw new StorageContractError('CONFLICT');
@@ -47,7 +56,9 @@ export class StoredMessageAttachments{
     const userId=isFeishuExecutionResource(claim.resourceKey)?feishuAttachmentOwnerId(claim.requestedByUserId):claim.requestedByUserId;
     const scope:UploadReadScope={projectId:payload.session.projectId,projectPath:payload.session.projectPath,ownerUserId:payload.session.ownerUserId,viewerUserId:userId,viewerRole:'member',active:true,revision:payload.sourceDigest};
     await this.options.files.withMutation(scope,guard,async ownedSignal=>{
-      await this.options.promoter.inspect({projectPath:physicalRoot,projectId:scope.projectId,userId,messageId:payload.message.id,attachments},async()=>{await guard();return true;},ownedSignal);
+      for(const [messageId,group] of bySource){
+        await this.options.promoter.inspect({projectPath:physicalRoot,projectId:scope.projectId,userId,messageId,attachments:group},async()=>{await guard();return true;},ownedSignal);
+      }
       await guard();
     });
     return composeMessageCodexInput(payload.message.content,attachments);

@@ -10,7 +10,9 @@ import { StorageWorkerClient } from '../storage/worker-client.js';
 import { hashSessionToken } from '../auth/session.js';
 import { FileAccessGrants } from '../file-access.js';
 import { StoredFileDownloads } from './stored-file-downloads.js';
+import { StoredFilesystem } from './stored-filesystem.js';
 import { createStoredFileDownloadsRouter } from '../routes/stored-file-downloads.js';
+import { createStoredFilesystemRouter } from '../routes/stored-filesystem.js';
 const user='11111111-1111-4111-8111-111111111111',project='22222222-2222-4222-8222-222222222222';
 const principal={kind:'user' as const,userId:user,authSessionHash:hashSessionToken('synthetic-download-owner')};
 const other={kind:'user' as const,userId:'other',authSessionHash:hashSessionToken('synthetic-download-other')},admin={kind:'user' as const,userId:'admin',authSessionHash:hashSessionToken('synthetic-download-admin')};
@@ -62,6 +64,46 @@ test('candidate download HTTP preserves attachment headers and rejects untrusted
     assert.equal((await app.request(url)).status,401);assert.equal((await app.request(url+'&extra=1',{headers})).status,400);assert.equal((await app.request(url+'&path=foreign',{headers})).status,400);const response=await app.request(url,{headers});assert.equal(response.status,200);assert.equal(response.headers.get('content-length'),'5');assert.equal(response.headers.get('x-content-type-options'),'nosniff');assert.equal(response.headers.get('cache-control'),'private, no-store');assert.equal(response.headers.get('content-disposition'),"attachment; filename*=UTF-8''synthetic.txt");assert.equal(await response.text(),'hello');const missing=await app.request('/api/fs/download?path='+encodeURIComponent(path.join(p.root,'missing.txt')),{headers});assert.equal(missing.status,404);assert.equal((await missing.text()).includes(p.root),false);
     const image=path.join(p.root,'synthetic.png');await fs.writeFile(image,'synthetic');const imageResponse=await app.request('/api/fs/download?path='+encodeURIComponent(image),{headers});assert.equal(imageResponse.headers.get('content-type'),'image/png');assert.equal(await imageResponse.text(),'synthetic');
   }finally{await p.cleanup();}
+});
+
+test('local preview streams files above the download limit and remains restricted to local requests', async () => {
+  const p = await prepared();
+  const filesystem = new StoredFilesystem({ port: p.port, grants: p.grants, assertExclusiveWriter: async () => {} });
+  try {
+    const size = 100 * 1024 * 1024 + 1;
+    await fs.truncate(p.filename, size);
+    const app = new Hono()
+      .route('/api/fs', createStoredFileDownloadsRouter({ port: p.port, service: p.make() }))
+      .route('/api/fs', createStoredFilesystemRouter({ port: p.port, service: filesystem }));
+    const query = '?' + new URLSearchParams({ path: p.filename });
+    const headers = { cookie: 'relay_session=synthetic-download-owner', 'x-relay-client-address': '192.168.1.8' };
+    const env = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
+    const local = 'http://192.168.1.2/api/fs/';
+    assert.equal((await app.request(local + 'download' + query, { headers }, env)).status, 413);
+    assert.equal((await app.request('https://relay.example/api/fs/preview-source' + query, { headers }, env)).status, 403);
+    const response = await app.request(local + 'preview-source' + query, { headers }, env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-length'), String(size));
+    const reader = response.body!.getReader();
+    assert.equal((await reader.read()).value?.byteLength, 65536);
+    await reader.cancel();
+
+    const image = path.join(p.root, 'large.png');
+    await fs.writeFile(image, '');
+    await fs.truncate(image, 20 * 1024 * 1024 + 1);
+    const imageQuery = '?' + new URLSearchParams({ path: image });
+    const imageRoute = 'preview-image-source' + imageQuery;
+    const publicImage = await app.request('https://relay.example/api/fs/' + imageRoute, { headers }, env);
+    assert.equal(publicImage.status, 400);
+    assert.equal((await publicImage.json() as { code: string }).code, 'IMAGE_PREVIEW_TOO_LARGE');
+    const localImage = await app.request(local + imageRoute, { headers }, env);
+    assert.equal(localImage.status, 200);
+    assert.equal(localImage.headers.get('content-type'), 'image/png');
+    await localImage.body!.cancel();
+  } finally {
+    await filesystem.close();
+    await p.cleanup();
+  }
 });
 
 test('request abort and idle timeout release unread streams and their handles',async()=>{

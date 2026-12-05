@@ -1,10 +1,10 @@
 import { parentPort,workerData } from 'node:worker_threads';
 import path from 'node:path';
-import { NativeNewsDriver,openNativeNewsRepository } from './native-news-driver.js';
+import { backupNewsTaxonomy, NativeNewsDriver,openNativeNewsRepository } from './native-news-driver.js';
 import { NewsRepository } from './news-repository-core.js';
 import type { NewsStorageDriver } from './news-storage-driver.js';
 import type { NewsBatch } from './news-repository-core.js';
-const {root,scenario,batch}=workerData as{root:string;scenario:'round-trip'|'lost-shard-result'|'lost-owner'|'strict-open';batch:NewsBatch};
+const {root,scenario,batch}=workerData as{root:string;scenario:'round-trip'|'lost-shard-result'|'lost-owner'|'strict-open'|'taxonomy';batch:NewsBatch};
 let owned=true,lost=false;
 const assertWriter=()=>{if(!owned)throw Error('NEWS_OWNER_LOST');};
 const driver=new NativeNewsDriver(root,assertWriter,{initialize:true});
@@ -29,6 +29,9 @@ try{
     await repository.close();repository=undefined;driver.close();
     const reopened=await openNativeNewsRepository(root,assertWriter);
     try{
+      if (scenario === 'taxonomy') {
+        await reopened.repository.backfillTaxonomy((months) => backupNewsTaxonomy(root, months, assertWriter), batch.fetchedAt);
+      }
       const from=Math.min(...batch.items.map(item=>item.publishedAt))-1000,to=Math.max(...batch.items.map(item=>item.publishedAt))+1000;
       const page=await reopened.repository.list({from,to,limit:50});
       parentPort!.postMessage({ok:true,value:{page,status:reopened.repository.getStatus(),counts:reopened.repository.getSourceItemCounts(),source:reopened.repository.getSourceState(batch.sourceId),lost}});

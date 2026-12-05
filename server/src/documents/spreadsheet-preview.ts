@@ -13,13 +13,15 @@ import {
   MAX_SPREADSHEET_SHEETS,
 } from './document-preview-limits.js';
 import { DocumentPreviewError, normalizeDocumentPreviewError } from './document-preview-error.js';
+import { prepareSpreadsheetForExcelJs } from './spreadsheet-preview-compat.js';
 import { loadCheckedZip } from './zip-safety.js';
 
 async function loadWorkbook(buffer: Buffer): Promise<ExcelJS.Workbook> {
-  await loadCheckedZip(buffer);
+  const zip = await loadCheckedZip(buffer);
   const workbook = new ExcelJS.Workbook();
   try {
-    await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
+    const compatibleBuffer = await prepareSpreadsheetForExcelJs(zip);
+    await workbook.xlsx.load((compatibleBuffer ?? buffer) as unknown as ExcelJS.Buffer);
     return workbook;
   } catch (error) {
     throw normalizeDocumentPreviewError(error);

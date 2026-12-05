@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readTokenConsumption } from '../engine/token-consumption.js';
 import type {
   EngineAdapter,
   EngineAvailability,
@@ -18,6 +19,7 @@ import { defineNormalizedInteraction, type InteractionAction, type NormalizedInt
 import { ZcodeStdioTransport, resolveZcodeAppServerEntry } from './transport.js';
 import { zcodeProcessManager } from './process-manager.js';
 import { mapZcodeError, ZcodePromptStalledError } from './errors.js';
+import { isZcodeInteractionMethod, ZCODE_USER_INPUT_METHOD, zcodeHostResponse } from './reverse-requests.js';
 
 const DEFAULT_CANCEL_CONFIRMATION_TIMEOUT_MS = 10_000;
 export const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 20 * 60_000;
@@ -31,11 +33,9 @@ const answeredServerRequests = new WeakMap<object, Set<string | number>>();
 type RecordValue = Record<string, any>;
 type ZcodeUsage = Extract<EngineEvent, { type: 'token_usage' }>['usage'];
 
-/** ZCode 权限请求 options 里 kind 与 optionId 的映射(实测 optionId 为 allow_project)。 */
+/** Relay 的会话级许可不能映射到 ZCode 的持久项目权限。 */
 const PERMISSION_ACTIONS: Record<string, InteractionAction> = {
   allow_once: 'accept_once',
-  allow_always: 'accept_for_session',
-  allow_project: 'accept_for_session',
   deny: 'decline',
 };
 
@@ -49,6 +49,40 @@ function interactionKind(params: RecordValue): NormalizedInteractionKind {
   if (typeof input.command === 'string' || toolName && /^(?:bash|shell|terminal|execute|command|printf)$/i.test(toolName)) return 'command';
   if (typeof input.file_path === 'string' || typeof input.path === 'string' || toolName && /^(?:write|edit|multiedit|applypatch|notebookedit)$/i.test(toolName)) return 'file';
   return 'permissions';
+}
+
+function zcodeQuestions(params: RecordValue) {
+  const questions = Array.isArray(params.questions) ? params.questions : [];
+  const mcpElicitation = params.schema?.interaction === 'mcp_elicitation';
+  const schema = mcpElicitation ? params.schema.requestedSchema : undefined;
+  // ZCode sends questions in the order of the supported schema properties.
+  const fields = Object.entries(schema?.properties ?? {}).flatMap(([name, field]) => {
+    if (!field || typeof field !== 'object' || Array.isArray(field)) return [];
+    const { type, enum: choices } = field as RecordValue;
+    return Array.isArray(choices) || ['string', 'boolean', 'number', 'integer'].includes(type) ? [name] : [];
+  });
+  const required = new Set(Array.isArray(schema?.required) ? schema.required : []);
+  return questions.flatMap((question: RecordValue, index: number) => {
+    if (typeof question?.question !== 'string') return [];
+    const options = (Array.isArray(question.options) ? question.options : []).flatMap((option: RecordValue) => {
+      if (typeof option?.label !== 'string') return [];
+      if (mcpElicitation && option.value === '__zcode_free_text__') return [];
+      return [{
+        label: option.label,
+        value: typeof option.value === 'string' ? option.value : option.label,
+        description: typeof option.description === 'string' ? option.description : undefined,
+      }];
+    });
+    return [{
+      id: `answer_${index}`,
+      question: question.question,
+      header: typeof question.header === 'string' ? question.header : undefined,
+      options,
+      multiSelect: question.multiSelect === true,
+      isOther: !mcpElicitation,
+      required: fields[index] === undefined || required.has(fields[index]),
+    }];
+  });
 }
 
 export const zcodeInteractionAdapter: EngineInteractionAdapter = {
@@ -81,9 +115,22 @@ export const zcodeInteractionAdapter: EngineInteractionAdapter = {
           command: typeof input.command === 'string' ? input.command : undefined,
           ...(filePath ? { path: filePath } : {}),
           rawInput: Object.fromEntries(Object.entries(input).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value))),
-          availableDecisions: [...options.map((option: RecordValue) => option?.kind === 'allow_once' ? 'accept' : option?.kind === 'allow_always' || option?.kind === 'allow_project' ? 'acceptForSession' : 'decline'), 'cancel'],
+          availableDecisions: availableActions.map((action) => action === 'accept_once' ? 'accept' : action),
         },
         availableActions,
+      });
+    }
+    if (request.method === ZCODE_USER_INPUT_METHOD) {
+      const params = request.params as RecordValue;
+      return defineNormalizedInteraction({
+        requestId: request.requestId,
+        kind: 'user_input',
+        snapshot: {
+          title: params.schema?.interaction === 'plan_approval' ? '请确认 ZCode 实施计划' : 'ZCode 需要你的回答',
+          message: typeof params.prompt === 'string' ? params.prompt : undefined,
+          questions: zcodeQuestions(params),
+        },
+        availableActions: ['submit', 'cancel'],
       });
     }
     if (request.method === 'session/request_user_input') {
@@ -105,23 +152,27 @@ export const zcodeInteractionAdapter: EngineInteractionAdapter = {
     if (request.method === 'interaction/requestPermission') {
       const params = request.params as RecordValue;
       const options = Array.isArray(params.options) ? params.options : [];
-      if (command.action === 'cancel') return {};
-      // 实测报文 kind 与 optionId 不一一对应(allow_always/allow_project),按两者并集匹配。
-      const acceptedKinds = command.action === 'accept_once'
-        ? ['allow_once']
-        : command.action === 'accept_for_session'
-          ? ['allow_always', 'allow_project']
-          : command.action === 'decline'
-            ? ['deny']
-            : [];
-      const selected = options.find((option: RecordValue) => (
-        option && typeof option === 'object'
-        && (acceptedKinds.includes(option.kind) || (command.action === 'accept_for_session' && option.kind === 'allow_always' && option.optionId === 'allow_project'))
-      )) as RecordValue | undefined;
-      // ZCode 空对象应答会被按拒绝处理;命中项回预置 response 体,缺 response 时回 optionId。
-      if (acceptedKinds.length === 0 || !selected) return {};
-      if (selected.response && typeof selected.response === 'object') return selected.response;
-      return { optionId: typeof selected.optionId === 'string' ? selected.optionId : acceptedKinds[0] };
+      if (command.action === 'cancel') return { decision: 'deny' };
+      if (command.action === 'accept_for_session') throw new Error('Relay 中的 ZCode 仅支持单次授权');
+      const accepting = command.action === 'accept_once';
+      const decision = accepting ? 'allow' : 'deny';
+      const selected = options.find((option: RecordValue) => option?.kind === (accepting ? 'allow_once' : 'deny'));
+      if (accepting && selected?.response?.decision !== 'allow') throw new Error('ZCode 未提供单次授权选项');
+      const reason = (accepting || command.action === 'decline') ? selected?.response?.reason : undefined;
+      return { decision, ...(typeof reason === 'string' ? { reason } : {}) };
+    }
+    if (request.method === ZCODE_USER_INPUT_METHOD) {
+      if (command.action === 'cancel') return { action: 'cancel' };
+      if (command.action !== 'submit') throw new Error('该输入决定当前不可用');
+      const content = Object.fromEntries(zcodeQuestions(request.params).flatMap(({ id, multiSelect, required }) => {
+        const values = command.answers?.[id]?.map((value) => value.trim()).filter(Boolean) ?? [];
+        if (values.length === 0) {
+          if (required) throw new Error('请填写 ZCode 的必答问题');
+          return [];
+        }
+        return [[id, multiSelect ? values : values[0]]];
+      }));
+      return { action: 'accept', content };
     }
     if (request.method === 'session/request_user_input') {
       if (command.action === 'cancel') return {};
@@ -310,13 +361,7 @@ export class ZcodeAdapter implements EngineAdapter {
       // 同 discoverCatalog:session/fork 期间 app-server 可能发反向请求,必须应答。
       if (message.method && message.id !== undefined && message.id !== null) {
         try {
-          transport.send({ id: message.id, result: message.method === 'session/requestRuntimePreferences'
-            ? {
-              nativeSearchEnhancementsEnabled: false,
-              memoryEnabled: false,
-              askUserQuestionAutoResolutionEnabled: false,
-            }
-            : {} });
+          transport.send(zcodeHostResponse(message.id, message.method, (message.params ?? {}) as RecordValue));
         } catch {}
         return;
       }
@@ -417,13 +462,7 @@ export class ZcodeAdapter implements EngineAdapter {
         // 会让它等引擎应答直到超时,create 永不返回,前端模型列表卡在加载中。
         if (message.method && message.id !== undefined && message.id !== null) {
           try {
-            transport.send({ id: message.id, result: message.method === 'session/requestRuntimePreferences'
-              ? {
-                nativeSearchEnhancementsEnabled: false,
-                memoryEnabled: false,
-                askUserQuestionAutoResolutionEnabled: false,
-              }
-              : {} });
+            transport.send(zcodeHostResponse(message.id, message.method, (message.params ?? {}) as RecordValue));
           } catch {}
           return;
         }
@@ -479,6 +518,7 @@ export class ZcodeAdapter implements EngineAdapter {
     let activePrompt: ActiveZcodePrompt | null = null;
     /** send 受理后 activePrompt 会被 finally 清空;终态 turn.completed 用它投影 message_complete。 */
     let lastPrompt: ActiveZcodePrompt | null = null;
+    const recentCompletedNotices = new Set<string>();
     let currentModelId: string | null = null;
     let currentReasoningLevel: string | null = null;
     /** turn.completed 不带 contextWindow;从 create/resume result 与 session.updated 事件跟踪。 */
@@ -549,9 +589,10 @@ export class ZcodeAdapter implements EngineAdapter {
       prompt.idleTimer.unref?.();
     };
 
+    const announcedInteractions = new Map<string, { id: string | number; settled: boolean }>();
     const offTransportMessage = transport.onMessage((message) => {
       if (message.method && message.id !== undefined && message.id !== null) {
-        // 服务器反向请求:runtime preferences 必答,其余透传给交互层或回空对象。
+        // 反向交互交给会话，宿主请求直接按协议应答。
         // 共享进程的多个连接都会收到广播,只有第一个看到的连接应答并去重。
         // 授权/用户输入类反向请求 params 带 sessionId(实测 fixtures):与本连接会话
         // 不符时直接跳过,由会话归属连接认领,修复授权卡片串到无关会话。
@@ -560,8 +601,8 @@ export class ZcodeAdapter implements EngineAdapter {
         if (messageSessionId && externalSessionId && messageSessionId !== externalSessionId) return;
         // 连接就绪前无法判定会话归属:带 sessionId 的授权/用户输入请求不应答、不去重,
         // 留给归属连接处理;提前去重会让未就绪连接吞掉请求,归属连接永远无法认领。
-        if (!externalSessionId && messageSessionId
-          && (message.method === 'interaction/requestPermission' || message.method === 'session/request_user_input')) return;
+        const interactive = isZcodeInteractionMethod(message.method);
+        if (!externalSessionId && messageSessionId && interactive) return;
         let answered = answeredServerRequests.get(transport as unknown as object);
         if (!answered) {
           answered = new Set();
@@ -569,17 +610,13 @@ export class ZcodeAdapter implements EngineAdapter {
         }
         if (answered.has(message.id)) return;
         answered.add(message.id);
-        if (message.method === 'session/requestRuntimePreferences') {
-          transport.send({ id: message.id, result: {
-            nativeSearchEnhancementsEnabled: false,
-            memoryEnabled: false,
-            askUserQuestionAutoResolutionEnabled: false,
-          } });
-          return;
-        }
         touchProcess();
         refreshPromptActivity();
-        if (message.method === 'interaction/requestPermission' || message.method === 'session/request_user_input') {
+        if (interactive) {
+          const logicalId = typeof messageParams.requestId === 'string' ? messageParams.requestId : undefined;
+          const key = logicalId ? `interaction:${logicalId}` : `wire:${typeof message.id}:${message.id}`;
+          if (announcedInteractions.has(key)) return;
+          announcedInteractions.set(key, { id: message.id, settled: false });
           emit({
             type: 'server_request',
             requestId: message.id,
@@ -588,8 +625,16 @@ export class ZcodeAdapter implements EngineAdapter {
           }, 'realtime', typeof message.id === 'string' ? message.id : undefined);
           return;
         }
-        transport.send({ id: message.id, result: {} });
-        emit({ type: 'system_notice', noticeType: 'warning', title: 'ZCode 请求不受支持', message: String(message.method) });
+        const response = zcodeHostResponse(message.id, message.method, messageParams);
+        transport.send(response);
+        if (messageSessionId && messageSessionId === externalSessionId) {
+          if (message.method === 'interaction/requestProviderRuntimeHeaders') {
+            emit({ type: 'system_notice', noticeType: 'warning', title: 'ZCode 模型认证暂不可用',
+              message: '当前模型请求需要 ZCode 桌面端提供运行时认证。' });
+          } else if (response.error?.code === -32601) {
+            emit({ type: 'system_notice', noticeType: 'warning', title: 'ZCode 请求不受支持', message: message.method });
+          }
+        }
         return;
       }
       if (message.id !== undefined && message.id !== null) {
@@ -619,6 +664,15 @@ export class ZcodeAdapter implements EngineAdapter {
       const payload = params.payload && typeof params.payload === 'object' ? params.payload as RecordValue : {};
       const turnId = typeof params.turnId === 'string' ? params.turnId : undefined;
       const eventId = typeof params.eventId === 'string' ? params.eventId : undefined;
+      const completionIdentity = type === 'turn.completed' && (turnId || eventId)
+        ? createHash('sha256').update(JSON.stringify(turnId ? ['turn', turnId] : ['event', eventId])).digest('hex')
+        : undefined;
+      // Remember subscription replays before a prompt starts, so delayed copies cannot settle a later prompt.
+      if (completionIdentity) {
+        if (recentCompletedNotices.has(completionIdentity)) return;
+        recentCompletedNotices.add(completionIdentity);
+        if (recentCompletedNotices.size > 128) recentCompletedNotices.delete(recentCompletedNotices.values().next().value!);
+      }
       // Subscribe/resume may replay old events while a new prompt is still being prepared.
       if(activePrompt&&!activePrompt.started&&['session.updated','model.streaming','tool.updated','turn.completed'].includes(type))return;
       // session.updated(模型每步流结束)携带权威 contextWindow 与单步上下文占用,供终态
@@ -759,12 +813,21 @@ export class ZcodeAdapter implements EngineAdapter {
         }
         return;
       }
+      if (type === 'permission.resolved' && typeof payload.requestId === 'string') {
+        const interaction = announcedInteractions.get(`interaction:${payload.requestId}`);
+        if (interaction && !interaction.settled) {
+          interaction.settled = true;
+          emit({ type: 'server_request_resolved', requestId: interaction.id }, 'realtime', eventId);
+        }
+        return;
+      }
       if (type === 'permission.requested' || type === 'permission.resolved' || type === 'session.titleUpdated' || type === 'session.updated' || type === 'streamRecovery.updated') {
         // 权限决策通知由反向请求通道承载;标题/会话投影/恢复锚点事件 Relay 不消费。
         return;
       }
       if (type === 'turn.completed') {
         const prompt=activePrompt??lastPrompt;if(prompt?.completed)return;
+        announcedInteractions.clear();
         const usage = payload.usage && typeof payload.usage === 'object' ? payload.usage as RecordValue : {};
         // turn.completed 的 usage 是整回合累计计费口径(每步全量 input 重复计入,长回合远超窗口),
         // 不能当作上下文占用;上下文占用以最后一步 session.updated 的单步用量为准。
@@ -806,7 +869,14 @@ export class ZcodeAdapter implements EngineAdapter {
           lastContextTokens = contextUsage.totalTokens;
         }
         if (activePrompt) activePrompt.latestUsage = latestUsage;
-        emit({ type: 'token_usage', usage: contextUsage }, 'request_response', eventId);
+        const consumption = prompt?.started && completionIdentity ? readTokenConsumption({
+          source: 'zcode_turn', turnId: prompt.turnId, providerIdentity: completionIdentity,
+          inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens,
+          ...(usage.cacheReadTokens === undefined ? {} : { cachedInputTokens: usage.cacheReadTokens }),
+          ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteInputTokens: usage.cacheWriteTokens }),
+          ...(usage.reasoningTokens === undefined ? {} : { reasoningOutputTokens: usage.reasoningTokens }),
+        }) : undefined;
+        emit({ type: 'token_usage', usage: contextUsage, ...(consumption ? { consumption } : {}) }, 'request_response', eventId);
         const content = typeof payload.response === 'string' ? payload.response : '';
         // session/send 受理应答早于 turn.completed;activePrompt 可能在 finally 里已被清空,
         // 终态改用最近的回合上下文投影,保证 message_complete 不丢。
@@ -1004,7 +1074,10 @@ export class ZcodeAdapter implements EngineAdapter {
         }
       },
       respondToInteraction: (requestId, result) => {
+        const interaction = [...announcedInteractions.values()].find((pending) => pending.id === requestId);
+        if (!interaction || interaction.settled) throw new Error('ZCode 交互请求已结束');
         transport.send({ id: requestId, result: result as RecordValue });
+        interaction.settled = true;
         // 不发 server_request_resolved：本地回显会先于用户决定记账被路由到
         // resolved_elsewhere 分支，把刚点的授权误标成"由引擎侧结束"。
       },

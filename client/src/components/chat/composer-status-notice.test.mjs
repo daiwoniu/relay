@@ -57,13 +57,13 @@ test('同时存在多个状态时按优先级保留全部提示及各自的原�
     engineStatusNotice: { message: '引擎不可用', tone: 'danger', reason: '引擎状态检查返回不可用', nextStep: '稍后重试' },
     isQueued: true,
   });
-  assert.deepEqual(notices.map(({ message }) => message), ['请先处理上方操作请求', '引擎不可用', '消息已排队']);
+  assert.deepEqual(notices.map(({ message }) => message), ['请先处理上方操作请求', '引擎不可用', '等待引擎名额']);
   assert.match(notices[0].reason, /等待.*操作/);
   assert.match(notices[0].nextStep, /上方/);
   assert.equal(notices[1].reason, '引擎状态检查返回不可用');
   assert.equal(notices[1].nextStep, '稍后重试');
-  assert.match(notices[2].reason, /执行/);
-  assert.match(notices[2].nextStep, /取消排队/);
+  assert.match(notices[2].reason, /引擎有空.*自动开始/);
+  assert.match(notices[2].nextStep, /取消待运行回合/);
 });
 
 test('发送核实状态说明重复发送风险，空闲状态没有详情', () => {
@@ -92,7 +92,7 @@ test('警告和错误不会被同时存在的处理中状态遮住', () => {
     attachmentNotice: { message: '附件失败', tone: 'danger' },
     isQueued: true,
   });
-  assert.deepEqual(prioritizeComposerStatusNotices(notices).map(({ message }) => message), ['附件失败', '检查中', '消息已排队']);
+  assert.deepEqual(prioritizeComposerStatusNotices(notices).map(({ message }) => message), ['附件失败', '检查中', '等待引擎名额']);
 });
 
 test('展示组件保持单行截断、可查看完整内容并支持手动关闭', async () => {

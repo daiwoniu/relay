@@ -55,7 +55,8 @@ export function captureProcessFlow(previous: ProcessFlowContext | null, input: {
   const existing = new Map(context.inputs.map(item => [item.id, item]));
   const initialCapture = !sameFlow;
   const inputs = messages.filter(message => message.role === 'user' && message.id !== root.id && message.turn_id === root.turn_id).map(message => makeFlowInput(message));
-  for (const followup of input.followups) if (followup.sessionId === input.sessionId && followup.createdAt >= root.created_at && followup.id !== root.id) {
+  for (const followup of input.followups) if (followup.sessionId === input.sessionId && followup.createdAt >= root.created_at && followup.id !== root.id
+    && followup.state !== 'delivered' && followup.state !== 'cancelled') {
     const item = makeFlowFollowup(followup);
     const index = inputs.findIndex(value => value.id === item.id);
     if (index >= 0) inputs[index] = { ...item, attachments: inputs[index].attachments }; else inputs.push(item);

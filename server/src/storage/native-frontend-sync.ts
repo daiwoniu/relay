@@ -44,11 +44,25 @@ export function sessionSyncExtras(db:DB,actor:Actor,id:string):Pick<StoredSessio
   }
   let followups:StoredSessionSync['followups']=null;
   if(row.owner_user_id===actor.id){
-    const size=db.get(`SELECT count(*) AS count,coalesce(sum(length(CAST(content AS BLOB))+length(CAST(id AS BLOB))
-      +length(CAST(attachments_json AS BLOB))+coalesce(length(CAST(error_code AS BLOB)),0)+coalesce(length(CAST(reply_to_async_question_id AS BLOB)),0)),0) AS bytes FROM session_followups WHERE session_id=?`,[id]);
-    if(Number(size?.count)>500||Number(size?.bytes)>1024*1024)deny('PAYLOAD_TOO_LARGE');
-    followups=db.all(`SELECT id,session_id AS sessionId,content,state,created_at AS createdAt,error_code AS errorCode,reply_to_async_question_id AS replyToAsyncQuestionId,attachments_json
-      FROM session_followups WHERE session_id=? ORDER BY created_at,id`,[id]).map(({attachments_json,...r})=>SessionFollowupDtoSchema.parse({...r,attachments:presentFollowupAttachments(String(attachments_json))}));
+    // Outstanding messages and the admitted turn take precedence over historical delivery markers.
+    followups=db.all(`WITH candidates AS (
+      SELECT id,created_at,
+        CASE WHEN state NOT IN ('steered','delivered','cancelled') THEN 0 WHEN id=? THEN 1 ELSE 2 END AS priority,
+        length(CAST(content AS BLOB))+length(CAST(id AS BLOB))+length(CAST(attachments_json AS BLOB))
+          +coalesce(length(CAST(error_code AS BLOB)),0)+coalesce(length(CAST(reply_to_async_question_id AS BLOB)),0) AS bytes
+      FROM session_followups WHERE session_id=?
+    ), bounded AS (
+      SELECT id,priority, sum(bytes) OVER newest AS total_bytes, row_number() OVER newest AS position
+      FROM candidates WINDOW newest AS (ORDER BY priority,created_at DESC,id DESC)
+    )
+      SELECT f.id,session_id AS sessionId,content,state,created_at AS createdAt,error_code AS errorCode,
+        reply_to_async_question_id AS replyToAsyncQuestionId,attachments_json,b.priority,b.total_bytes
+      FROM bounded b JOIN session_followups f ON f.id=b.id
+      WHERE b.priority<2 OR (b.position<=500 AND b.total_bytes<=1048576)
+      ORDER BY created_at,f.id`,[entry?.userMessageId??null,id]).map(({attachments_json,priority,total_bytes,...r})=>{
+      if(Number(priority)===0&&Number(total_bytes)>1024*1024)deny('PAYLOAD_TOO_LARGE');
+      return SessionFollowupDtoSchema.parse({...r,attachments:presentFollowupAttachments(String(attachments_json))});
+    });
   }
   let usage:StoredSessionSync['usage']=null;
   if(row.token_usage){try{usage=TokenUsageDtoSchema.parse(JSON.parse(String(row.token_usage)));}catch{deny('STORAGE_UNAVAILABLE');}}

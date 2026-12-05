@@ -21,14 +21,14 @@ export class StoredFileDownloads{
   constructor(private readonly options:{port:CoreStoragePort;grants:Pick<FileAccessGrants,'allows'>;timeoutMs?:number}){
     this.options=Object.freeze({...options});if(options.timeoutMs!==undefined&&(!Number.isSafeInteger(options.timeoutMs)||options.timeoutMs<1||options.timeoutMs>300000))throw new StorageContractError('INVALID_ARGUMENT');
   }
-  open(raw:Principal,rawInput:Input,signal?:AbortSignal){
+  open(raw:Principal,rawInput:Input,signal?:AbortSignal,localPreview=false){
     if(this.closed)return Promise.reject(new StorageContractError('NOT_SUBMITTED'));
     if(this.preparing.size+this.streams.size>=4)return Promise.reject(new StorageContractError('OVERLOADED'));
     const parsed=parseStoragePrincipal(raw);if(parsed.kind!=='user')return Promise.reject(new StorageContractError('FORBIDDEN'));
     const input=inputSchema.parse(rawInput),principal=parsed;
-    const work=this.prepare(principal,input,signal);this.preparing.add(work);void work.finally(()=>this.preparing.delete(work)).catch(()=>undefined);return work;
+    const work=this.prepare(principal,input,signal,localPreview);this.preparing.add(work);void work.finally(()=>this.preparing.delete(work)).catch(()=>undefined);return work;
   }
-  private async prepare(principal:Principal,input:Input,signal?:AbortSignal){
+  private async prepare(principal:Principal,input:Input,signal:AbortSignal|undefined,localPreview:boolean){
     const current=async()=>{if(this.closed||signal?.aborted)throw new StorageContractError('NOT_SUBMITTED');const access=await this.options.port.readFrontendAccess({principal,resource:null});if(!access?.allowed)throw new StorageContractError('FORBIDDEN');if(this.closed||signal?.aborted)throw new StorageContractError('NOT_SUBMITTED');return access.user;};
     const user=await current();let target:string;
     try{target=await fs.realpath(input.path);}catch{throw new StorageContractError('NOT_FOUND');}
@@ -54,7 +54,7 @@ export class StoredFileDownloads{
       if(rootIdentity){const after=await fs.lstat(root!);if(after.dev!==rootIdentity.dev||after.ino!==rootIdentity.ino||!after.isDirectory()||after.isSymbolicLink())throw fail();}
       if(key(await fs.realpath(input.path))!==key(target))throw fail();
     };
-    await authorize();const before=await fs.lstat(target);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1)throw fail();if(before.size>100*1024*1024)throw new StorageContractError('PAYLOAD_TOO_LARGE');
+    await authorize();const before=await fs.lstat(target);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1)throw fail();if(!localPreview&&before.size>100*1024*1024)throw new StorageContractError('PAYLOAD_TOO_LARGE');
     const handle=await fs.open(target,constants.O_RDONLY|(constants.O_NOFOLLOW??0));let transferred=false;
     try{
       if(!same(before,await handle.stat()))throw fail();await authorize();
@@ -75,7 +75,10 @@ export class StoredFileDownloads{
               if(offset>before.size||!same(before,await handle.stat())||!same(before,await fs.lstat(target)))throw fail();
               await authorize();if(stopped)return;
               if(!bytesRead){if(offset!==before.size)throw fail();stopped=true;controller.close();}
-              else controller.enqueue(buffer.subarray(0,bytesRead));
+              else {
+                controller.enqueue(buffer.subarray(0,bytesRead));
+                if (localPreview) timer.refresh();
+              }
             }catch(error){if(!stopped){stopped=true;controller.error(error instanceof StorageContractError?error:new StorageContractError('STORAGE_UNAVAILABLE'));}}
           })();pulling=action;await action;if(pulling===action)pulling=null;if(stopped)await finish();
         },

@@ -545,24 +545,22 @@ export function useRelayWebSocket() {
           }
           break;
 
-        case 'message_saved':
-          if (isAssistantTerminalMessage(msg.message) && !preserveLocalSend) useSessionOperationErrorStore.getState().clear(msg.sessionId);
+        case 'message_saved': {
+          const terminal = isAssistantTerminalMessage(msg.message);
+          const tracksStream = !preserveLocalSend && (isCurrentSession || isTrackedStreamingSession);
+          const busy = msg.message.isError && msg.message.errorCode === 'SESSION_BUSY';
+          if (terminal && !preserveLocalSend) useSessionOperationErrorStore.getState().clear(msg.sessionId);
           if (msg.message.role === 'user' && user?.id) invalidateWorkspaceDashboard(user.id);
           pendingSendManagerRef.current.confirm(msg.message.id);
           store.applyMessageSaved(
             msg.sessionId,
             msg.message,
             msg.messageRevision,
-            isAssistantTerminalMessage(msg.message)
-            && !msg.message.isError
-            && !preserveLocalSend
-            && (isCurrentSession || isTrackedStreamingSession),
+            tracksStream && !busy && (terminal || msg.message.isError === true),
           );
-          if (!preserveLocalSend && msg.message.isError && msg.message.errorCode !== 'SESSION_BUSY' && (isCurrentSession || isTrackedStreamingSession)) {
-            store.finishStreaming();
-          }
-          if (!preserveLocalSend && isAssistantTerminalMessage(msg.message)) runtimeCacheRef.current.delete(msg.sessionId);
+          if (!preserveLocalSend && terminal) runtimeCacheRef.current.delete(msg.sessionId);
           break;
+        }
 
         case 'session_reads':
           useSessionReadStore.getState().merge(msg.receipts);

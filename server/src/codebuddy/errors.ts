@@ -9,10 +9,12 @@ import {
   StdioAcpTransportParseError,
 } from '../engine/transports/stdio-acp.js';
 import { sanitizeTechnicalSummary, type EngineDiagnostic, type EngineDiagnosticContext } from '../engine/diagnostics.js';
+import { CODEBUDDY_QUOTA_MESSAGE, isCodeBuddyQuotaError } from '../../../scripts/lib/codebuddy-provider-error.mjs';
 
 export type CodeBuddyErrorCode =
   | 'CODEBUDDY_AUTH_REQUIRED'
   | 'CODEBUDDY_PROVIDER_ERROR'
+  | 'CODEBUDDY_QUOTA_EXHAUSTED'
   | 'CODEBUDDY_PROCESS_START_FAILED'
   | 'CODEBUDDY_PROCESS_EXITED'
   | 'CODEBUDDY_PROTOCOL_ERROR'
@@ -25,6 +27,16 @@ export class CodeBuddyPromptStalledError extends Error {
     super(`CodeBuddy prompt 在 ${timeoutMs}ms 内没有协议活动`);
     this.name = 'CodeBuddyPromptStalledError';
   }
+}
+
+export function codeBuddyQuotaDiagnostic(...errors: unknown[]): EngineDiagnostic | undefined {
+  if (!errors.some(error => isCodeBuddyQuotaError(error, { allowText: true }))) return;
+  return {
+    code: 'CODEBUDDY_QUOTA_EXHAUSTED',
+    phase: 'provider',
+    retryable: false,
+    userMessage: CODEBUDDY_QUOTA_MESSAGE,
+  };
 }
 
 export function classifyCodeBuddyCapacityMetadata(meta: unknown): Pick<EngineDiagnostic, 'providerClass' | 'retryAfterMs'> | null {
@@ -51,6 +63,9 @@ export function mapCodeBuddyError(
   context: EngineDiagnosticContext = { phase: 'provider' },
 ): EngineDiagnostic {
   const message = error instanceof Error ? error.message : String(error);
+  const quota = codeBuddyQuotaDiagnostic(message,
+    error instanceof JsonRpcRemoteError ? { statusCode: error.rpcCode, data: error.rpcData } : error);
+  if (quota) return quota;
   const technicalSummary = sanitizeTechnicalSummary(error);
   const diagnostic = (code: CodeBuddyErrorCode | undefined, userMessage: string, input: Partial<EngineDiagnostic> = {}): EngineDiagnostic => ({
     ...(code ? { code } : {}),

@@ -112,6 +112,24 @@ test('关闭和替换草稿后，异步返回不能写入新草稿', async () =>
   assert.equal(current(), false);
 });
 
+test('导出离线分享时保留 Mermaid 源码并移除临时图片', () => {
+  let removedImage = false;
+  let removedSummary = false;
+  let replacement;
+  const image = { remove() { removedImage = true; } };
+  const summary = { remove() { removedSummary = true; } };
+  const source = { textContent: 'flowchart LR\nA --> B' };
+  const details = {
+    querySelector: selector => selector === 'summary' ? summary : null,
+    get childNodes() { return removedSummary ? [source] : [summary, source]; },
+    replaceWith(...nodes) { replacement = nodes; },
+  };
+  const root = { querySelectorAll: selector => selector === '[data-message-embedded-code-source]' ? [details] : selector.startsWith('[data-static-share-exclude]') ? [image] : [] };
+  prepareStaticShareRoot(root);
+  assert.equal(removedImage, true);
+  assert.deepEqual(replacement, [source]);
+});
+
 test('离线文件折叠明确指向文件列表，不会隐藏相邻的不完整提示', () => {
   const notice = { hidden: false };
   const panel = { hidden: false, id: '' };

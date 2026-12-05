@@ -119,19 +119,18 @@ test('权限请求归一化为 command/file/permissions 且响应回预置 respo
   assert.equal(normalized.kind, 'command');
   // command + 提供 allow_once 选项 → 进入信任候选(autoApprovable 派生事实)。
   assert.equal(normalized.autoApprovable, true);
-  assert.deepEqual(normalized.availableActions, ['accept_once', 'accept_for_session', 'decline', 'cancel']);
+  assert.deepEqual(normalized.availableActions, ['accept_once', 'decline', 'cancel']);
   // allow_once 必须映射为 accept(允许一次),前端据此渲染「允许一次」按钮。
-  assert.deepEqual(normalized.snapshot.availableDecisions, ['accept', 'acceptForSession', 'decline', 'cancel']);
+  assert.deepEqual(normalized.snapshot.availableDecisions, ['accept', 'decline', 'cancel']);
 
   const acceptOnce = zcodeInteractionAdapter.buildResponse(request, { action: 'accept_once' });
   assert.deepEqual(acceptOnce, { decision: 'allow', reason: 'Approved once' });
-  const acceptSession = zcodeInteractionAdapter.buildResponse(request, { action: 'accept_for_session' });
-  assert.deepEqual(acceptSession, { decision: 'allow', permissionUpdates: [] });
+  assert.throws(() => zcodeInteractionAdapter.buildResponse(request, { action: 'accept_for_session' }), /仅支持单次授权/);
   const decline = zcodeInteractionAdapter.buildResponse(request, { action: 'decline' });
   assert.deepEqual(decline, { decision: 'deny', reason: 'Nope' });
-  assert.deepEqual(zcodeInteractionAdapter.buildResponse(request, { action: 'cancel' }), {});
-  // 未知动作(如 submit)不匹配任何选项 kind → 空对象按拒绝处理,不抛错。
-  assert.deepEqual(zcodeInteractionAdapter.buildResponse(request, { action: 'submit' }), {});
+  assert.deepEqual(zcodeInteractionAdapter.buildResponse(request, { action: 'cancel' }), { decision: 'deny' });
+  // 非授权动作也只允许返回协议内的拒绝决定。
+  assert.deepEqual(zcodeInteractionAdapter.buildResponse(request, { action: 'submit' }), { decision: 'deny' });
 });
 
 test('文件写入权限归一化为 file 类别', () => {
@@ -432,6 +431,38 @@ test('共享进程时授权反向请求按 sessionId 路由到归属会话', asy
   await new Promise<void>((resolve) => queueMicrotask(resolve));
   assert.equal(eventsA.filter((envelope) => envelope.payload.type === 'server_request').length, 0, '非归属会话的用户输入请求不得 emit 到 A 连接');
   assert.equal(eventsB.filter((envelope) => envelope.payload.type === 'server_request').length, 2, '用户输入请求必须路由到归属的 B 连接');
+  const params = { sessionId: 'sess_owner_2', requestId: 'tool-input-1', questions: [] };
+  transport.emitMessage({ id: 'server-input-v4', method: 'interaction/requestUserInput', params });
+  transport.emitMessage({ id: 'server-input-v4-retry', method: 'interaction/requestUserInput', params });
+  assert.equal(eventsA.filter((envelope) => envelope.payload.type === 'server_request').length, 0);
+  assert.equal(eventsB.filter((envelope) => envelope.payload.type === 'server_request').length, 3);
+  await connB.respondToInteraction('server-input-v4', { action: 'cancel' });
+  assert.deepEqual(transport.sent.find((message) => message.id === 'server-input-v4'), {
+    id: 'server-input-v4', result: { action: 'cancel' },
+  });
+  transport.emitMessage({ method: 'session/event', params: {
+    sessionId: 'sess_owner_2', type: 'permission.resolved', payload: { requestId: 'tool-input-1' },
+  } });
+  assert.equal(eventsB.filter((envelope) => envelope.payload.type === 'server_request_resolved').length, 0);
+  transport.emitMessage({ id: 'server-input-external', method: 'interaction/requestUserInput', params: { ...params, requestId: 'tool-input-2' } });
+  transport.emitMessage({ method: 'session/event', params: {
+    sessionId: 'sess_owner_2', type: 'permission.resolved', payload: { requestId: 'tool-input-2' },
+  } });
+  assert.deepEqual(eventsB.find((envelope) => envelope.payload.type === 'server_request_resolved')?.payload, {
+    type: 'server_request_resolved', requestId: 'server-input-external',
+  });
+  await assert.rejects(async () => connB.respondToInteraction('server-input-external', { action: 'cancel' }), /交互请求已结束/);
+  assert.equal(transport.sent.some((message) => message.id === 'server-input-external'), false);
+  await assert.rejects(async () => connA.respondToInteraction('server-perm-b', { decision: 'allow' }), /交互请求已结束/);
+  await connB.respondToInteraction('server-perm-b', { decision: 'deny' });
+  assert.deepEqual(transport.sent.find((message) => message.id === 'server-perm-b')?.result, { decision: 'deny' });
+  transport.emitMessage({ id: 'server-mcp-auth', method: 'interaction/requestOfficialMcpAuthHeaders', params: {} });
+  transport.emitMessage({ id: 'server-reply-language', method: 'session/readReplyLanguage', params: { sessionId: 'sess_owner_2' } });
+  transport.emitMessage({ id: 'server-unknown', method: 'unknown/method', params: {} });
+  assert.deepEqual(transport.sent.find((message) => message.id === 'server-mcp-auth')?.result, { ok: false, reason: 'official_auth_unavailable' });
+  assert.deepEqual(transport.sent.find((message) => message.id === 'server-reply-language')?.result, { language: null });
+  assert.equal(transport.sent.find((message) => message.id === 'server-unknown')?.error.code, -32601);
+  assert.equal([...eventsA, ...eventsB].filter((envelope) => envelope.payload.type === 'system_notice').length, 0);
   await connA.close();
   await connB.close();
 });
@@ -707,13 +738,17 @@ test('小幅占用波动不误报压缩', async () => {
 test('上下文占用取 session.updated 最后一步单步用量而非回合累计计费值', async () => {
   const transport = new FakeZcodeTransport((method) => {
     if (method === 'session/create') return { projection: { sessionId: SESSION_FIXTURE_ID }, session: { sessionId: SESSION_FIXTURE_ID }, settings: createCreateResultFixture().settings };
-    if (method === 'session/subscribe') return {};
+    if (method === 'session/subscribe' || method === 'session/setModel' || method === 'session/send') return {};
     return undefined;
   });
   const adapter = new ZcodeAdapter({ manager: fakeManagerWithTransport(transport) });
   const { envelopes, onEvent } = collectEvents();
   const connection = adapter.runtime.connect(baseConnectionOptions('D:/ws', onEvent));
-  await new Promise<void>((resolve) => queueMicrotask(() => queueMicrotask(resolve)));
+  connection.send('check');
+  for (let index = 0; index < 30 && !transport.sent.some((message) => message.method === 'session/send'); index += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  assert.ok(transport.sent.some((message) => message.method === 'session/send'));
   const emitUpdated = (inputTokens: number, outputTokens: number) => transport.emitMessage({
     method: 'session/event',
     params: {
@@ -727,17 +762,30 @@ test('上下文占用取 session.updated 最后一步单步用量而非回合累
   emitUpdated(20_433, 68);
   emitUpdated(20_496, 131);
   emitUpdated(20_600, 364);
-  transport.emitMessage({
+  const completion = {
     method: 'session/event',
     params: {
       sessionId: SESSION_FIXTURE_ID,
       type: 'turn.completed',
+      turnId: 'provider-turn-1',
+      eventId: 'completion-1',
       payload: {
         response: 'done',
         usage: { inputTokens: 81_357, outputTokens: 693, totalTokens: 82_050 },
       },
     },
-  });
+  };
+  transport.emitMessage(completion);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  connection.send('next');
+  for (let index = 0; index < 30 && transport.sent.filter((message) => message.method === 'session/send').length < 2; index += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(transport.sent.filter((message) => message.method === 'session/send').length, 2);
+  transport.emitMessage({ ...completion, params: { ...completion.params, eventId: 'replay-of-completion-1' } });
+  assert.equal(envelopes.filter((event) => event.payload.type === 'message_complete').length, 1);
+  transport.emitMessage({ ...completion, params: { ...completion.params, turnId: 'provider-turn-2', eventId: 'completion-2' } });
+  assert.equal(envelopes.filter((event) => event.payload.type === 'message_complete').length, 2);
   await connection.close();
   const usage = envelopes.find((envelope) => envelope.payload.type === 'token_usage');
   assert.ok(usage, '必须发出 token_usage');
@@ -746,4 +794,11 @@ test('上下文占用取 session.updated 最后一步单步用量而非回合累
   assert.equal(projected.inputTokens, 20_600, 'inputTokens 用最后一步单步值');
   assert.equal(projected.totalTokens, 20_600 + 693, 'totalTokens = 单步 input + 回合 output,远小于累计值');
   assert.equal(projected.outputTokens, 693, 'outputTokens 保留回合累计');
+  assert.ok(usage.payload.type === 'token_usage');
+  const consumption = usage.payload.consumption;
+  assert.match(consumption?.turnId ?? '', /^zcode-turn:/);
+  assert.match(consumption?.source === 'zcode_turn' ? consumption.providerIdentity ?? '' : '', /^[a-f0-9]{64}$/);
+  assert.deepEqual(consumption, { source: 'zcode_turn', turnId: consumption!.turnId,
+    providerIdentity: consumption?.source === 'zcode_turn' ? consumption.providerIdentity : undefined,
+    inputTokens: 81_357, outputTokens: 693, totalTokens: 82_050 });
 });

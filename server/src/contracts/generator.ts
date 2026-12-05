@@ -1,7 +1,8 @@
 import { PreviewPreferencesSchema, PreviewCapacitySchema, PreviewImageSchema, PREVIEW_CAPACITY_PRESETS, PREVIEW_IMAGE_PRESETS } from './preview-preferences.js';
 import { HostedSiteSchema,HostingInspectionSchema } from '../page-hosting/contract.js';
 import { z, type ZodRawShape, type ZodTypeAny } from 'zod';
-import { NewsPublicItemDtoSchema, NewsPublicEventDtoSchema, NewsPublicPageDtoSchema, NewsVersionDtoSchema, NewsSourceConfigDtoSchema, NewsSourceStateDtoSchema, NewsAdminSourceDtoSchema, NewsAdminSourcesDtoSchema, NewsGlobalPolicyDtoSchema, NewsPolicyPreviewDtoSchema, NewsPersonalRuleDtoSchema, NewsPersonalPreferencesDtoSchema, NewsMemberEventDtoSchema, NewsMemberPageDtoSchema } from './news.js';
+import { NEWS_ENTITIES, NEWS_EVENT_TYPES, NEWS_TOPICS } from '../news/taxonomy-vocabulary.js';
+import { NewsPublicItemDtoSchema, NewsPublicEventDtoSchema, NewsPublicPageDtoSchema, NewsVersionDtoSchema, NewsSnapshotDtoSchema, NewsSourceConfigDtoSchema, NewsSourceStateDtoSchema, NewsAdminSourceDtoSchema, NewsAdminSourcesDtoSchema, NewsGlobalPolicyDtoSchema, NewsPolicyPreviewDtoSchema, NewsPersonalRuleDtoSchema, NewsPersonalPreferencesDtoSchema, NewsMemberEventDtoSchema, NewsMemberPageDtoSchema } from './news.js';
 import {
   ProjectDtoSchema,
   ProjectDeletionImpactDtoSchema,
@@ -674,6 +675,10 @@ export function renderClientContracts(): string {
     '',
     `export type PublicShareResponseDto = ${renderSchemaType(PublicShareResponseDtoSchema, 0, references)};`,
     '',
+    ...Object.entries({ NEWS_TOPICS, NEWS_ENTITIES, NEWS_EVENT_TYPES }).flatMap(([name, values]) => [
+      `export const ${name} = [\n${values.map((value) => '  ' + JSON.stringify(value) + ',').join('\n')}\n] as const;`,
+      '',
+    ]),
     renderInterface('NewsPublicItemDto', NewsPublicItemDtoSchema, references),
     '',
     renderInterface('NewsPublicEventDto', NewsPublicEventDtoSchema, references),
@@ -681,6 +686,7 @@ export function renderClientContracts(): string {
     renderInterface('NewsVersionDto', NewsVersionDtoSchema, references),
     '',
     renderInterface('NewsPublicPageDto', NewsPublicPageDtoSchema, references),
+    renderInterface('NewsSnapshotDto', NewsSnapshotDtoSchema, references),
     '',
     renderInterface('NewsSourceConfigDto', NewsSourceConfigDtoSchema, references),
     '',

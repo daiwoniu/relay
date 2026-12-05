@@ -53,6 +53,7 @@ export const ANALYTICS_ATTRIBUTE_VALUES = {
     'NOT_FOUND','EXPIRED','LIMIT_REACHED','UNSUPPORTED','EMPTY_FINAL','INTERRUPTED',
     'COPY_FAILED','EXPORT_FAILED','LOAD_FAILED','OPERATION_FAILED','UNKNOWN',
     'DOCUMENT_INVALID','DOCUMENT_ENCRYPTED','DOCUMENT_CHANGED',
+    'PREVIEW_ACCESS_REQUIRED','PREVIEW_ACCESS_BLOCKED_BACKFILL','PREVIEW_SIGN_IN_REQUIRED',
   ],
   toolId: ANALYTICS_TOOL_IDS,
 } as const;
@@ -94,6 +95,7 @@ export const ANALYTICS_FEATURES = {
   notifications: { label:'提醒与通知',surfaces:['notification','settings','system'] },
   connection: { label:'连接与故障恢复',surfaces:['system','notification','button'] },
   analytics: { label:'访问统计',surfaces:['admin','user_menu','keyboard'] },
+  ai_usage: { label:'AI 用量',surfaces:['admin','user_menu'] },
   feishu_admin: { label:'飞书管理',surfaces:['admin','user_menu','session_details'] },
   feishu_reply: { label:'飞书回复',surfaces:['system'] },
   conversation: { label:'回合运行',surfaces:['composer','button','keyboard','system'] },
@@ -133,11 +135,11 @@ const actionLabels: Readonly<Record<string,string>> = {
   open:'打开',close:'关闭',toggle_sidebar:'切换侧栏',toggle_wide:'切换宽屏',minimize:'最小化',restore:'恢复',resize:'调整宽度',
   show_quota_warning:'查看额度提醒',refresh_quota:'刷新额度',select:'选择',expand:'展开',collapse:'收起',details:'查看详情',
   create:'创建',rename:'重命名',pin:'置顶',unpin:'取消置顶',reorder:'排序',protect:'开启删除保护',unprotect:'关闭删除保护',
-  delete:'删除',create_directory:'创建目录',add:'添加',remove:'移除',change_role:'修改权限',filter:'筛选',load_more:'加载更多',
+  delete:'删除',create_directory:'创建目录',add:'添加',remove:'移除',change_role:'修改权限',filter:'筛选',sort:'排序',load_more:'加载更多',
   clear:'清空',activate:'切换',search:'搜索',search_result:'定位搜索结果',cancel:'取消',copy_id:'复制标识',fork:'创建分支会话',
   unarchive:'解除归档',edit_start:'开始编辑',cancel_clear:'取消清空',cancel_stop:'取消停止',select_project:'选择项目',
   select_directory:'选择目录',select_engine:'选择引擎',open_model_settings:'打开模型设置',submit:'提交消息',apply_model:'应用模型设置',apply_model_draft:'应用新会话模型草稿',remove_local:'移除本地附件',
-  stop:'请求停止',cancel_queued:'取消排队',preview:'预览',upload:'上传',authorize:'授权',edit_commit:'保存编辑',insert:'插入',
+  stop:'请求停止',cancel_queued:'取消排队',preview:'预览',upload:'上传',authorize:'授权',authorized_load:'授权并加载',edit_commit:'保存编辑',insert:'插入',
   limit_reached:'达到上限',source:'查看源码',rendered:'渲染显示',select_all:'全选',cancel_selection:'取消多选',load_history:'加载历史',
   scroll_bottom:'返回底部',expand_process:'展开过程',expand_plan:'展开计划',expand_files:'展开文件',expand_report:'展开报告',
   expand_details:'展开详情',copy:'复制',refresh:'刷新',approve:'允许',approve_session:'会话允许',reject:'拒绝',
@@ -145,14 +147,16 @@ const actionLabels: Readonly<Record<string,string>> = {
   clear_trust:'清除信任配置',close_all:'全部关闭',maximize:'最大化',mode:'切换模式',request_scripts:'请求启用脚本',
   cancel_scripts:'取消启用脚本',enable_scripts:'启用脚本',select_sheet:'切换工作表',browse_archive:'浏览压缩目录',
   search_archive:'搜索压缩目录',play:'播放',pause:'暂停',ended:'播放结束',copy_path:'复制路径',download:'下载',
-  open_external:'在外部打开',load:'加载',media_error:'媒体失败',configure:'配置',revoke:'撤销',copy_link:'复制链接',
+  open_external:'在外部打开',open_snapshot:'查看资讯快照',load:'加载',media_error:'媒体失败',configure:'配置',revoke:'撤销',copy_link:'复制链接',
   export_html:'导出HTML',load_public:'加载公开分享',delete_permanently:'永久删除',section:'切换分类',preview_theme:'预览主题',
   discard:'放弃更改',sound_preview:'试听',save:'保存',upload_asset:'上传素材',delete_asset:'删除素材',open_session:'进入会话',
   link_session:'关联会话',unlink_session:'解绑会话',reset_quota:'重置额度',select_day:'选择日期',change_month:'切换月份',
   change_city:'切换城市',rotate_greeting:'切换问候',save_settings:'保存设置',refresh_weather:'刷新天气',
   hourly_weather:'展开逐小时天气',refresh_hourly_weather:'重试逐小时天气',change_theme:'切换主题',
   generate_media:'生成媒体文件',extract_audio:'提取音轨',capture_frame:'保存视频截图',cancel_job:'取消媒体处理',save_preset:'保存本机预设或模板',
-  show_rule_matches:'查看规则匹配',save_preferences:'保存偏好',verify_source:'验证来源',save_source:'保存来源',
+  show_rule_matches:'查看规则匹配',save_preferences:'保存偏好',verify_source:'验证来源',save_source:'保存来源',save_account:'保存采集账号',open_account_login:'打开采集账号登录窗口',
+  close_account_login:'结束采集账号登录',translate:'本机翻译',toggle_translation:'切换原文与译文',
+  review_item:'标记资讯维护状态',
   refresh_source:'刷新来源',add_item:'新增内容',correct_item:'纠正内容',save_category:'保存分类',preview_policy:'预览策略',
   save_policy:'保存策略',select_entry:'选择入口',import:'导入',inspect:'检查',publish:'发布',update:'更新',
   enable:'启用',disable:'禁用',submit_login:'提交登录',retry_initialization:'重试初始化',logout:'退出登录',
@@ -241,7 +245,7 @@ action('file_preview',['open_external']);
 register('file_preview','feature_action',['ended'],'client','none',['fileKind'],false,'system');
 local('file_preview',['copy_path','download'],['fileKind','sizeBucket']);
 remote('file_preview',['authorize'],['fileKind']);
-register('file_preview','operation_result',['load','refresh','media_error'],'client','required',['durationMs','reasonCode','fileKind','sizeBucket'],true);
+register('file_preview','operation_result',['load','refresh','authorized_load','media_error'],'client','required',['durationMs','reasonCode','fileKind','sizeBucket'],true);
 view('share'); action('share',['configure','select','minimize','restore'],['mode','countBucket']);
 remote('share',['create','revoke','delete'],['mode','countBucket']);
 local('share',['preview'],['mode','countBucket']);
@@ -262,10 +266,10 @@ action('tools',['close','filter','search','configure','pause','select_day','chan
 remote('tools',['pin','unpin'],['mode']);
 local('tools',['refresh_weather','refresh_calendar'],['mode']);
 local('tools',['refresh_hourly_weather','generate_media','extract_audio','capture_frame','save_preset']);
-action('news',['filter','search','load_more','mode','show_rule_matches'],['mode','countBucket']);
-local('news',['refresh']);remote('news',['save_preferences']);
-view('news_admin'); remote('news_admin',['verify_source','save_source','refresh_source','add_item','correct_item','save_category','preview_policy','save_policy']);
-action('news_admin',['section','cancel']);
+action('news',['filter','search','load_more','mode','show_rule_matches','section','details','toggle_translation','open_snapshot'],['mode','countBucket']);
+local('news',['refresh','translate']);remote('news',['save_preferences']);
+view('news_admin'); remote('news_admin',['verify_source','save_source','save_account','open_account_login','close_account_login','refresh_source','add_item','correct_item','review_item','save_category','preview_policy','save_policy']);
+action('news_admin',['section','cancel','filter','sort','search','load_more','open_external']);
 view('hosting');action('hosting',['select_entry','preview','cancel'],['countBucket']);
 local('hosting',['upload','import'],['countBucket','sizeBucket']);
 remote('hosting',['publish','update','delete'],['countBucket','sizeBucket']);
@@ -295,6 +299,7 @@ register('notifications','operation_result',['permission','deliver'],'client','r
 action('connection',['retry']);
 register('connection','operation_result',['initialize','disconnect','recover','page_error'],'client','required',['durationMs','reasonCode','trigger'],true,'system');
 action('analytics',['range','filter','expand','metric','mode','select_day','details','refresh','retry','paginate']);
+action('ai_usage',['open','range','filter','mode','select_day','details','retry','paginate']);
 register('conversation','operation_result',['run'],'server','required',['durationMs','queueWaitMs','firstOutputMs','engine','reasonCode','trigger'],true);
 // Closing a mounted feature can also follow navigation or another action. Keep the observation,
 // but do not inflate explicit user-operation totals with lifecycle cleanup.

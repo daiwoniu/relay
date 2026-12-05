@@ -35,13 +35,13 @@ export function taskRecordCounts(entries: readonly TaskEntry[]) {
   return {deliveries:entries.filter(entry=>entry.kind==='local').length,workItems:workItems.size,children:children.size,nodes:nodes.size,cards:groupTaskEntries([...entries]).length};
 }
 
-export function workbenchPersonalState(item: WorkbenchItem, actionability?: ResponsibilityItem['actionability'], _localTasks: readonly DashboardTask[] = []): PersonalResponsibilityState {
+export function workbenchPersonalState(item: WorkbenchItem, actionability?: ResponsibilityItem['actionability']): PersonalResponsibilityState {
   if (item.mySubtasks.some(child => !child.passed && (child.phase === 'completed' || child.phase === 'unknown'))) return 'unknown';
   if (workbenchFlowEnded(item)) return 'completed';
   const nodes = item.myNodes ?? [];
   const personalNodes = nodes.filter(node => node.ownerCount == null || node.ownerCount <= 1);
   const personalChildren = item.mySubtasks.filter(child => (child.owners?.length ?? 1) <= 1);
-  if (personalNodes.some(node => node.phase === 'current') || personalChildren.some(child => !child.passed && child.phase === 'current')) return 'current';
+  if (personalNodes.some(node => node.phase === 'current') || item.mySubtasks.some(isPersonalCurrentSubtask)) return 'current';
   if (nodes.some(node => node.phase === 'unknown')) return 'unknown';
   if (personalNodes.some(node => node.phase === 'upcoming') || personalChildren.some(child => !child.passed && child.phase === 'upcoming')) return 'future';
   if (nodes.some(node => node.phase === 'completed') || item.mySubtasks.some(child => child.passed)) return 'completed';
@@ -50,6 +50,10 @@ export function workbenchPersonalState(item: WorkbenchItem, actionability?: Resp
   if (actionability === 'upcoming') return 'future';
   if (actionability === 'current' || actionability === 'state_responsibility') return 'current';
   return 'unknown';
+}
+
+export function isPersonalCurrentSubtask(child: WorkbenchSubtask): boolean {
+  return !child.passed && child.phase === 'current' && (child.owners?.length ?? 1) <= 1;
 }
 
 export function isPersonalProjectComplete(item: Partial<ResponsibilityItem> & { personalCompleted?: boolean }): boolean {
@@ -132,10 +136,7 @@ export function personalIssueCompleted(item: ResponsibilityItem, tasks: readonly
   if(item.actionability!=='state_responsibility'||!/^已修复[，,]\s*待验收$/.test(item.statusName??'')||item.reasons?.length
     ||item.currentNodes?.length||item.personalSubtasks?.some(child=>!child.passed))return false;
   const exact=tasks.filter(task=>primaryFeishuWorkItemId(task)===item.workItemId||task.feishuWorkItemIds.length===1&&task.feishuWorkItemIds[0]===item.workItemId);
-  if(!exact.length||exact.some(task=>!['done','completed'].includes(task.status??'')))return false;
-  const sourceAt=Date.parse(item.updatedAt??'');
-  const completed=exact.map(task=>Date.parse(task.completedAt??''));
-  return Number.isFinite(sourceAt)&&completed.every(Number.isFinite)&&Math.max(...completed)>=sourceAt;
+  return exact.length>0 && exact.every(task=>['done','completed'].includes(task.status??''));
 }
 
 export function personalIssueCompletionNotice(item: ResponsibilityItem, tasks: readonly DashboardTask[] = []): string | null {
@@ -156,13 +157,13 @@ function openParticipationItems(
       && (parent.participated === false || workbenchFlowEnded(parent))))
     .map(item => item.workItemId));
   const parents = (responsibility.workbenchItems ?? []).filter(parent=>parent.participated!==false && !handedOffIds.has(parent.workItemId)).filter((parent) => {
-    const state = workbenchPersonalState(parent, responsibility.items.find((item) => item.workItemId === parent.workItemId)?.actionability, localLedgersForParent(parent, [...tasks]));
+    const state = workbenchPersonalState(parent, responsibility.items.find((item) => item.workItemId === parent.workItemId)?.actionability);
     return (state === 'completed' || state === 'future' || state === 'shared') && (mode === 'all' || state === mode) && !workbenchFlowEnded(parent);
   }).map((item): ParticipatedOpenFeishuItem => ({ kind: 'parent', item }));
   const parentIds = new Set((responsibility.workbenchItems ?? []).map((item) => item.workItemId));
-  const projects = responsibility.items.filter((item) => (!parentIds.has(item.workItemId) || handedOffIds.has(item.workItemId))
-    && (mode !== 'future' && personalIssueCompleted(item, tasks)
-      || mode !== 'completed' && item.actionability === 'upcoming' && !isFinishedProjectIssue(item)))
+  const projects = responsibility.items.filter((item) =>
+    mode !== 'future' && handedOffIds.has(item.workItemId)
+    || mode !== 'completed' && !parentIds.has(item.workItemId) && item.actionability === 'upcoming' && !isFinishedProjectIssue(item))
     .map((item): ParticipatedOpenFeishuItem => ({ kind: 'project', item }));
   return [...parents, ...projects].sort((a, b) => (Date.parse(b.item.updatedAt ?? '') || 0) - (Date.parse(a.item.updatedAt ?? '') || 0));
 }
@@ -415,7 +416,7 @@ export function selectGroupPrimaryEntry(group: TaskGroup): TaskEntry | null {
   if (executing.length) return recentLocal(executing);
   const readyLocal = activeLocals.filter((entry) => !['waiting','blocked','paused'].includes(entry.task.status ?? ''));
   if (readyLocal.length) return recentLocal(readyLocal);
-  const readyChild = candidates.find((entry) => entry.kind === 'subtask' && !entry.subtask.passed && entry.subtask.phase === 'current'
+  const readyChild = candidates.find((entry) => entry.kind === 'subtask' && isPersonalCurrentSubtask(entry.subtask)
     && !activeLocals.some((local) => entry.subtask.localTaskIds?.includes(local.task.id)));
   if (readyChild) return readyChild;
   const readyProject = candidates.find((entry) => entry.kind === 'project' && taskEntryLane(entry) !== 'completed');

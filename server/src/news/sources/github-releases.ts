@@ -1,5 +1,6 @@
 import sanitizeHtml from 'sanitize-html';
 import type { SourceCandidate } from './source-types.js';
+import { markdownSnapshot } from '../snapshot/source-content.js';
 
 interface GithubRelease {
   html_url?: unknown;
@@ -28,6 +29,9 @@ export function parseGithubReleases(json: string, sourceId: string, baseUrl: str
     result.push({
       sourceId, rawUrl: value.html_url, baseUrl, title,
       description: typeof value.body === 'string' ? releaseDescription(value.body) : null,
+      ...(typeof value.body === 'string' && value.body.trim() ? {
+        snapshot: markdownSnapshot(value.body, value.html_url),
+      } : {}),
       rawPublishedAt: typeof value.published_at === 'string' ? value.published_at : null,
     });
     if (result.length === 100) break;

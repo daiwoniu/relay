@@ -11,7 +11,7 @@ import {
 } from './frontend-interactions.js';
 
 test('普通提问回答及取消均生成全局提醒解决事实，不映射授权允许', () => {
-  for (const method of ['item/tool/requestUserInput', 'session/request_user_input']) {
+  for (const method of ['item/tool/requestUserInput', 'session/request_user_input', 'interaction/requestUserInput']) {
     assert.equal(getPendingApprovalResolution(method,'submit'),'submitted');
     assert.equal(getPendingApprovalResolution(method,'cancel'),'cancel');
     assert.equal(getPendingApprovalResolution(method,'accept'),null);

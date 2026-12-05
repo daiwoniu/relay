@@ -24,7 +24,14 @@ test('无正文但可新建会话的 assistant 消息仍显示更多入口', () 
 
 test('只读分享只保留直接复制且不生成更多操作菜单项', () => {
   assert.match(assistant, /if \(mobile && !readOnly && displayContent\)/);
-  assert.match(assistant, /if \(!readOnly && displayContent\)[\s\S]*?key: 'source'/);
+  assert.match(assistant, /const sourceAction: MessageActionItem \| null = !readOnly && displayContent \?/);
   assert.match(assistant, /const showDirectCopy = Boolean\(displayContent\) && \(!mobile \|\| readOnly\)/);
   assert.match(assistant, /\{showDirectCopy && \(/);
+});
+
+test('桌面助手消息在复制旁直显源码切换，移动端保留在菜单中', () => {
+  assert.match(assistant, /if \(mobile && sourceAction\) \{\s*messageActionItems\.push\(sourceAction\)/);
+  assert.match(assistant, /<ActionButton onClick=\{handleCopy\} title="复制">[\s\S]*?<\/ActionButton>\s*\)\}\s*\{!mobile && sourceAction && \(\s*<ActionButton onClick=\{sourceAction\.onClick\} title=\{sourceAction\.label\}>/);
+  assert.match(assistant, /label: showSource \? '渲染显示' : '源码显示'/);
+  assert.match(assistant, /featureAction\('message', showSource \? 'rendered' : 'source', mobile \? 'message_menu' : 'message'\)/);
 });

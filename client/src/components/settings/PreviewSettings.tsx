@@ -48,7 +48,7 @@ export default function PreviewSettings({ onClose, surface = 'settings' }: { onC
         <NumericSetting label="Excel行数" unit="行" value={capacity.spreadsheetRows} min={50} max={1000} disabled={disabled} onCommit={value => void save({ customCapacity: { ...capacity, spreadsheetRows: value } })} />
         <NumericSetting label="Excel列数" unit="列" value={capacity.spreadsheetColumns} min={100} max={300} disabled={disabled} onCommit={value => void save({ customCapacity: { ...capacity, spreadsheetColumns: value } })} />
       </div> : <dl><dt>文件大小</dt><dd>≤{capacity.fileSizeMb} MB</dd><dt>PDF / Word</dt><dd>前{capacity.documentItems}页或内容块</dd><dt>Excel</dt><dd>{capacity.spreadsheetRows}行 × {capacity.spreadsheetColumns}列</dd></dl>}
-      <p className="preview-setting-hint">Word无可靠分页时按内容块展示；文本超限仅显示开头，音视频超限需调整容量或下载查看。复杂文档仍受解析资源限制。</p>
+      <p className="preview-setting-hint">本机和局域网访问跳过文件大小限制。公网访问时，文本超限仅显示开头，音视频超限可调整容量或下载。Word 无可靠分页时按内容块展示。</p>
     </fieldset>
     <fieldset disabled={disabled}><legend>图片清晰度</legend>{presets('image')}
       {p.imagePreset === 'custom' && admin ? <div className="preview-setting-fields">
@@ -56,7 +56,7 @@ export default function PreviewSettings({ onClose, surface = 'settings' }: { onC
         <NumericSetting label="压缩最长边" unit="px" value={image.maxDimension} min={2048} max={8192} disabled={disabled} onCommit={value => void save({ customImage: { ...image, maxDimension: value } })} />
         <NumericSetting label="压缩质量" unit="%" value={image.qualityPercent} min={82} max={100} disabled={disabled} onCommit={value => void save({ customImage: { ...image, qualityPercent: value } })} />
       </div> : <dl><dt>原图直出</dt><dd>≤{image.directSizeMb} MB</dd>{image.directSizeMb < 20 && <><dt>压缩最长边</dt><dd>{image.maxDimension} px</dd><dt>压缩质量</dt><dd>{image.qualityPercent}%</dd></>}</dl>}
-      <p className="preview-setting-hint">超过直出上限自动压缩；超过20 MB的图片需下载查看。</p>
+      <p className="preview-setting-hint">本机和局域网直接预览原图。公网访问时，超过直出上限自动压缩，超过 20 MB 可下载查看。</p>
     </fieldset>
     {state.error && <div role="alert" className="preview-setting-error">{state.error}{!state.loaded && <button type="button" disabled={state.loading} onClick={() => void state.load()}>重试</button>}</div>}
     <footer><span role="status">{state.loading ? '正在加载…' : state.saving ? '保存中…' : state.error ? '尚未保存' : state.loaded ? '已保存' : ''}</span><button type="button" disabled={disabled} onClick={() => void save({ capacityPreset: 'default', imagePreset: 'default', ...(admin ? { customCapacity: { ...PREVIEW_CAPACITY_PRESETS.default }, customImage: { ...PREVIEW_IMAGE_PRESETS.default } } : {}) })}>恢复默认</button></footer>

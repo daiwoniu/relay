@@ -24,9 +24,11 @@ import {
   AcpPromptResultSchema,
   AcpSessionResultSchema,
   AcpSessionUpdateSchema,
+  CODEBUDDY_CONVERSATION_REQUEST_ID,
   isHistoryUpdate,
 } from './acp-schema.js';
-import { classifyCodeBuddyCapacityMetadata, CodeBuddyPromptStalledError, mapCodeBuddyError } from './errors.js';
+import { classifyCodeBuddyCapacityMetadata, codeBuddyQuotaDiagnostic, CodeBuddyPromptStalledError, mapCodeBuddyError } from './errors.js';
+import { createCodeBuddyRequestId, steerCodeBuddyTurn } from './steer.js';
 import { validateEngineConcurrencyResource, type EngineConcurrencyContext } from '../engine/concurrency/types.js';
 import { discoverCodeBuddyModels, parseCodeBuddyModelCatalog } from './model-catalog.js';
 import type { EngineModelCatalog } from '../engine/models/types.js';
@@ -45,6 +47,7 @@ export const codeBuddyInteractionAdapter: EngineInteractionAdapter = createAcpIn
 
 interface ActiveCodeBuddyPrompt {
   turnId: string;
+  requestId: string;
   finalContent: string;
   finalItemId: string | null;
   processContent: string;
@@ -196,6 +199,7 @@ export class CodeBuddyAdapter implements EngineAdapter {
     let sequence = 0;
     let replaying = Boolean(externalSessionId);
     let activePrompt: ActiveCodeBuddyPrompt | null = null;
+    let echoesClientRequestId = false;
     let forceShutdownRequested = false;
     let baselineModelId: string | null = null;
     let baselineReasoningEffort: string | null = null;
@@ -248,9 +252,16 @@ export class CodeBuddyAdapter implements EngineAdapter {
       if (!parsed.success || parsed.data.sessionId !== externalSessionId) return;
       const update = parsed.data.update as RecordValue;
       this.manager.touch(options.sessionId);
-      refreshPromptActivity();
       if (replaying || isHistoryUpdate(params) || isHistoryUpdate(update)) return;
       const kind = update.sessionUpdate;
+      if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+        const owner = update._meta?.[CODEBUDDY_CONVERSATION_REQUEST_ID] ?? parsed.data._meta?.[CODEBUDDY_CONVERSATION_REQUEST_ID];
+        if (!activePrompt?.started) return;
+        if (owner === activePrompt.requestId) echoesClientRequestId = true;
+        // Older engines may assign their own IDs. Require a match once this connection echoes ours.
+        else if (echoesClientRequestId && typeof owner === 'string') return;
+      }
+      refreshPromptActivity();
       const itemId = typeof update.messageId === 'string'
         ? update.messageId
         : stableId(options.sessionId, kind, ++sequence);
@@ -392,7 +403,6 @@ export class CodeBuddyAdapter implements EngineAdapter {
     ready.catch(emitError);
 
     const send = (content: string, turnOptions?: EngineTurnOptions) => {
-      emit({ type: 'request_forwarded' }, 'local');
       if (activePrompt) {
         emit({ type: 'error', diagnostic: {
           code: 'CODEBUDDY_PROVIDER_ERROR', phase: 'send', retryable: false,
@@ -404,6 +414,7 @@ export class CodeBuddyAdapter implements EngineAdapter {
       const stall = new Promise<never>((_resolve, reject) => { rejectStall = reject; });
       const prompt: ActiveCodeBuddyPrompt = {
         turnId: `codebuddy-turn:${randomUUID()}`,
+        requestId: createCodeBuddyRequestId(),
         finalContent: '',
         finalItemId: null,
         processContent: '',
@@ -454,26 +465,31 @@ export class CodeBuddyAdapter implements EngineAdapter {
           if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
           prompt.started = true;
           refreshPromptActivity();
+          emit({ type: 'request_forwarded' }, 'local');
           options.onPerformanceMilestone?.('provider_request_sent');
           emit({ type: 'turn_start', turnId: prompt.turnId });
           const result = AcpPromptResultSchema.parse(await Promise.race([rpc.request('session/prompt', {
             sessionId: externalSessionId,
             prompt: [{ type: 'text', text: content }],
+            _meta: { [CODEBUDDY_CONVERSATION_REQUEST_ID]: prompt.requestId },
           }, { timeoutMs: null }), stall]));
           const outcome = result._meta?.['codebuddy.ai/outcome'];
+          const quota = codeBuddyQuotaDiagnostic(result._meta?.['codebuddy.ai/errorMessage']);
           options.onInputAccepted?.(prompt.turnId, content);
           const cancelReason = result._meta?.['codebuddy.ai/cancelReason'];
+          const cancelled = result.stopReason === 'cancelled' || Boolean(cancelReason);
           emit({ type: 'turn_complete', turnId: prompt.turnId }, 'request_response');
-          if (result.stopReason === 'cancelled' || cancelReason) {
-            if (!prompt.cancelRequested) {
-              emit({ type: 'error', diagnostic: mapCodeBuddyError(new Error(cancelReason || 'CodeBuddy 回合已取消'), { phase: 'cancel' }) }, 'request_response');
-            }
+          if (cancelled && prompt.cancelRequested) return;
+          if (quota) {
+            emit({ type: 'error', diagnostic: quota }, 'request_response');
+          } else if (cancelled) {
+            emit({ type: 'error', diagnostic: mapCodeBuddyError(new Error(cancelReason || 'CodeBuddy 回合已取消'), { phase: 'cancel' }) }, 'request_response');
           } else if (!prompt.finalContent.trim()) {
             // 只有“没产出最终回复”才判失败；businessFailed/outcome 只是软标记，不当硬闸门
             const capacity = classifyCodeBuddyCapacityMetadata(result._meta);
             const businessFailed = result._meta?.['codebuddy.ai/businessFailed'];
-            const softFail = Boolean(businessFailed) || (typeof outcome === 'string' && outcome !== 'SUCCESS');
-            // 引擎 refusal/softFail 时会通过 codebuddy.ai/errorMessage 带回服务端错误原文，优先展示
+            const refused = result.stopReason === 'refusal';
+            const softFail = refused || Boolean(businessFailed) || (typeof outcome === 'string' && outcome !== 'SUCCESS');
             const reason = [
               result._meta?.['codebuddy.ai/errorMessage'],
               outcome,
@@ -483,10 +499,10 @@ export class CodeBuddyAdapter implements EngineAdapter {
               .filter((value, index, list) => list.indexOf(value) === index)
               .join(' · ');
             emit({ type: 'error', diagnostic: {
-              code: softFail ? undefined : 'CODEBUDDY_FINAL_ANSWER_MISSING',
+              code: refused && !capacity ? 'CODEBUDDY_PROVIDER_ERROR' : softFail ? undefined : 'CODEBUDDY_FINAL_ANSWER_MISSING',
               phase: softFail ? 'provider' : 'stream',
-              retryable: softFail,
-              userMessage: softFail ? 'CodeBuddy 服务执行失败' : '未生成最终回复',
+              retryable: Boolean(capacity) || softFail && !refused,
+              userMessage: refused && !capacity ? 'CodeBuddy 拒绝了本次请求' : softFail ? 'CodeBuddy 服务执行失败' : '未生成最终回复',
               providerClass: capacity?.providerClass || 'unknown',
               ...(reason && softFail ? { originalMessage: sanitizeEngineErrorMessage(reason) } : {}),
               ...(capacity?.retryAfterMs !== undefined ? { retryAfterMs: capacity.retryAfterMs } : {}),
@@ -527,6 +543,12 @@ export class CodeBuddyAdapter implements EngineAdapter {
 
     return {
       send,
+      steer: async (input) => {
+        const prompt = activePrompt;
+        if (closed || !externalSessionId || !prompt?.started || prompt.cancelRequested
+          || prompt.turnId !== input.expectedTurnId) return 'turn_changed';
+        return steerCodeBuddyTurn(rpc, externalSessionId, prompt.requestId, input, this.requestTimeoutMs);
+      },
       cancel: async () => {
         const preparing = activePrompt;
         if (preparing && !preparing.started) {

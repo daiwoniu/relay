@@ -128,7 +128,7 @@ test('导出预绘制态收集全部内容并标注离线默认折叠交互', ()
 
 test('公开分享助手消息不显示无实际用途的更多操作入口', () => {
   assert.match(listSource, /<AssistantMessage[\s\S]*?readOnly/);
-  assert.match(assistantSource, /if \(!readOnly && displayContent\)[\s\S]*?key: 'source'/);
+  assert.match(assistantSource, /const sourceAction: MessageActionItem \| null = !readOnly && displayContent \? \{\s*key: 'source'/);
   assert.match(assistantSource, /const showDirectCopy = Boolean\(displayContent\) && \(!mobile \|\| readOnly\)/);
 });
 

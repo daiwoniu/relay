@@ -7,7 +7,7 @@ export interface SessionStatusPresentation {
   tone: 'none' | 'processing' | 'stopping' | 'success' | 'danger' | 'stopped' | 'interrupted' | 'warning';
 }
 
-export function getSessionStatusPresentation(status?: DisplayedSessionStatus, pendingKind?: 'approval' | 'input' | 'mixed' | null, canRespond = true, stage?: ExecutionStage | null): SessionStatusPresentation {
+export function getSessionStatusPresentation(status?: DisplayedSessionStatus, pendingKind?: SessionDto['pending_action_kind'], canRespond = true, stage?: ExecutionStage | null): SessionStatusPresentation {
   switch (status) {
     case 'queued':
       return { label: '等待执行', tone: 'stopped' };

@@ -31,7 +31,7 @@ export default function CodexFileReference({ reference, projectPath, readOnly = 
     if (!resolution.ok) return;
     void openFilePreview(resolution.path, {
       preferredMode: reference.preferredMode,
-      allowHtmlScripts: reference.kind === 'visualization',
+      line: reference.line,
     });
   };
   const handleClick = (event: MouseEvent<HTMLSpanElement>) => {

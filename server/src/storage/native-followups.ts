@@ -20,7 +20,7 @@ export function readFollowupState(db:DB,principal:StoragePrincipal,id:string,sel
   if(records.length>32)deny('OVERLOADED');
   const value={sessionId:id,ownerUserId:String(row.owner_user_id),projectId:String(row.project_id),engineId:row.engine,preferencesRevision:Number(row.engine_preferences_revision),
     modelId:row.selected_model_id??null,reasoningEffort:row.selected_reasoning_effort??null,serviceTier:row.selected_service_tier??null,
-    activeAttemptId:row.active_attempt_id??null,turnId:row.active_turn_id??null,status:String(row.status),records,selected:selectedId?record(db,selectedId,id):null};canonicalJson(value,1024*1024);return value;
+    activeAttemptId:row.active_attempt_id??null,turnId:row.active_turn_id??null,status:String(row.status),records,selected:selectedId?record(db,selectedId,id):null};canonicalJson(value,3*1024*1024);return value;
 }
 export function isFollowupCommand(name:string):name is Name{return ['followup.submit','followup.transition','followup.prepareSteer','followup.confirmSteer'].includes(name);}
 export function executeFollowup(db:DB,principal:StoragePrincipal,command:Extract<CoreCommand,{name:Name}>):CoreCommandOutputs[Name]{
@@ -31,8 +31,13 @@ export function executeFollowup(db:DB,principal:StoragePrincipal,command:Extract
     if(!row.engine_bound||!row.engine)deny('NOT_SUPPORTED');
     if(!input.content.trim()&&!input.attachments.length)deny('INVALID_ARGUMENT');
     claimAsyncAnswer(db,principal.userId,input.sessionId,input.messageId,input.replyToAsyncQuestionId);
-    const count=db.get("SELECT count(*) AS n FROM session_followups WHERE session_id=? AND state NOT IN ('steered','delivered','cancelled')",[input.sessionId]);
-    if(Number(count?.n)>=32&&!db.get('SELECT 1 FROM session_followups WHERE id=?',[input.messageId]))deny('OVERLOADED');
+    if(!db.get('SELECT 1 FROM session_followups WHERE id=?',[input.messageId])){
+      const pending=db.all("SELECT id,content,attachments_json,reply_to_async_question_id FROM session_followups WHERE session_id=? AND state NOT IN ('steered','delivered','cancelled') LIMIT 32",[input.sessionId]);
+      if(pending.length>=32)deny('OVERLOADED');
+      const payload=pending.map(row=>[row.id,row.content,row.attachments_json,row.reply_to_async_question_id]);
+      payload.push([input.messageId,input.content,canonicalJson(input.attachments),input.replyToAsyncQuestionId]);
+      canonicalJson(payload,1024*1024-2048);
+    }
     const previous=db.get('SELECT MAX(created_at) AS latest FROM session_followups WHERE session_id=?',[input.sessionId]);
     return insertSessionFollowup(db,{id:input.messageId,sessionId:input.sessionId,userId:principal.userId,content:input.content,attachmentsJson:canonicalJson(input.attachments),
       replyToAsyncQuestionId:input.replyToAsyncQuestionId,targetTurnId:row.active_turn_id??null,createdAt:Math.max(Date.now(),Number(previous?.latest??0)+1),...(input.origin?{origin:input.origin}:{})});

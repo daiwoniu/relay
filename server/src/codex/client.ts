@@ -8,6 +8,8 @@ import { loadRecoveryTurn, resolveRecoveryTurn, type RecoveryTurnStatus } from '
 import { resolveCodexEndpoint } from './endpoint.js';
 import { steerCodexTurn } from './client-steer.js';
 import { presentRetryNotice } from './client-retry-notice.js';
+import { DESKTOP_ACTION_TOOL, DESKTOP_BROWSER_TOOL, DesktopBrowserTool, isDesktopActionToolItem } from './desktop-browser.js';
+import { CODEX_USER_INPUT_METHOD, readDesktopUserInput } from './desktop-user-input.js';
 import {
   appendAgentMessageDelta,
   appendAgentMessageItemText,
@@ -29,6 +31,7 @@ import {
   extractPlanUpdate,
   presentWarningNotification,
   presentModelReroutedNotice,
+  extractCodexRequestConsumption,
   extractThreadTokenUsage,
   extractTurnFailure,
   extractTurnId,
@@ -143,6 +146,8 @@ function isUnknownRpcMethodError(error: unknown, method: string): boolean {
 
 interface CodexSession extends AgentMessageState {
   executionScope?: 'feishu';
+  desktopBrowser: DesktopBrowserTool;
+  desktopRecovery?: { threadId: string; turnId: string; scope: NonNullable<EngineTurnOptions['desktopBrowser']> };
   retryNoticeCount: number;
   onInputAccepted?: CodexConnectionOptions['onInputAccepted'];
   transport: WebSocketJsonRpcTransport;
@@ -198,6 +203,7 @@ export interface CodexConnection {
 
 export interface CodexConnectionOptions {
   executionScope?: 'feishu';
+  desktopBrowser?: DesktopBrowserTool;
   cwd?: string;
   threadId?: string | null;
   onThreadReady?: (threadId: string) => unknown;
@@ -309,6 +315,10 @@ export function createCodexConnection(
 
   const session: CodexSession = {
     executionScope: options.executionScope,
+    desktopBrowser: options.desktopBrowser ?? new DesktopBrowserTool(),
+    ...(process.platform === 'win32' && !options.executionScope && savedThreadId && recoverTurnId && initialTurnOptions?.desktopBrowser
+      ? { desktopRecovery: { threadId: savedThreadId, turnId: recoverTurnId, scope: initialTurnOptions.desktopBrowser } }
+      : {}),
     retryNoticeCount: 0,
     transport,
     rpc,
@@ -454,7 +464,8 @@ export function createCodexConnection(
       // Step 4: 首次创建 thread；已有记录则从磁盘恢复并继续上下文
       const threadOpenRequest = options.executionScope === 'feishu'
         ? buildFeishuThreadOpenRequest(initialTurnOptions?.preferences.modelId, Object.keys(effectiveConfig?.mcp_servers ?? {}))
-        : buildThreadOpenRequest(savedThreadId, cwd, initialTurnOptions?.preferences.modelId);
+        : buildThreadOpenRequest(savedThreadId, cwd, initialTurnOptions?.preferences.modelId,
+          process.platform === 'win32' && Boolean(initialTurnOptions?.desktopBrowser));
       let threadResult: any;
       try {
         const timeoutMs = threadOpenRequest.method === 'thread/start' ? threadStartTimeoutMs : rpcTimeoutMs;
@@ -644,6 +655,7 @@ export function createCodexConnection(
 
   transport.onClose(() => {
     clearTimeout(connectionTimer);
+    session.desktopBrowser.abort();
     logVerbose('[Codex] 连接已关闭');
     session.sendQueue = [];
     session.initialized = false;
@@ -692,6 +704,7 @@ export function createCodexConnection(
     interrupt: () => interruptTurn(session),
     respondToServerRequest: (requestId, result) => {
       if (transport.state !== 'open') throw new Error('Codex 连接不可用');
+      if (session.desktopBrowser.respond(requestId, result)) return;
       sendServerRequestResult(session, requestId, result);
     },
     close: () => transport.closeAndWait(),
@@ -708,6 +721,7 @@ function resetTurnState(
   session.turnStartGeneration += 1;
   session.retryNoticeCount = 0;
   session.currentTurnId = null;
+  session.desktopBrowser.abort();
   session.currentItemId = null;
   session.turnStartedEmitted = false;
   session.turnReadyPromise = null;
@@ -954,6 +968,61 @@ async function interruptTurn(session: CodexSession): Promise<void> {
   }
 }
 
+function withCurrentDesktopTurn(
+  session: CodexSession,
+  params: Record<string, unknown>,
+  reject: () => void,
+  execute: (isCurrentTurn: () => boolean, scope: NonNullable<EngineTurnOptions['desktopBrowser']>) => void,
+  allowRecovery = false,
+): void {
+  const savedRecovery = session.desktopRecovery;
+  const recovery = allowRecovery && savedRecovery && (session.recoveryPending || session.recoveredTurnStatus === 'inProgress')
+    && params.threadId === savedRecovery.threadId && params.turnId === savedRecovery.turnId ? savedRecovery : undefined;
+  const scope = session.turnInputOptions?.desktopBrowser ?? recovery?.scope;
+  const threadId = session.threadId ?? recovery?.threadId;
+  const generation = session.turnStartGeneration;
+  const isCurrentAttempt = () => session.transport.state === 'open' && session.turnStartGeneration === generation;
+  const rejectCurrentAttempt = () => { if (isCurrentAttempt()) reject(); };
+  if (!scope || session.executionScope || params.threadId !== threadId || typeof params.turnId !== 'string') {
+    rejectCurrentAttempt();
+    return;
+  }
+  const run = (turnId: string | null) => {
+    if (!isCurrentAttempt() || !turnId || turnId !== params.turnId || session.interruptedTurnIds.has(turnId)) {
+      rejectCurrentAttempt();
+      return;
+    }
+    session.turnHasExecutionTrace = true;
+    const isCurrentTurn = () => isCurrentAttempt() && session.currentTurnId === turnId;
+    execute(isCurrentTurn, scope);
+  };
+  if (!session.currentTurnId && session.turnReadyPromise) {
+    void session.turnReadyPromise.then(run, rejectCurrentAttempt).catch(() => {});
+  } else {
+    // Codex can replay a pending request before the recovery snapshot arrives.
+    run(session.currentTurnId ?? (session.recoveryPending ? recovery?.turnId ?? null : null));
+  }
+}
+
+function handleDesktopToolRequest(session: CodexSession, id: string | number, params: Record<string, unknown>): void {
+  withCurrentDesktopTurn(session, params, () => sendServerRequestResult(session, id, {
+    contentItems: [{ type: 'inputText', text: '当前会话无权使用宿主桌面工具。' }], success: false,
+  }), (isCurrentTurn, scope) => {
+    const finish = (result: { status: string }) => {
+      if (isCurrentTurn()) sendServerRequestResult(session, id, {
+        contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success: result.status === 'read' || result.status === 'confirmed',
+      });
+    };
+    const emit: Parameters<DesktopBrowserTool['run']>[2] = event => {
+      if (isCurrentTurn()) session.frontendCallback(event);
+    };
+    const operation = params.tool === DESKTOP_ACTION_TOOL
+      ? session.desktopBrowser.waitForDesktopAction(params.arguments, emit)
+      : session.desktopBrowser.run(scope.targets, params.arguments, emit, scope.manualHandoff === true);
+    void operation.then(finish, () => finish({ status: 'unavailable' })).catch(() => {});
+  });
+}
+
 function handleServerRequest(
   session: CodexSession,
   request: { id: string | number; method: string; params?: Record<string, any> },
@@ -965,6 +1034,10 @@ function handleServerRequest(
     return;
   }
   if (method === 'item/tool/call') {
+    if (params.namespace == null && (params.tool === DESKTOP_BROWSER_TOOL || params.tool === DESKTOP_ACTION_TOOL)) {
+      handleDesktopToolRequest(session, id, params);
+      return;
+    }
     if (session.currentTurnId) session.turnHasExecutionTrace = true;
     if (params.namespace === null && params.tool === RELAY_FILE_CHANGE_REPORT_TOOL) {
       const report = parseRelayFileChangeReport(params.arguments);
@@ -1008,11 +1081,24 @@ function handleServerRequest(
     return;
   }
 
+  if (method === CODEX_USER_INPUT_METHOD) {
+    const desktopInput = readDesktopUserInput(params);
+    if (desktopInput !== undefined) {
+      if (!desktopInput) sendServerRequestError(session, id, '桌面操作请求格式无效。');
+      else if (process.platform !== 'win32') sendServerRequestError(session, id, '当前宿主不支持 Windows 桌面操作。');
+      else withCurrentDesktopTurn(session, params,
+        () => sendServerRequestError(session, id, '当前会话无法请求宿主桌面操作。'),
+        () => session.frontendCallback({ type: 'server_request', requestId: id, method, params }),
+        true);
+      return;
+    }
+  }
+
   const interactiveMethods = new Set([
     'item/commandExecution/requestApproval',
     'item/fileChange/requestApproval',
     'item/permissions/requestApproval',
-    'item/tool/requestUserInput',
+    CODEX_USER_INPUT_METHOD,
     'mcpServer/elicitation/request',
     'execCommandApproval',
     'applyPatchApproval',
@@ -1108,6 +1194,7 @@ function handleNotification(session: CodexSession, notification: { method: strin
 
     case 'item/started': {
       if (itemLeavesNonRetryableTrace(params.item)) session.turnHasExecutionTrace = true;
+      if (isDesktopActionToolItem(params.item)) break;
       const itemId = typeof params.item?.id === 'string' ? params.item.id : null;
       const phase = getAgentMessagePhase(params.item?.phase);
       if (itemId && phase) {
@@ -1123,6 +1210,7 @@ function handleNotification(session: CodexSession, notification: { method: strin
 
     case 'item/completed': {
       if (itemLeavesNonRetryableTrace(params.item)) session.turnHasExecutionTrace = true;
+      if (isDesktopActionToolItem(params.item)) break;
       const itemId = typeof params.item?.id === 'string' ? params.item.id : null;
       const phase = getAgentMessagePhase(params.item?.phase);
       if (itemId && phase) session.agentMessagePhases.set(itemId, phase);
@@ -1227,7 +1315,9 @@ function handleNotification(session: CodexSession, notification: { method: strin
 
     case 'thread/tokenUsage/updated': {
       const usage = extractThreadTokenUsage(params);
-      if (usage) session.frontendCallback({ type: 'token_usage', usage });
+      if (!usage) break;
+      const consumption = extractCodexRequestConsumption(params, session.currentTurnId, usage);
+      session.frontendCallback({ type: 'token_usage', usage, ...(consumption ? { consumption, turnId: consumption.turnId } : {}) });
       break;
     }
 

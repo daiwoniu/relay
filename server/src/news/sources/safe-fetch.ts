@@ -17,6 +17,7 @@ export interface SafeFetchDependencies {
 export interface SafeFetchOptions {
   allowedHosts: string[];
   signal?: AbortSignal;
+  accept?: string;
   etag?: string;
   lastModified?: string;
   timeoutMs?: number;
@@ -31,7 +32,7 @@ for (const [subnet, prefix] of [
   ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ] as const) blocked.addSubnet(subnet, prefix, 'ipv4');
 
-function isPublicIp(input: string, allowTunAddress = false): boolean {
+export function isPublicIp(input: string, allowTunAddress = false): boolean {
   const address = input.replace(/^\[|\]$/g, '').toLowerCase();
   const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (mapped) return isPublicIp(mapped[1]!);
@@ -90,7 +91,10 @@ const nodeDependencies: SafeFetchDependencies = {
           location: headerValue(response.headers.location), etag: headerValue(response.headers.etag),
           'last-modified': headerValue(response.headers['last-modified']),
           'retry-after': headerValue(response.headers['retry-after']),
+          'x-ratelimit-remaining': headerValue(response.headers['x-ratelimit-remaining']),
+          'x-ratelimit-reset': headerValue(response.headers['x-ratelimit-reset']),
           'content-encoding': headerValue(response.headers['content-encoding']),
+          'content-type': headerValue(response.headers['content-type']),
         },
         body: Buffer.concat(chunks),
       }));
@@ -101,10 +105,18 @@ const nodeDependencies: SafeFetchDependencies = {
 };
 
 export async function safeFetch(input: string, options: SafeFetchOptions, dependencies: SafeFetchDependencies = nodeDependencies): Promise<RawResponse> {
+  return fetchWithinLimit(input, options, 2 * 1024 * 1024, dependencies);
+}
+
+export async function safeFetchMedia(input: string, options: SafeFetchOptions): Promise<RawResponse> {
+  return fetchWithinLimit(input, options, 16 * 1024 * 1024, nodeDependencies);
+}
+
+async function fetchWithinLimit(input: string, options: SafeFetchOptions, limit: number, dependencies: SafeFetchDependencies): Promise<RawResponse> {
   const allowed = new Set(options.allowedHosts.map((host) => host.toLowerCase()));
   const timeout = AbortSignal.timeout(Math.min(options.timeoutMs ?? 8000, 8000));
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const maxBytes = Math.min(options.maxBytes ?? 2 * 1024 * 1024, 2 * 1024 * 1024);
+  const maxBytes = Math.min(options.maxBytes ?? limit, limit);
   let current = new URL(input);
   for (let redirect = 0; redirect <= 3; redirect += 1) {
     if (current.protocol !== 'https:') throw new Error('资讯来源只允许 HTTPS 协议');
@@ -113,6 +125,7 @@ export async function safeFetch(input: string, options: SafeFetchOptions, depend
     if (!allowed.has(current.hostname.toLowerCase())) throw new Error('资讯来源域名未获允许');
     const { address, family } = await resolvePublic(current.hostname, dependencies.resolve);
     const headers: Record<string, string> = { Accept: 'application/rss+xml, application/atom+xml, application/json, application/xml;q=0.8, */*;q=0.1', 'Accept-Encoding': 'gzip, br, deflate', 'User-Agent': 'Relay-AI-News/1.0' };
+    if (options.accept) headers.Accept = options.accept;
     if (options.etag) headers['If-None-Match'] = options.etag;
     if (options.lastModified) headers['If-Modified-Since'] = options.lastModified;
     const response = await dependencies.request(current, address, { family, signal, headers, maxBytes });

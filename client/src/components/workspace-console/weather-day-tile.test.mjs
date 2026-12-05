@@ -26,9 +26,10 @@ test('today is a keyboard-accessible toggle linked to the hourly row', () => {
   const closed = render();
   assert.equal(closed.type, 'button');
   assert.equal(closed.props['aria-expanded'], false);
-  assert.equal(closed.props['aria-controls'], 'weather-hourly');
+  assert.equal(closed.props['aria-controls'], undefined);
   closed.props.onClick();
   assert.equal(render().props['aria-expanded'], true);
+  assert.equal(render().props['aria-controls'], 'weather-hourly');
   const html = renderToStaticMarkup(render());
   assert.match(html, /6°.*13°/);
   assert.match(html, /阴/);

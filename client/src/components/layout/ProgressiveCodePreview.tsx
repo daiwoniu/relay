@@ -13,9 +13,16 @@ export default function ProgressiveCodePreview({ content }: ProgressiveCodePrevi
     if (!code) return undefined;
 
     code.replaceChildren();
+    delete code.dataset.previewComplete;
+    const source = content.replace(/\r\n?/g, '\n');
+    let rendered = 0;
     return startProgressiveTextPreview(
-      content,
-      (chunk) => code.append(document.createTextNode(chunk)),
+      source,
+      (chunk) => {
+        code.append(document.createTextNode(chunk));
+        rendered += chunk.length;
+        if (rendered === source.length) code.dataset.previewComplete = '';
+      },
       {
         request: (callback) => window.requestAnimationFrame(callback),
         cancel: (id) => window.cancelAnimationFrame(id),

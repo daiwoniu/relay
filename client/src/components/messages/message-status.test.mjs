@@ -6,6 +6,7 @@ test('失败、用户中断和系统中断根据执行阶段生成不同文案',
   assert.equal(getMessageStatusPresentation('failed', 'accepted').label, '启动失败');
   assert.equal(getMessageStatusPresentation('failed', 'responding').label, '执行失败');
   assert.equal(getMessageStatusPresentation('failed', 'responding', '未生成最终回复').label, '未生成最终回复');
+  assert.equal(getMessageStatusPresentation('failed', 'responding', undefined, 'CODEBUDDY_QUOTA_EXHAUSTED').label, '积分已用尽');
   assert.equal(getMessageStatusPresentation('stopped', 'accepted').label, '已取消');
   assert.equal(getMessageStatusPresentation('stopped', 'started').label, '已停止');
   assert.equal(getMessageStatusPresentation('interrupted', 'accepted').label, '启动前中断');

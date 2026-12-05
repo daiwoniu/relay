@@ -59,7 +59,8 @@ function failed(source, error) {
 async function runSource(source, collect) {
   try {
     const result = await collect();
-    return { source, status: result.incomplete ? 'partial' : 'ok', ...result };
+    return { source, status: result.incomplete ? 'partial' : 'ok', ...result,
+      items: result.items.map(({ snapshot: _snapshot, ...item }) => item) };
   } catch (error) {
     return failed(source, error);
   }

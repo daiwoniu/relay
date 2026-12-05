@@ -12,6 +12,7 @@ export const appPageRoutes = {
   public_share: { path: '/share', placement: 'public-prefix', label: '公开分享' },
   news_admin: { path: '/admin/news', placement: 'standalone', label: '资讯管理', admin: true },
   analytics_admin: { path: '/admin/analytics', placement: 'standalone', label: '访问统计', admin: true },
+  ai_usage_admin: { path: '/admin/ai-usage', placement: 'standalone', label: 'AI 用量', admin: true },
   feishu_bots: { path: '/admin/feishu-bots', placement: 'standalone', label: '飞书管理', admin: true },
   chat: { path: '/', placement: 'layout', label: '对话' },
   page_hosting_admin: { path: '/admin/page-hosting', placement: 'layout', label: '页面托管管理', admin: true },

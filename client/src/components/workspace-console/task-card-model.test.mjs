@@ -51,6 +51,19 @@ test('personally delivered defects no longer appear as current children but reta
  const row=history.relations.find(row=>row.id==='33');assert.equal(row.completed,true);assert.equal(row.status,'已修复，待验收');
   assert.equal(row.nativeEnded,false);
 });
+test('shared nodes and subtasks remain visible in completed history without producing a personal waiting status',()=>{
+  const shared={...parent,myNodes:[{id:'n',phase:'current',ownerCount:2}],
+    mySubtasks:[{id:'child',title:'共同处理',passed:false,phase:'current',owners:['me','other']}]};
+  const source={...report,relationCoverage:'complete',workbenchItems:[shared]};
+  const delivered={...local,task:{...task,status:'done'}};
+  const model=buildTaskCardModel({...group,parent:shared,members:[delivered]},source);
+  assert.equal(model.tone,'completed');
+  assert.equal(model.summaryStatus.label,'本轮已完成');
+  assert.equal(model.parentAction.current,false);
+  assert.equal(model.relations[0].current,false);
+  const active=buildTaskCardModel({...group,parent:shared},source);
+  assert.deepEqual(active.relations,[]);
+});
 test('header prioritizes a single unfinished local status and leaves unverified Feishu status unknown',()=>{
   const mixed=buildTaskCardModel({...group,members:[local,{...local,key:'two',task:{...task,id:'two',status:'done'}}]},report);
   assert.deepEqual(mixed.statuses.map(item=>item.label),['流转中','处理中']);

@@ -13,6 +13,28 @@ test('production engine construction selects four adapters passively and Codex c
   }finally{engines.close();}
 });
 
+test('OpenCode 版本检测读取轻量 npm 标签接口并可在失败后重试', async (t) => {
+  const registry = 'https://registry.npmjs.org/-/package/opencode-ai/dist-tags';
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (_input: string | URL | Request) => Response.json({ latest: '1.19.6' }));
+  fetchMock.mock.mockImplementationOnce(async () => Response.json({}, { status: 503 }));
+  const engines = createStoredProductionEngines({
+    root: 'D:/synthetic-never-opened',
+    withCodexReady: async work => work(),
+    statusOptions: { codexProcessReady: async () => false },
+  });
+  try {
+    const opencode = engines.maintenanceAdapters.find(adapter => adapter.id === 'opencode')!;
+    assert.equal((await opencode.checkLatest()).latestCheckStatus, 'error');
+    const status = await opencode.checkLatest();
+    assert.equal(status.latestCheckStatus, 'success');
+    assert.equal(status.latestVersion, '1.19.6');
+    assert.equal(status.releasePublishedAt, null);
+    assert.deepEqual(fetchMock.mock.calls.map(call => call.arguments[0]), [registry, registry]);
+  } finally {
+    engines.close();
+  }
+});
+
 test('维护面板运行版本共享握手缓存，进程停止或维护终态后重新采集',async()=>{
   let ready=true,reads=0;
   const engines=createStoredProductionEngines({root:'D:/synthetic-never-opened',withCodexReady:async work=>work(),

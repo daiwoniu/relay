@@ -33,11 +33,11 @@ test('CodeBuddy 权限探针遇到额度拒绝时给出脱敏原因并阻断 rea
   assert.equal(classifyCodeBuddyPermissionProbe(true, { stopReason: 'cancelled' }), 'requested');
   assert.throws(
     () => classifyCodeBuddyPermissionProbe(true, quotaRefusal),
-    /额度已用尽.*429/,
+    /账号积分已用尽/,
   );
   assert.throws(
     () => classifyCodeBuddyPermissionProbe(false, quotaRefusal),
-    (error) => error.code === 'CODEBUDDY_QUOTA_EXHAUSTED' && /额度已用尽.*429/.test(error.message) && !error.message.includes('request-private-id'),
+    (error) => error.code === 'CODEBUDDY_QUOTA_EXHAUSTED' && /账号积分已用尽/.test(error.message) && !error.message.includes('request-private-id'),
   );
   assert.throws(
     () => classifyCodeBuddyPermissionProbe(false, { stopReason: 'refusal' }),
@@ -57,7 +57,7 @@ test('CodeBuddy 取消探针遇到额度拒绝时不泄露原始响应', () => {
   assert.doesNotThrow(() => assertCodeBuddyCancellationResult({ stopReason: 'cancelled' }));
   assert.throws(
     () => assertCodeBuddyCancellationResult(quotaRefusal),
-    (error) => error.code === 'CODEBUDDY_QUOTA_EXHAUSTED' && /额度已用尽.*429/.test(error.message) && !error.message.includes('request-private-id'),
+    (error) => error.code === 'CODEBUDDY_QUOTA_EXHAUSTED' && /账号积分已用尽/.test(error.message) && !error.message.includes('request-private-id'),
   );
 });
 
@@ -72,9 +72,14 @@ test('CodeBuddy 轻量重新检测必须确认模型正常完成，额度拒绝�
   assert.doesNotThrow(() => assertCodeBuddyPromptCompleted({ stopReason: 'end_turn' }));
   assert.throws(
     () => assertCodeBuddyPromptCompleted(quotaRefusal),
-    (error) => error.code === 'CODEBUDDY_QUOTA_EXHAUSTED' && /额度已用尽/.test(error.message),
+    (error) => error.code === 'CODEBUDDY_QUOTA_EXHAUSTED' && /账号积分已用尽/.test(error.message),
   );
   assert.throws(() => assertCodeBuddyPromptCompleted({ stopReason: 'refusal' }), /模型请求被拒绝/);
+  const endTurnQuota = { stopReason: 'end_turn', _meta: {
+    'codebuddy.ai/errorMessage': { data: { statusCode: 429, code: 14018 } },
+  } };
+  assert.throws(() => assertCodeBuddyPromptCompleted(endTurnQuota), /账号积分已用尽/);
+  assert.throws(() => classifyCodeBuddyPermissionProbe(true, endTurnQuota), /账号积分已用尽/);
 });
 
 test('CodeBuddy 额度延期持久保留新版事实并阻断会话，成功复验清除标记', () => {

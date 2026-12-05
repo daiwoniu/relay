@@ -5,6 +5,7 @@ import {
   type PendingApprovalKind,
 } from '../contracts/index.js';
 import type { EngineId } from '../engine/types.js';
+import { isDesktopHandoff } from '../browser/handoff-guidance.js';
 
 export type RuntimeInteractionItem = {
   id: string;
@@ -71,6 +72,7 @@ function fileSummary(details: Record<string, unknown>): string {
 
 function approvalSummary(kind: PendingApprovalKind, details: Record<string, unknown>): string {
   if (kind === 'user_input' || kind === 'async_question') {
+    if (isDesktopHandoff(details) && typeof details.message === 'string' && details.message.trim()) return truncate(details.message.trim());
     const first = Array.isArray(details.questions) ? details.questions[0] : null;
     const question = first && typeof first === 'object' ? first as Record<string, unknown> : {};
     const text = question.question || question.title || question.header || details.title;
@@ -110,14 +112,16 @@ export function presentPendingApproval(input: {
   const details = input.item.details || {};
   const kind = getKind(details.interactionKind);
   if (!kind) return null;
+  const summary = approvalSummary(kind, details);
+  const ordinaryQuestion = (kind === 'user_input' || kind === 'async_question') && !isDesktopHandoff(details);
   return PendingApprovalDtoSchema.parse({
     id: input.item.id,
     sessionId: input.sessionId,
     sessionTitle: input.sessionTitle.trim() || '未命名会话',
     engine: input.engine,
     kind,
-    title: kind === 'user_input' || kind === 'async_question' ? approvalSummary(kind, details) : typeof details.title === 'string' && details.title.trim() ? details.title.trim() : '需要授权',
-    summary: approvalSummary(kind, details),
+    title: ordinaryQuestion ? summary : typeof details.title === 'string' && details.title.trim() ? details.title.trim() : '需要授权',
+    summary,
     details,
     availableActions: kind === 'mcp_elicitation' || kind === 'user_input' || kind === 'async_question' ? [] : normalizeActions(details.availableDecisions),
     createdAt: input.createdAt,

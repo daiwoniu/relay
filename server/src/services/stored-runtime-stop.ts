@@ -5,6 +5,7 @@ import { canonicalJson,StorageContractError,parseStoragePrincipal } from '../sto
 import type { SessionRuntime } from '../engine/runtime.js';
 import type { StoredRuntimeEvents } from '../engine/stored-runtime-events.js';
 import type { RuntimeStorage } from '../storage/runtime-storage.js';
+import { RuntimeEventQueueError } from '../storage/runtime-event-queue.js';
 
 type Actor=Extract<StoragePrincipal,{kind:'user'}>;
 type TerminalContext=Parameters<Parameters<RuntimeStorage['processLocal']>[1]>[0];
@@ -108,6 +109,7 @@ export class StoredRuntimeStop {
       const networkCode=error&&typeof error==='object'&&'code'in error?error.code:null;
       const rpcCode=error&&typeof error==='object'&&'rpcCode'in error?error.rpcCode:null;
       const code=error instanceof StorageContractError?error.code
+        :error instanceof RuntimeEventQueueError?`RUNTIME_EVENT_${error.code}`
         :typeof networkCode==='string'&&['ECONNRESET','ECONNREFUSED','ETIMEDOUT','ECONNABORTED','EPIPE'].includes(networkCode)?networkCode
         :typeof rpcCode==='number'&&Number.isSafeInteger(rpcCode)&&Math.abs(rpcCode)<=2147483647?`RPC_${rpcCode}`
         :error instanceof TypeError?'LOCAL_TYPE_ERROR'

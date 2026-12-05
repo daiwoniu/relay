@@ -1,7 +1,7 @@
 import { MenuIcon } from './MenuIcon';
 import PageHostingIcon from './PageHostingIcon';
 
-export default function UserMenuIcon({ type }: { type: 'share' | 'trash' | 'accounts' | 'pages' | 'analytics' | 'feishu' | 'server' | 'logout' | 'engines' | 'admin' | 'settings' }) {
+export default function UserMenuIcon({ type }: { type: 'share' | 'trash' | 'accounts' | 'pages' | 'analytics' | 'ai_usage' | 'feishu' | 'server' | 'logout' | 'engines' | 'admin' | 'settings' }) {
   if (type === 'pages') return <PageHostingIcon />;
   if (type === 'share' || type === 'trash') return <MenuIcon type={type} size={18} />;
   if (type === 'feishu') return (
@@ -11,6 +11,7 @@ export default function UserMenuIcon({ type }: { type: 'share' | 'trash' | 'acco
     </svg>
   );
   if (type === 'analytics') return <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M2.5 2.5v13h13M6 12V8m4 4V4m4 8V6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+  if (type === 'ai_usage') return <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="m9 2.5 6.3 3.4L9 9.3 2.7 5.9 9 2.5Zm6.3 6.6L9 12.5 2.7 9.1m12.6 3.2L9 15.7l-6.3-3.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>;
   if (type === 'accounts' || type === 'engines' || type === 'admin' || type === 'settings') return <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {type === 'accounts' && <><circle cx="6.4" cy="5.8" r="2.2" /><path d="M2.3 14c.3-2.4 1.8-3.7 4.1-3.7s3.8 1.3 4.1 3.7m1.4-10a2.2 2.2 0 0 1 0 4.3m.6 2c1.8.3 2.9 1.5 3.2 3.7" /></>}
     {type === 'engines' && <><rect x="4.5" y="4.5" width="9" height="9" rx="1.5" /><rect x="7" y="7" width="4" height="4" rx=".5" /><path d="M7 2.5v2m4-2v2m-4 9v2m4-2v2m-8.5-8h2m-2 3h2m9-3h2m-2 3h2" /></>}

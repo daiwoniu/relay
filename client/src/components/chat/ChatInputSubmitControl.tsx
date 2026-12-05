@@ -26,8 +26,8 @@ export default function ChatInputSubmitControl({ isQueued, isCancellingQueued, e
   if (isQueued) {
     return (
       <div className="flex items-center gap-1 shrink-0">
-        <Tooltip content={isCancellingQueued ? '正在取消排队' : '取消排队'}>
-          <button type="button" onClick={onCancelQueued} disabled={isCancellingQueued} className="shrink-0 rounded-xl bg-[var(--color-status-warning)] p-2 text-[var(--color-bg)] transition-all hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-wait disabled:opacity-70" aria-label={isCancellingQueued ? '正在取消排队' : '取消排队'}>
+        <Tooltip content={isCancellingQueued ? '正在取消回合' : '取消待运行回合'}>
+          <button type="button" onClick={onCancelQueued} disabled={isCancellingQueued} className="shrink-0 rounded-xl bg-[var(--color-status-warning)] p-2 text-[var(--color-bg)] transition-all hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-wait disabled:opacity-70" aria-label={isCancellingQueued ? '正在取消回合' : '取消待运行回合'}>
             {isCancellingQueued ? <span className="block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" /></svg>}
           </button>
         </Tooltip>

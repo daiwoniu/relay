@@ -10,6 +10,8 @@ import { openCodeProcessManager } from './opencode/process-manager.js';
 import { zcodeProcessManager } from './zcode/process-manager.js';
 import { feishuExecutionResource, isFeishuExecutionResource } from './integrations/feishu-im/native-session-scope.js';
 import { FEISHU_MAX_CONCURRENCY } from './contracts/dto.js';
+import { ensureCodexProcessReady } from './system/codex-process-readiness.js';
+import { OnlineTokenHistory } from './system/online-codex-token-history.js';
 
 export interface StoredProductionApplicationOptions extends Omit<StoredProductionDependencyOptions, 'engines' | 'attachmentAvailability'> {
   root: string;
@@ -21,6 +23,8 @@ export interface StoredProductionApplicationOptions extends Omit<StoredProductio
 export async function prepareStoredProductionApplication(options: StoredProductionApplicationOptions) {
   let configured: Awaited<ReturnType<typeof createStoredProductionDependencies>> | undefined;
   let scope: StoredApplicationScope | undefined;
+  let codexRecoveryReady: Promise<boolean> | undefined;
+  let tokenHistory: OnlineTokenHistory | undefined;
   const engines = createStoredProductionEngines({ root: options.root, withCodexReady: work => {
     if (!configured) throw new StorageContractError('NOT_SUBMITTED');
     return configured.withCodexReady(work);
@@ -34,6 +38,11 @@ export async function prepareStoredProductionApplication(options: StoredProducti
     const application=await createStoredApplication({ storage: {...options.storage,defaultConcurrency:{...defaultConcurrency,...options.storage.defaultConcurrency}}, storageOwner: options.storageOwner,
       afterRuntimeSuspend:async()=>{await Promise.all([codeBuddyProcessManager.closeAll(),openCodeProcessManager.closeAll(),zcodeProcessManager.shutdown()]);},
       runtime: { registry: engines.registry, attachmentAvailability: () => false,
+        readyForRecovery: async engine => {
+          if (engine !== 'codex') return true;
+          // All startup recoveries share one app-server. One outage needs only one readiness wait.
+          return codexRecoveryReady ??= ensureCodexProcessReady().then(() => true, () => false);
+        },
         loadAttachmentAvailability: async paths => {
           const values = new Map(await attachments.check(paths));
           return filename => values.get(filename) ?? false;
@@ -54,6 +63,11 @@ export async function prepareStoredProductionApplication(options: StoredProducti
         }, diagnostic: (code,detail)=>{if(detail&&options.runtimeDiagnostic)options.runtimeDiagnostic(code,detail);else options.diagnostic(code);},
       }, dependencies: async context => {
         scope = context;
+        tokenHistory = context.own(new OnlineTokenHistory({
+          database: context.writerProof.filename, codexHome: options.codexHome,
+          port: context.port, storeId: context.storeId, generation: context.generation,
+          assertExclusiveWriter: context.assertExclusiveWriter, diagnostic: options.diagnostic,
+        }), history => history.close());
         context.own(attachments, value => value.dispose());
         context.own(files, value => value.dispose());
         configured = await createStoredProductionDependencies(context, { ...options, engines, attachmentAvailability: () => false });
@@ -72,6 +86,7 @@ export async function prepareStoredProductionApplication(options: StoredProducti
     return{...application,activate:async()=>{
       const result=await application.activate();
       await configured!.managed.completeServiceStartup();
+      tokenHistory?.start();
       return result;
     }};
   } catch (error) {

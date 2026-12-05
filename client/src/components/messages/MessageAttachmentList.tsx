@@ -1,7 +1,6 @@
 import Tooltip from '../ui/Tooltip';
-import { useEffect, useState } from 'react';
 import type { MessageAttachmentDto, MessageAttachmentSummaryDto } from '../../generated/relay-contracts';
-import { readFile, readImagePreviewSource } from '../../api/filesystem';
+import { useAttachmentThumbnail } from './useAttachmentThumbnail';
 import { useFilePreview } from './useFilePreview';
 import FileTypeIcon from './FileTypeIcon';
 import { getFileIconType } from './file-icon-type';
@@ -15,24 +14,8 @@ function formatFileSize(size: number): string {
 }
 
 function MessageAttachmentThumbnail({ attachment, path }: { attachment: DisplayAttachment; path: string | null }) {
-  const [imageUrl, setImageUrl] = useState<string>();
   const imagePath = path && (attachment.kind === 'uploaded_file' ? attachment.available && attachment.mimeType.startsWith('image/') : getFileIconType(attachment.name) === 'image') ? path : null;
-  useEffect(() => {
-    setImageUrl(undefined);
-    if (!imagePath) return;
-    let cancelled = false;
-    let objectUrl: string | undefined;
-    void readFile(imagePath).then(async (result) => {
-      if (result.type === 'image' && result.dataUrl) return result.dataUrl;
-      if (result.type === 'image-preview-required') {
-        objectUrl = URL.createObjectURL(await readImagePreviewSource(imagePath));
-        if (cancelled) { URL.revokeObjectURL(objectUrl); objectUrl = undefined; return undefined; }
-        return objectUrl;
-      }
-      return undefined;
-    }).then((preview) => { if (!cancelled && preview) setImageUrl(preview); }).catch(() => undefined);
-    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [imagePath]);
+  const imageUrl = useAttachmentThumbnail(imagePath);
   return <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--color-bg-tertiary)]">
     {imageUrl ? <img src={imageUrl} alt="" className="h-full w-full object-cover" /> : <FileTypeIcon filePath={attachment.name} size={15} />}
   </span>;

@@ -6,7 +6,7 @@ import { buildRuntimeAssistantSnapshot,type TerminalFileChanges } from './fronte
 
 type Context=Parameters<Parameters<RuntimeStorage['process']>[1]>[1];
 /** Actual message_complete adapter. Completion publication/cleanup runs only after finishTerminal confirms. */
-export function finishStoredAssistant(runtime:SessionRuntime,event:Extract<EngineEvent,{type:'message_complete'}>,context:Context,options:{
+export function finishStoredAssistant(runtime:SessionRuntime,event:Extract<EngineEvent,{type:'message_complete'}>,context:Pick<Context,'guard'|'finishTerminal'>,options:{
   messageId:string;fileChanges:TerminalFileChanges;now:number;
 }){
   context.guard.assertCurrent();

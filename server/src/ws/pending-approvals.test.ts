@@ -90,6 +90,14 @@ test('异步提问提供问题摘要且不能继承允许动作', () => {
   assert.deepEqual(question?.availableActions, []);
 });
 
+test('桌面接手在待处理列表显示标题和操作说明', () => {
+  const approval = present({ interactionKind: 'user_input', method: 'relay/browser/handoff',
+    title: '请在 Windows 完成登录', message: '扫描桌面 Edge 窗口的二维码，等进入后台。' });
+  assert.equal(approval?.title, '请在 Windows 完成登录');
+  assert.equal(approval?.summary, '扫描桌面 Edge 窗口的二维码，等进入后台。');
+  assert.deepEqual(approval?.availableActions, []);
+});
+
 test('CodeBuddy 授权保留来源并复用统一决定列表', () => {
   const approval = presentForEngine('codebuddy', {
     interactionKind: 'command_approval',

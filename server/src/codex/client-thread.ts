@@ -1,4 +1,5 @@
 import { RELAY_FILE_CHANGE_REPORT_TOOL_SPEC } from '../messages/file-change-report.js';
+import { DESKTOP_ACTION_TOOL_SPEC, DESKTOP_BROWSER_TOOL_SPEC } from './desktop-browser.js';
 
 export interface ThreadOpenRequest {
   method: 'thread/start' | 'thread/resume';
@@ -24,14 +25,19 @@ export function buildFeishuThreadOpenRequest(modelId?: string | null, mcpServerN
 }
 
 /** 根据持久化状态决定创建还是恢复 Codex thread。 */
-export function buildThreadOpenRequest(threadId?: string | null, cwd?: string, modelId?: string | null): ThreadOpenRequest {
+export function buildThreadOpenRequest(threadId?: string | null, cwd?: string, modelId?: string | null, desktopBrowser = false): ThreadOpenRequest {
   // Enable the native progress tool for Relay sessions without changing user config.
-  const params: Record<string, any> = { config: { 'tools.update_plan.enabled': true } };
+  const params: Record<string, any> = { config: {
+    'tools.update_plan.enabled': true,
+    ...(threadId && desktopBrowser ? { 'features.default_mode_request_user_input': true } : {}),
+  } };
   if (threadId) params.threadId = threadId;
   if (threadId) params.excludeTurns = true;
   if (cwd) params.cwd = cwd;
   if (!threadId && modelId) params.model = modelId;
-  if (!threadId) params.dynamicTools = [RELAY_FILE_CHANGE_REPORT_TOOL_SPEC];
+  if (!threadId) params.dynamicTools = desktopBrowser
+    ? [RELAY_FILE_CHANGE_REPORT_TOOL_SPEC, DESKTOP_BROWSER_TOOL_SPEC, DESKTOP_ACTION_TOOL_SPEC]
+    : [RELAY_FILE_CHANGE_REPORT_TOOL_SPEC];
   return {
     method: threadId ? 'thread/resume' : 'thread/start',
     params,

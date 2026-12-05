@@ -11,7 +11,7 @@ import ProcessSteps from './ProcessSteps';
 import { hasPendingInteraction } from './process-panel-state';
 import CopyIcon from '../icons/CopyIcon';
 import { MenuIcon } from '../icons/MenuIcon';
-import type { ChangedFileDto, ExecutionStage, MessageModelInfoDto, MessageOutcome, ProcessTimelineEntryDto, TokenUsageDto } from '../../generated/relay-contracts';
+import type { ChangedFileDto, ExecutionStage, MessageModelInfoDto, MessageOutcome, ProcessTimelineEntryDto, SessionDto, TokenUsageDto } from '../../generated/relay-contracts';
 import { getMessageStatusPresentation, shouldExpandProcessWithoutFinalReply, type MessageVisualState } from './message-status';
 import ExecutionStatusIcon from '../ui/ExecutionStatusIcon';
 import { getMessageErrorGuidance } from './message-error-guidance';
@@ -22,8 +22,9 @@ import type { AsyncQuestionAnswerHandler } from './AsyncQuestionPanel';
 import ChangedFilesSummary from './ChangedFilesSummary';
 import ChangedFilesIncompleteNotice from './ChangedFilesIncompleteNotice';
 import { useFilePreview } from './useFilePreview';
-import { normalizeMessageFilePath as normalizeFilePath } from './file-preview-path';
+import { ABSOLUTE_FILE_PATH_PATTERN, normalizeMessageFilePath as normalizeFilePath, parseMessageFileTarget } from './file-preview-path';
 import { shouldRenderMarkdownImageAsFileLink } from './markdown-image-source';
+import MermaidDiagram from './MermaidDiagram';
 import FileTypeIcon from './FileTypeIcon';
 import BlankProcessingStatus from './BlankProcessingStatus';
 import TokenUsageSummary from './TokenUsageSummary';
@@ -58,7 +59,7 @@ interface Props {
   isStopping?: boolean;
   stopControl?: { request: (placement: StopReplyPlacement) => void; pending: boolean };
   isAwaitingAction?: boolean;
-  pendingActionKind?: 'approval' | 'input' | 'mixed' | null;
+  pendingActionKind?: SessionDto['pending_action_kind'];
   isRecovering?: boolean;
   duration?: number | null;
   startTime?: number | null;
@@ -182,13 +183,8 @@ function truncateDisplayPath(path: string, maxChars: number = 80): string {
 }
 
 /** 判断是否为文件路径 */
-function isFilePath(href: string): boolean {
-  if (!href || href.startsWith('javascript:') || href.startsWith('#')) return false;
-  // 网页 URL 直接排除
-  if (isWebUrl(href)) return false;
-
-  const normalized = normalizeFilePath(href);
-  if (!normalized) return false;
+function isFilePath(href: string, normalized: string): boolean {
+  if (!normalized || href.startsWith('javascript:') || href.startsWith('#')) return false;
 
   // Windows 绝对路径: X:/... 或 X:\...
   if (/^[A-Za-z]:[\\\/]/.test(normalized)) return true;
@@ -202,24 +198,17 @@ function isFilePath(href: string): boolean {
   return false;
 }
 
-function isAbsoluteFilePath(path: string): boolean {
-  const normalized = normalizeFilePath(path);
-  return /^[A-Za-z]:[\\/]/.test(normalized) || normalized.startsWith('/') || normalized.startsWith('~/');
-}
-
 const KNOWN_EXTENSIONLESS_FILES = new Set(['LICENSE', 'Makefile', 'Dockerfile', 'Procfile']);
 const KNOWN_DOTFILES = new Set(['.env', '.gitignore', '.gitattributes', '.npmrc', '.editorconfig', '.dockerignore']);
 
 function isLikelyAbsoluteFilePath(path: string): boolean {
-  if (!isAbsoluteFilePath(path)) return false;
-  const normalized = normalizeFilePath(path).replace(/[\\/]+$/, '');
-  const fileName = normalized.split(/[\\/]/).pop() || '';
+  const normalized = normalizeFilePath(path);
+  if (!/^(?:[A-Za-z]:[\\/]|\/|~\/)/.test(normalized)) return false;
+  const fileName = normalized.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
   return /.+\.[A-Za-z0-9]{1,10}$/.test(fileName)
     || KNOWN_DOTFILES.has(fileName)
     || KNOWN_EXTENSIONLESS_FILES.has(fileName);
 }
-
-const ABSOLUTE_FILE_PATH_PATTERN = /([A-Za-z]:[\\/](?:[^<>:"|?*\s]+[\\/])*(?:[^<>:"|?*\s]+\.[A-Za-z0-9]{1,10}|\.[A-Za-z0-9][A-Za-z0-9._-]{0,63})|\/(?:[^/\s<>]+\/)+(?:[^/\s<>]+\.[A-Za-z0-9]{1,10}|\.[A-Za-z0-9][A-Za-z0-9._-]{0,63}))/g;
 
 function linkifyAbsoluteFilePaths(text: string, keyPrefix: string, readOnly = false): ReactNode[] {
   return text.split(ABSOLUTE_FILE_PATH_PATTERN).filter(Boolean).map((part, index) => (
@@ -255,19 +244,19 @@ function MarkdownLink({ href, children, projectPath, readOnly = false }: { href:
   }
 
   const web = isWebUrl(href);
-  const file = isFilePath(href);
+  const target = web ? undefined : parseMessageFileTarget(href);
+  const file = target && isFilePath(href, target.path) ? target : undefined;
+  const openLinkedFile = () => { if (file) void openFilePreview(file.path, { line: file.line }); };
 
   const handleClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (hasExpandedSelectionWithin(e.currentTarget)) return;
-    console.log('[MarkdownLink] handleClick, href="' + href + '", web=' + web + ', file=' + file);
     if (web) {
       window.open(href, '_blank', 'noopener,noreferrer');
       return;
     }
-    if (!file) return;
-    void openFilePreview(normalizeFilePath(href));
+    openLinkedFile();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -275,14 +264,14 @@ function MarkdownLink({ href, children, projectPath, readOnly = false }: { href:
       e.preventDefault();
       if (web) {
         window.open(href, '_blank', 'noopener,noreferrer');
-      } else if (file) {
-        void openFilePreview(normalizeFilePath(href));
+      } else {
+        openLinkedFile();
       }
     }
   };
 
   if (file) {
-    const fullPath = normalizeFilePath(href);
+    const fullPath = file.path;
     const displayPath = truncateDisplayPath(fullPath);
     const linkText = typeof children === 'string' ? children : '';
     // 如果 children 就是完整路径，则显示截断版本；否则保留原始 children
@@ -408,7 +397,11 @@ function createMarkdownComponents(readOnly: boolean, projectPath?: string) { ret
     const language = match ? match[1] : '';
     const codeContent = extractMarkdownCodeText(node, children).replace(/\n$/, '');
     if (!inline && (language || containsAbsoluteFilePathLine(codeContent))) {
-      return <CodeBlock language={language || 'text'} code={codeContent} renderedCode={children} readOnly={readOnly} />;
+      const source = <CodeBlock language={language || 'text'} code={codeContent} renderedCode={children} readOnly={readOnly} />;
+      if (language.toLowerCase() === 'mermaid') {
+        return <MermaidDiagram key={codeContent} code={codeContent} source={source} />;
+      }
+      return source;
     }
     if (inline && isLikelyAbsoluteFilePath(codeContent.trim())) {
       const path = codeContent.trim();
@@ -541,13 +534,17 @@ function AssistantMessage({ historicalRecords, historicalRecordCount, sessionId,
       icon: <CopyIcon copied={copied} />,
     });
   }
-  if (!readOnly && displayContent) {
-    messageActionItems.push({
-      key: 'source',
-      label: showSource ? '渲染显示' : '源码显示',
-      onClick: () => {featureAction('message',showSource?'rendered':'source','message_menu');setShowSource(!showSource);},
-      icon: <MenuIcon type={showSource ? 'render' : 'source'} />,
-    });
+  const sourceAction: MessageActionItem | null = !readOnly && displayContent ? {
+    key: 'source',
+    label: showSource ? '渲染显示' : '源码显示',
+    onClick: () => {
+      featureAction('message', showSource ? 'rendered' : 'source', mobile ? 'message_menu' : 'message');
+      setShowSource(!showSource);
+    },
+    icon: <MenuIcon type={showSource ? 'render' : 'source'} />,
+  } : null;
+  if (mobile && sourceAction) {
+    messageActionItems.push(sourceAction);
   }
   if (!readOnly && onShare) {
     messageActionItems.push({
@@ -740,6 +737,11 @@ function AssistantMessage({ historicalRecords, historicalRecordCount, sessionId,
               {showDirectCopy && (
                 <ActionButton onClick={handleCopy} title="复制">
                   <CopyIcon copied={copied} />
+                </ActionButton>
+              )}
+              {!mobile && sourceAction && (
+                <ActionButton onClick={sourceAction.onClick} title={sourceAction.label}>
+                  {sourceAction.icon}
                 </ActionButton>
               )}
               <MessageActionsMenu items={messageActionItems} mobile={mobile} />

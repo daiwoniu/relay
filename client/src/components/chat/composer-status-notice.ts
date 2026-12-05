@@ -53,8 +53,8 @@ export function getComposerStatusNotices(input: ComposerStatusNoticeInput): Comp
   if (input.attachmentNotice) notices.push(notice('attachment', input.attachmentNotice.message, input.attachmentNotice.tone,
     input.attachmentNotice.reason || '本次发送或附件操作没有按预期完成，提示文本包含实际结果。',
     input.attachmentNotice.nextStep || '检查提示中的错误，再重试相应操作。'));
-  if (input.isQueued) notices.push(notice('queued', '消息已排队', 'info',
-    '这条消息还在等待引擎的可用执行时机，系统会在条件满足时自动开始。', '可以继续等待，或点击输入框中的取消排队按钮。'));
+  if (input.isQueued) notices.push(notice('queued', '等待引擎名额', 'info',
+    '引擎有空时，这个回合会自动开始。', '可以继续等待，或点击输入框中的「取消待运行回合」。'));
   if (input.submissionPhase === 'verifying') notices.push(notice('verifying', '正在核实发送结果，请勿重复发送…', 'processing',
     '发送结果尚未确定，系统正在确认消息是否已被接收。', '等待核实结束；此时重复发送可能产生两条消息。'));
   if (input.submissionPhase === 'preparing-attachments') notices.push(notice('preparing-attachments', '正在准备附件…', 'processing',

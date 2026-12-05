@@ -6,8 +6,7 @@ import { SEED_SOURCES } from '../news/sources/seed-sources.js';
 import { socialSourceNames, sourceIdsForRegion } from '../news/sources/social-platforms.js';
 import type { NewsRepository } from '../news/storage/news-repository.js';
 import type { NewsFilters, NewsItemInput } from '../news/types.js';
-import { matchesGlobalBlock } from '../news/policy/global-policy.js';
-import { matchesVisibleFilters, shardFilters } from '../news/policy/visible-filters.js';
+import { shardFilters, visibleNewsSources } from '../news/policy/visible-filters.js';
 
 const DAY_MS = 86_400_000;
 const limiter = new PublicShareRateLimiter(90);
@@ -20,7 +19,9 @@ export function publicItem(item: NewsItemInput, names: Map<string, string>) {
     sourceName: names.get(item.sourceId) ?? item.sourceId,
     url: item.url, title: item.title, description: item.description,
     publishedAt: item.publishedAt, categoryId: item.categoryId,
-    topicIds: item.topicIds, entityIds: item.entityIds, eventTypeId: item.eventTypeId,
+    topicIds: item.topicIds, entityIds: item.entityIds,
+    ...(item.relatedEntityIds?.length ? { relatedEntityIds: item.relatedEntityIds.filter((id) => !item.entityIds.includes(id)) } : {}),
+    eventTypeId: item.eventTypeId,
     language: item.language, originalPublisher: item.originalPublisher ?? null,
     timeIsFallback: Boolean(item.timeIsFallback),
   };
@@ -99,8 +100,7 @@ export function createPublicNewsRouter({ repository, now = Date.now, getClientId
         const page = await repo.list({ from, to, limit: limit - visible.length, cursor: scanCursor, filters: shardFilters(filters) });
         version = page.version;
         for (const event of page.items) {
-          const sources = event.sources.map((source) => ({ ...source, ...repo.getCorrection?.(source.id) }))
-            .filter((source) => !source.hidden && !(policy && matchesGlobalBlock(source, policy)) && matchesVisibleFilters(source, filters));
+          const sources = visibleNewsSources(event.sources, filters, policy, (id) => repo.getCorrection?.(id));
           if (!sources.length) continue;
           const head = sources[0]!;
           visible.push({ ...head, sources, publishedAt: event.publishedAt });

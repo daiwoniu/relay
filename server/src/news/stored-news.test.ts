@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fixture } from '../storage/storage-fixture.test-support.js';
 import { StorageWorkerClient } from '../storage/worker-client.js';
 import { StoreOwner } from '../storage/store-owner.js';
 import { StoredNews } from './stored-news.js';
+import type { NewsSource } from './sources/source-types.js';
 import type { CoreStoragePort } from '../storage/contracts.js';
 import { hashSessionToken } from '../auth/session.js';
 const ownerPrincipal={kind:'user' as const,userId:'owner',authSessionHash:hashSessionToken('synthetic-news-owner')},admin={kind:'user' as const,userId:'admin',authSessionHash:hashSessionToken('synthetic-news-admin')};
@@ -37,6 +39,76 @@ test('owned news Worker initializes only on activation, serves native HTTP, and 
     const listing=await p.service.request(admin,request('/api/admin/news/sources'),'admin'),body=await listing.json() as any;
     assert.deepEqual(body.sources.map((value:any)=>value.id),['source-first']);
   }finally{await p.cleanup();}
+});
+
+test('news worker automatically exposes the enabled WeChat keyword seed to administrators', async () => {
+  const p = await prepared({ sources: undefined });
+  try {
+    await p.service.initialize();
+    const response = await p.service.request(admin, request('/api/admin/news/sources'), 'admin');
+    assert.equal(response.status, 200);
+    const { sources } = await response.json() as { sources: NewsSource[] };
+    const source = sources.find((entry) => entry.id === 'cn-wechat-embodied-ai');
+    assert.equal(source?.kind, 'wechat_search');
+    assert.equal(source?.enabled, true);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+test('站内快照通过真实资讯 Worker 授权，并从主进程分段读取本地视频', async () => {
+  const p = await prepared();
+  const id = 'b'.repeat(32);
+  const key = 'c'.repeat(64);
+  try {
+    await p.service.initialize();
+    await p.service.close();
+    const db = new DatabaseSync(path.join(p.options.root, 'news.db'));
+    try {
+      const snapshot = { id, title: '示例文章', url: 'https://example.org/post', description: '摘要',
+        capturedAt: 100, body: '本地正文', partial: false, assets: [{ key, kind: 'video', contentType: 'video/mp4', size: 10 }] };
+      db.prepare('INSERT INTO news_snapshots (item_id,payload) VALUES (?,?)').run(id, JSON.stringify(snapshot));
+    } finally { db.close(); }
+    const mediaRoot = path.join(p.options.root, 'snapshot-media');
+    await fs.mkdir(mediaRoot);
+    await fs.writeFile(path.join(mediaRoot, key), '0123456789');
+    const reopened = new StoredNews({ ...p.options, initialize: false });
+    try {
+      await reopened.initialize();
+      const url = `/api/news/snapshots/${id}`;
+      await assert.rejects(reopened.request(null, request(url), 'anonymous'), { code: 'FORBIDDEN' });
+      const response = await reopened.request(ownerPrincipal, request(url), 'member');
+      assert.equal(response.status, 200);
+      assert.equal((await response.json() as { body: string }).body, '本地正文');
+      const media = new Request(request(`${url}/media/0`), { headers: { Range: 'bytes=1-3' } });
+      const video = await reopened.request(ownerPrincipal, media, 'member');
+      assert.equal(video.status, 206);
+      assert.equal(video.headers.get('x-relay-news-snapshot-asset'), null);
+      assert.equal(await video.text(), '123');
+    } finally { await reopened.close(); }
+  } finally { await p.cleanup(); }
+});
+
+test('采集账号由资讯 Worker 持久保存，成员无法读取', async () => {
+  const p = await prepared();
+  const account = { id: 'wechat-review', name: '资讯采集', profile: 'wechat-review', enabled: true };
+  try {
+    await p.service.initialize();
+    await assert.rejects(p.service.request(ownerPrincipal, request('/api/admin/news/sources'), 'member'), { code: 'FORBIDDEN' });
+    const response = await p.service.request(admin, request('/api/admin/news/collector-accounts/wechat-review', 'PUT', account), 'admin');
+    assert.equal(response.status, 200);
+    await p.service.close();
+    const reopened = new StoredNews({ ...p.options, initialize: false });
+    try {
+      await reopened.initialize();
+      const result = await reopened.request(admin, request('/api/admin/news/sources'), 'admin');
+      assert.deepEqual((await result.json() as { accounts: unknown }).accounts, [{ ...account, status: 'unchecked', lastUsedAt: null }]);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await p.cleanup();
+  }
 });
 
 test('news deadline retains accepted HTTP and auth work; close waits for its real commit before retiring the Worker',async()=>{

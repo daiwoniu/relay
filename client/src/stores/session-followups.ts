@@ -2,7 +2,11 @@ import { create } from 'zustand';
 import type { SessionFollowupDto } from '../generated/relay-contracts';
 
 export function hasBlockingFollowups(followups: SessionFollowupDto[] | undefined): boolean {
-  return Boolean(followups?.some((item) => !['steered', 'delivered', 'cancelled'].includes(item.state)));
+  return Boolean(followups?.some(isPendingFollowup));
+}
+
+export function isPendingFollowup(item: SessionFollowupDto): boolean {
+  return item.state !== 'steered' && item.state !== 'delivered' && item.state !== 'cancelled';
 }
 
 export function canCancelFollowup(state: SessionFollowupDto['state']): boolean {

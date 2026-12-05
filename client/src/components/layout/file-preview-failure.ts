@@ -22,19 +22,20 @@ export function filePreviewFailureReason(error:unknown):NonNullable<AnalyticsFea
   }
 }
 
-export function buildForceAccessFailureUpdate(error: unknown, accessToken?: string) {
-  const detail = error instanceof Error ? error.message : '未知错误';
-  return {
-    isImage: false,
-    imageUrl: undefined,
-    language: undefined,
-    documentPreview: undefined,
-    mediaPreview: undefined,
-    compressedPreviewAvailable: false,
-    content: accessToken ? detail : `强制访问失败：${detail}`,
-    previewError: accessToken ? detail : `强制访问失败：${detail}`,
-    loading: false,
-    forceAccessAvailable: !accessToken,
-    fileAccessToken: accessToken,
-  };
+export function canAuthorizePreview(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403
+    && error.data?.code === 'PATH_NOT_ALLOWED' && error.data?.canForceAccess === true;
+}
+
+export function filePreviewFailureOutcome(error: unknown): {
+  result: NonNullable<AnalyticsFeatureProperties['result']>;
+  reasonCode: NonNullable<AnalyticsFeatureProperties['reasonCode']>;
+} {
+  if (canAuthorizePreview(error)) return { result: 'rejected', reasonCode: 'PREVIEW_ACCESS_REQUIRED' };
+  if (error instanceof ApiError) {
+    if (error.status === 401) return { result: 'rejected', reasonCode: 'PREVIEW_SIGN_IN_REQUIRED' };
+    if (error.status === 403) return { result: 'rejected', reasonCode: 'PERMISSION_DENIED' };
+    if (error.status === 429) return { result: 'throttled', reasonCode: 'RATE_LIMITED' };
+  }
+  return { result: 'error', reasonCode: filePreviewFailureReason(error) };
 }

@@ -1,5 +1,6 @@
 import type { InteractionResolvedAction, MessageModelInfoDto, TokenUsageDto } from '../contracts/index.js';
 import type { ProcessTimelineEntry } from '../process-timeline.js';
+import type { TurnProcessSnapshot } from '../storage/turn-process-snapshot.js';
 import type {
   EngineConnection,
   EngineEvent,
@@ -32,9 +33,11 @@ export interface SessionRuntime {
   currentTurnId: string | null;
   turnItems: RuntimeTurnItem[];
   processTimeline: ProcessTimelineEntry[];
+  recoveredProcess: TurnProcessSnapshot | null;
   currentContent: string;
   commentaryContent: string;
   finalAnswerContent: string;
+  finalAnswerItemIds: Set<string>;
   lastFinalAnswerItemId: string | null;
   isRunning: boolean;
   isStopping: boolean;
@@ -86,9 +89,11 @@ export function createSessionRuntimeState(input: {
     currentTurnId: null,
     turnItems: [],
     processTimeline: [],
+    recoveredProcess: null,
     currentContent: '',
     commentaryContent: '',
     finalAnswerContent: '',
+    finalAnswerItemIds: new Set(),
     lastFinalAnswerItemId: null,
     isRunning: false,
     isStopping: false,
@@ -141,9 +146,11 @@ export function prepareClaimedSessionRuntime(
   runtime.currentTurnId = null;
   runtime.turnItems = [];
   runtime.processTimeline = [];
+  runtime.recoveredProcess = null;
   runtime.currentContent = '';
   runtime.commentaryContent = '';
   runtime.finalAnswerContent = '';
+  runtime.finalAnswerItemIds.clear();
   runtime.lastFinalAnswerItemId = null;
   runtime.isRunning = true;
   runtime.isStopping = false;

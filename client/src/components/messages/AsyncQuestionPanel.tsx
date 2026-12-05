@@ -5,6 +5,7 @@ import type { ProcessStep } from '../../stores/chat';
 import { useSessionFollowupStore } from '../../stores/session-followups';
 import ProcessActionIcon from './ProcessActionIcon';
 import type { InteractionResponseHandler } from './InteractionPanel';
+import { followupStatusLabels } from './followup-status-labels';
 
 export type AsyncQuestionAnswerHandler = (questionId: string, content: string) => Promise<void>;
 
@@ -32,11 +33,7 @@ export default function AsyncQuestionPanel({ step, sessionId, answered, answerCo
   const [error, setError] = useState('');
   const resolved = answered || closed;
   const answerSubmitted = Boolean(followup);
-  const deliveryLabel = followup ? ({
-    received: '已收到', steering: '正在加入当前任务', steered: '已加入当前任务',
-    queued: '等待下一轮', dispatching: '正在启动下一轮', delivered: '已启动下一轮',
-    paused: '已暂停', uncertain: '交付结果不确定', cancelled: '已取消',
-  } as const)[followup.state] : null;
+  const deliveryLabel = followup ? followupStatusLabels[followup.state] : null;
   const effectiveExpanded = full || expanded;
 
   useEffect(() => {

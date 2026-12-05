@@ -11,15 +11,14 @@ import { StoredRuntimeConnections,type StoredRuntimeConnectionOptions } from './
 import { StoredQueuedTurnDispatcher } from './stored-queued-turn-dispatch.js';
 import { StoredFrontendHub } from './stored-frontend-hub.js';
 import { StoredFrontendSync } from './stored-frontend-sync.js';
-import { buildRuntimeAssistantSnapshot,type TerminalFileChanges } from './frontend-terminal-snapshot.js';
+import type { TerminalFileChanges } from './frontend-terminal-snapshot.js';
+import { finishStoredAssistant } from './stored-assistant-terminal.js';
 import type { RuntimeStorage } from '../storage/runtime-storage.js';
 import type { AttachmentAvailability } from '../messages/presenter.js';
-import { serializeMessageMetadata } from '../message-metadata.js';
 import { StorageContractError } from '../storage/command-boundary.js';
 import { presentRuntimeSession } from './frontend-runtime-policy.js';
 import { StoredFollowups } from '../services/stored-followups.js';
-import { operationIdentity } from '../storage/command-boundary.js';
-import { MessageAttachmentDtoSchema } from '../contracts/index.js';
+import { executeStoredCommand } from '../storage/command-outcome.js';
 import { projectStoredRecoverySnapshot } from './stored-runtime-recovery.js';
 import { recoverStoredStandalone } from '../services/stored-standalone-recovery.js';
 import type { RuntimeFailureDiagnostic } from '../storage/runtime-storage.js';
@@ -35,6 +34,7 @@ export interface StoredRuntimeGraphOptions {
   resolveResource:(key:string)=>{label:string;defaultMaxActiveTurns:number}|null;
   prepareRuntime?:StoredRuntimeConnectionOptions['prepareRuntime'];
   prepareInput?:StoredRuntimeConnectionOptions['prepareInput'];
+  readyForRecovery?:StoredRuntimeConnectionOptions['readyForRecovery'];
   afterTerminal?:(sessionId:string,completed:boolean)=>Promise<void>;
   capacityChanged?:(resourceKey:string)=>Promise<void>;
   diagnostic:(code:'NATIVE_RUNTIME_UNCONFIRMED'|'NATIVE_PUBLICATION_FAILED',detail?:RuntimeFailureDiagnostic)=>void;
@@ -67,6 +67,7 @@ export class StoredRuntimeGraph {
           .then(result=>{if(result.failed)this.report('NATIVE_PUBLICATION_FAILED');},()=>this.report('NATIVE_PUBLICATION_FAILED'));
       }};
     this.connections=new StoredRuntimeConnections({port,storeId,generation,registry,runtimes:this.runtimes,stream,
+      readyForRecovery:options.readyForRecovery,
       ...(options.prepareRuntime?{prepareRuntime:options.prepareRuntime}:{}),...(options.prepareInput?{prepareInput:options.prepareInput}:{}),
       onFailure:(_runtime,_code,detail)=>this.report('NATIVE_RUNTIME_UNCONFIRMED',detail),onRuntimeChanged:async runtime=>{void this.refresh(runtime.sessionId).catch(()=>this.report('NATIVE_PUBLICATION_FAILED'));},
       onEvent:async(runtime,event,context)=>{
@@ -101,7 +102,8 @@ export class StoredRuntimeGraph {
     const unstarted=new StoredUnstartedTurnFailure(port,{storeId,generation,assertExclusiveWriter,
       unconfirmed:()=>this.report(),committed:async(claim,result)=>{
         try{await this.hub.broadcastTerminal(result,{readSession:port.readSession.bind(port),attachmentAvailability:options.attachmentAvailability,isCurrent:()=>!this.closing});}
-        catch{this.report('NATIVE_PUBLICATION_FAILED');}await this.refresh(claim.sessionId);
+        catch{this.report('NATIVE_PUBLICATION_FAILED');}
+        await this.afterTerminal(claim.sessionId,null,false);
       }});
     this.scheduler=new StoredProviderTurnScheduler(port,{storeId,generation,assertExclusiveWriter,start:(claim,context)=>dispatcher.start(claim,context),
       failed:(...args)=>unstarted.handle(...args),onFailure:()=>this.report(),changed:options.capacityChanged});
@@ -113,22 +115,22 @@ export class StoredRuntimeGraph {
       submitted:createStoredInteractionProjection(port,{...stream,storeId,generation,changed:id=>this.refresh(id)})});
     this.followups=new StoredFollowups(port,{storeId,generation,assertExclusiveWriter,getBinding:id=>this.connections.getBinding(id),changed:async id=>{void this.refreshFollowups(id).catch(()=>this.report('NATIVE_PUBLICATION_FAILED'));},diagnostic:()=>this.report(),
       accepted:result=>stream.onMessageSaved(result.savedMessage,result.revision,{isCurrent:()=>!this.closing}),
-      enqueue:async(record,state)=>{
-        const attachments=MessageAttachmentDtoSchema.array().max(10).parse(JSON.parse(record.attachmentsJson));
+      enqueue:async(batch,state)=>{
+        const {first:record,ids,content,metadata,resume}=batch;
         const resource=registry.get(state.engineId).concurrency?.resolveResource({sessionId:state.sessionId,projectId:state.projectId});
         if(!resource)throw new StorageContractError('NOT_SUPPORTED');
         const hash=createHash('sha256').update(`${storeId}:followup:${record.id}`).digest('hex');
         const attemptId=`${hash.slice(0,8)}-${hash.slice(8,12)}-5${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
-        const metadata=serializeMessageMetadata({origin:record.origin,replyToAsyncQuestionId:record.replyToAsyncQuestionId??undefined,...(attachments.length?{attachments}:{})});
         const request={protocolVersion:1 as const,storeId,workerGeneration:generation,requestId:randomUUID(),operationId:`followup-enqueue:${record.id}`,principal:{kind:'system',purpose:'scheduler'} as const,
-          command:{name:'turn.enqueue' as const,input:{sessionId:state.sessionId,attemptId,messageId:record.id,engineId:state.engineId,resourceKey:resource.resourceKey,content:record.content.trim(),
-            metadata:metadata?JSON.parse(metadata):null,expectedPreferencesRevision:state.preferencesRevision,origin:{kind:'followup' as const,followupId:record.id}}}};
-        await assertExclusiveWriter();const result=await port.execute(request);
-        if(result.state==='unknown'){
-          const receipt=await port.lookup({storeId,operationId:request.operationId,principal:request.principal,expected:{commandName:'turn.enqueue',inputDigest:operationIdentity(request).inputDigest}});
-          if(receipt.state!=='committed'||receipt.commandName!=='turn.enqueue')throw new StorageContractError('STORAGE_UNAVAILABLE');
-        }else if(result.state==='rejected')throw new StorageContractError(result.code);
+          command:{name:'turn.enqueue' as const,input:{sessionId:state.sessionId,attemptId,messageId:record.id,engineId:state.engineId,resourceKey:resource.resourceKey,content,
+            metadata,expectedPreferencesRevision:state.preferencesRevision,origin:{kind:'followup' as const,followupId:record.id,
+              ...(ids.length>1?{additionalIds:ids.slice(1)}:{}),...(resume?{resume:true as const}:{})}}}};
+        await assertExclusiveWriter();
+        const result=await executeStoredCommand(port,request);
+        if(result.state!=='committed')throw new StorageContractError(result.state==='rejected'?result.code:'STORAGE_UNAVAILABLE');
+        await stream.onMessageSaved(result.value.savedMessage,result.value.revision,{isCurrent:()=>!this.closing});
         if(!this.closing)void this.scheduler.drain(resource.resourceKey).catch(()=>this.report());
+        return resource.resourceKey;
       }});
   }
   private report(code:'NATIVE_RUNTIME_UNCONFIRMED'|'NATIVE_PUBLICATION_FAILED'='NATIVE_RUNTIME_UNCONFIRMED',detail?:RuntimeFailureDiagnostic){try{this.options.diagnostic(code,detail);}catch{/* Diagnostics only. */}}
@@ -138,22 +140,22 @@ export class StoredRuntimeGraph {
     this.restoring=true;
     const {port,storeId,generation,assertExclusiveWriter}=this.options;
     const standalone=await recoverStoredStandalone({port,storeId,generation,assertExclusiveWriter});
-    let after:string|null=null,restored=0;
+    let after:string|null=null,restored=0,deferred=0;
     do{
       await assertExclusiveWriter();const page=await port.readRuntimeRecoveryPage({principal:{kind:'system',purpose:'recovery'},after,limit:32});
       for(const sessionId of page.sessionIds){
         await assertExclusiveWriter();const input=await port.readRuntimeRecoveryTurn({principal:{kind:'system',purpose:'recovery'},sessionId});
-        await assertExclusiveWriter();await this.connections.restore(input);restored++;
+        await assertExclusiveWriter();
+        if(await this.connections.restore(input,{deferUnconfirmed:true}))restored++;
+        else deferred++;
       }
       if(page.next!==null&&(page.next===after||!page.sessionIds.length))throw new StorageContractError('STORAGE_UNAVAILABLE');after=page.next;
     }while(after!==null);
-    this.restoring=false;return{restored,standalone};
+    this.restoring=false;return{restored,deferred,standalone};
   }
   private async finish(runtime:SessionRuntime,turnId:string,content:string,context:TerminalContext,event?:{processContent?:string;finalAnswerItemId?:string}){
     context.guard.assertCurrent();const fileChanges=await this.options.collectFileChanges(runtime);context.guard.assertCurrent();
-    const snapshot=buildRuntimeAssistantSnapshot(runtime,{type:'message_complete',turnId,content,...event},{messageId:randomUUID(),now:Date.now(),fileChanges});
-    await context.finishTerminal({id:snapshot.messageId,turnId:snapshot.turnId,content:snapshot.content,items:snapshot.items??null,
-      metadata:JSON.parse(serializeMessageMetadata(snapshot.metadata)??'null'),durationMs:snapshot.duration??null});
+    await finishStoredAssistant(runtime,{type:'message_complete',turnId,content,...event},context,{messageId:randomUUID(),now:Date.now(),fileChanges});
   }
   private async refreshFollowups(sessionId:string){
     await this.refresh(sessionId);
@@ -170,8 +172,9 @@ export class StoredRuntimeGraph {
   }
   private async afterTerminal(sessionId:string,resourceKey:string|null,completed:boolean){
     void this.refresh(sessionId).catch(()=>this.report('NATIVE_PUBLICATION_FAILED'));
-    try{await this.followups.onTerminal(sessionId,completed);await this.options.afterTerminal?.(sessionId,completed);if(resourceKey&&!this.closing)await this.scheduler.drain(resourceKey);}
-    catch{this.report();}
+    const scheduledResource=await this.followups.onTerminal(sessionId).catch(()=>this.report());
+    try{await this.options.afterTerminal?.(sessionId,completed);}catch{this.report();}
+    if(resourceKey&&resourceKey!==scheduledResource&&!this.closing)await this.scheduler.drain(resourceKey).catch(()=>this.report());
   }
   async close(){
     if([...this.runtimes.values()].some(runtime=>runtime.isRunning||runtime.pendingInteractions.size||runtime.interruptPromise))throw new StorageContractError('CONFLICT');

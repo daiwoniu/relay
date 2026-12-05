@@ -1,30 +1,13 @@
-import { useEffect, useState } from 'react';
-import { readFile, readImagePreviewSource } from '../../api/filesystem';
 import type { AttachmentDraft } from './attachment-drafts';
 import FileTypeIcon from '../messages/FileTypeIcon';
+import { useAttachmentThumbnail } from '../messages/useAttachmentThumbnail';
 
 export default function AttachmentThumbnail({ attachment }: { attachment: AttachmentDraft }) {
-  const [remotePreview, setRemotePreview] = useState<string>();
   const readyImagePath = attachment.kind === 'uploaded_file' && attachment.status === 'ready'
     && attachment.mimeType.startsWith('image/') && !attachment.previewUrl
     ? attachment.path
     : null;
-  useEffect(() => {
-    setRemotePreview(undefined);
-    if (!readyImagePath) return;
-    let cancelled = false;
-    let objectUrl: string | undefined;
-    void readFile(readyImagePath).then(async (result) => {
-      if (result.type === 'image' && result.dataUrl) return result.dataUrl;
-      if (result.type === 'image-preview-required') {
-        objectUrl = URL.createObjectURL(await readImagePreviewSource(readyImagePath));
-        if (cancelled) { URL.revokeObjectURL(objectUrl); objectUrl = undefined; return undefined; }
-        return objectUrl;
-      }
-      return undefined;
-    }).then((preview) => { if (!cancelled && preview) setRemotePreview(preview); }).catch(() => undefined);
-    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [readyImagePath]);
+  const remotePreview = useAttachmentThumbnail(readyImagePath);
   const image = attachment.kind === 'uploaded_file' && attachment.mimeType.startsWith('image/')
     ? attachment.previewUrl || remotePreview
     : undefined;

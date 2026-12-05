@@ -16,6 +16,7 @@ function runtimeStamp(runtime:SessionRuntime) {
 }
 /** Candidate synchronization adapter. Every dependency is explicit; it never starts engines or imports legacy services. */
 export class StoredFrontendSync {
+  private readonly handshakes=new WeakMap<FrontendClient,Promise<boolean>>();
   constructor(private readonly options:{hub:StoredFrontendHub;port:Pick<CoreStoragePort,'readFrontendSync'|'readSessionSync'>;
     runtimes:ReadonlyMap<string,SessionRuntime>;
     resolveResource:(key:string)=>{label:string;defaultMaxActiveTurns:number}|null;
@@ -94,8 +95,20 @@ export class StoredFrontendSync {
     const resource=this.options.resolveResource(value.resourceKey);if(!resource)throw new Error('FRONTEND_QUEUE_RESOURCE_UNAVAILABLE');
     return TurnQueueSnapshotDtoSchema.parse({...value,label:resource.label,maxActiveTurns:value.maxActiveTurns??resource.defaultMaxActiveTurns});
   }
-  async connect(client:FrontendClient){if(!await this.options.hub.add(client))return false;return this.options.hub.initialize(client,(context)=>this.initial(context));}
-  refresh(client:FrontendClient,live=false){return this.options.hub.initialize(client,context=>this.initial(context,false,live));}
+  async connect(client:FrontendClient){
+    const handshake=(async()=>{
+      if(!await this.options.hub.add(client))return false;
+      return this.options.hub.initialize(client,context=>this.initial(context));
+    })();
+    this.handshakes.set(client,handshake);
+    try{return await handshake;}
+    finally{if(this.handshakes.get(client)===handshake)this.handshakes.delete(client);}
+  }
+  async refresh(client:FrontendClient,live=false){
+    const handshake=this.handshakes.get(client);
+    if(handshake&&!await handshake)return false;
+    return this.options.hub.initialize(client,context=>this.initial(context,false,live));
+  }
   subscribe(client:FrontendClient,sessionId:string,active=true,includeMessages=true){
     return this.options.hub.synchronize(client,sessionId,{active,includeMessages},(context)=>this.session(context,sessionId,active&&includeMessages));
   }

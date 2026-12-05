@@ -1312,7 +1312,9 @@ export default function ChatView() {
       {!managementBrowseEmpty && activeSessionId && <SessionFollowupStatus
         followups={followupsBySession[activeSessionId] || []}
         onCancel={(messageId) => { try { cancelFollowup(activeSessionId, messageId); } catch (error) { setError(error instanceof Error ? error.message : '取消失败'); } }}
-        onResume={() => { try { resumeFollowups(activeSessionId); } catch (error) { setError(error instanceof Error ? error.message : '继续失败'); } }}
+        onResume={!activeAttemptId && !isCurrentSessionRunning && !queuedTurnUi.isQueued
+          ? () => { try { resumeFollowups(activeSessionId); } catch (error) { setError(error instanceof Error ? error.message : '继续失败'); } }
+          : undefined}
       />}
       </div>
       {!managementBrowseEmpty && <ChatViewComposerRegion
@@ -1388,7 +1390,10 @@ export default function ChatView() {
         title={isAwaitingAction ? '停止等待？' : '停止生成？'}
         tone="warning"
         description={isAwaitingAction ? '确定不再等待当前操作吗？' : '确定停止继续生成这条回复吗？'}
-        impacts={[isAwaitingAction ? '当前等待中的操作将不再继续' : '当前回复将停止继续生成']}
+        impacts={[
+          isAwaitingAction ? '当前等待中的操作将不再继续' : '当前回复将停止继续生成',
+          ...(activeSessionId && hasBlockingFollowups(followupsBySession[activeSessionId]) ? ['待发消息会保留'] : []),
+        ]}
         notice={{ tone: 'info', title: '已有内容不会丢失', description: '已经生成的内容会保留。' }}
         confirmLabel={isAwaitingAction ? '停止等待' : '停止生成'}
         onCancel={() => {

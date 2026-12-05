@@ -649,6 +649,9 @@ export default function WorkspaceConsolePage() {
   const detailMatter = useMemo(() => workbenchParent ? unifyTaskEntries(buildTaskEntries(buildWorkspaceConsoleView(taskDashboard,detailResponsibility)),detailResponsibility)
     .find((entry): entry is TaskGroup => entry.kind==='group'&&entry.parent.workItemId===workbenchParent.workItemId) : null,[taskDashboard,detailResponsibility,workbenchParent]);
   const matterLocalTasks = detailMatter ? detailMatter.members.flatMap(entry=>entry.kind==='local'?[entry.task]:[]) : parentLocalTasks;
+  const groupDefect = workbenchParent && !workbenchSubtask
+    ? detailResponsibility?.items.find(item => item.workItemId === workbenchParent.workItemId && (item.typeKey === 'issue' || item.typeName === '缺陷'))
+    : undefined;
   const matterRegisteredLocalIds=[...new Set([...(workbenchParent?.localTaskIds??[]),...(workbenchParent?.mySubtasks.flatMap(child=>child.localTaskIds??[])??[]),...relatedGroupIssues.flatMap(item=>item.localTaskIds)])];
   const matterRuns = runsForTasks(taskDashboard,(workbenchSubtask?subtaskLocalTasks:matterLocalTasks).map(task=>task.id));
   const sortedParentChildren = workbenchParent ? sortDetailSubtasks(workbenchParent) : [];
@@ -888,7 +891,6 @@ export default function WorkspaceConsolePage() {
                   <div className="mt-1.5 space-y-1 text-slate-400">
                     <p className="min-w-0 break-words">{entry.kind === 'parent' ? currentNodeResponsibilityLabel(entry.item) : stateFlowResponsibilityLabel(entry.item)}</p>
                     {entry.kind === 'parent' && entry.item.myNodes?.some((node) => node.phase === 'upcoming') && <p className="text-slate-500">后续参与：{entry.item.myNodes.filter((node) => node.phase === 'upcoming').map((node) => node.name).filter(Boolean).join('、')}（未激活）</p>}
-                    {entry.kind === 'project' && <PersonalCompletionNotice item={entry.item} tasks={model.tasks} />}
                 <p className="text-slate-500">飞书更新 {formatTime(entry.item.updatedAt)}</p>
                   </div>
                 </div>
@@ -972,7 +974,13 @@ export default function WorkspaceConsolePage() {
       {detailRefreshError && <p role="alert" className="text-xs text-rose-300">刷新飞书任务失败：<FailureNotice error={detailRefreshError} /></p>}
       <DetailAvailability dashboard={taskDashboard} responsibility={detailResponsibility}/><FeishuContextAlerts items={[workbenchParent]} />
       <Block title="任务概况">
-        {workbenchSubtask?<><p>子任务状态：{workbenchSubtaskStatusLabel(workbenchSubtask)}</p><p>{workbenchSubtaskNodeLabel(workbenchSubtask)}</p><p>所属父项：<button type="button" onClick={()=>openDetail({kind:'group',id:workbenchParent.workItemId})} className="text-cyan-300 hover:underline">{workbenchParent.title}</button></p><p className="text-xs text-slate-400">父项流程：{feishuWorkItemStatusLabel(workbenchParent)}</p></>:<><p>{feishuWorkItemStatusLabel(workbenchParent)}</p><p>参与关系：{workbenchParticipationLabel(workbenchParent,detailResponsibility?.sourceUserKey)}</p><p>{workItemCurrentNodeLines(workbenchParent).join('；')||'当前节点未返回'}</p>{detailMatter&&isWorkbenchTaskVisible(detailMatter)&&taskEntryLane(detailMatter)==='completed'&&<p>本轮结束：{formatTime(workbenchEndedAt(detailMatter))}</p>}</>}
+        {workbenchSubtask?<><p>子任务状态：{workbenchSubtaskStatusLabel(workbenchSubtask)}</p><p>{workbenchSubtaskNodeLabel(workbenchSubtask)}</p><p>所属父项：<button type="button" onClick={()=>openDetail({kind:'group',id:workbenchParent.workItemId})} className="text-cyan-300 hover:underline">{workbenchParent.title}</button></p><p className="text-xs text-slate-400">父项流程：{feishuWorkItemStatusLabel(workbenchParent)}</p></>:<>
+          <p>{feishuWorkItemStatusLabel(groupDefect ?? workbenchParent)}</p>
+          <p>参与关系：{workbenchParticipationLabel(workbenchParent,detailResponsibility?.sourceUserKey)}</p>
+          {groupDefect && <PersonalCompletionNotice item={groupDefect} tasks={matterLocalTasks} />}
+          {(!groupDefect || groupDefect.currentNodes.length > 0) && <p>{workItemCurrentNodeLines(groupDefect ?? workbenchParent).join('；')||'当前节点未返回'}</p>}
+          {detailMatter&&isWorkbenchTaskVisible(detailMatter)&&taskEntryLane(detailMatter)==='completed'&&<p>本轮结束：{formatTime(workbenchEndedAt(detailMatter))}</p>}
+        </>}
         <p>{(workbenchSubtask?subtaskUrl(workbenchParent,workbenchSubtask):workbenchParent.url)&&<a href={(workbenchSubtask?subtaskUrl(workbenchParent,workbenchSubtask):workbenchParent.url)!} target="_blank" rel="noopener noreferrer" className="text-cyan-300 hover:underline" onClick={()=>localAction('workbench','open_external','workbench')(true)}>在飞书打开 ↗</a>}</p>
         <FeishuBusinessSummary item={workbenchParent}/>
         <FeishuDetailTimes item={workbenchSubtask ?? workbenchParent} ended={workbenchSubtask?.passed ?? workbenchFlowEnded(workbenchParent)}

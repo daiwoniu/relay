@@ -18,6 +18,7 @@ test('all current defects awaiting acceptance summarize the stage without claimi
  assert.equal(summary({relations:[...rows].reverse(),ledgers:[ledger('waiting')]}).label,model.label);
  assert.equal(summary({relations:[...rows,child('new','新建','project')],ledgers:[ledger('waiting')]}).label,'待处理');
  assert.equal(summary({relations:rows,parentCurrent:true,parentExplicit:true,ledgers:[ledger('done')]}).label,'待确认','a separate current parent duty prevents declaring acceptance-only');
+ assert.equal(summary({sources:[{source:'飞书',label:'已修复，待验收'}],parentCurrent:true,parentExplicit:true}).label,'待处理');
 });
 test('waiting ledger covers its own current child but does not hide another new responsibility',()=>{
  const local=ledger('waiting');local.task.feishuWorkItemIds=['one'];
@@ -29,11 +30,15 @@ test('completed delivery with a current parent requires confirmation instead of 
  assert.equal(model.label,'待确认');assert.match(model.description,/不自动重开台账/);
  assert.equal(summary({parentCurrent:true,parentExplicit:true,hasFeishu:true}).label,'待处理');
  assert.equal(summary({parentCurrent:true,hasFeishu:true}).label,'待确认','a state responsibility alone is insufficient');
+ for(const label of ['新建','重新打开']){
+  assert.equal(summary({ledgers:[ledger('done')],parentCurrent:true,sources:[{source:'飞书',label}]}).label,'待处理');
+ }
 });
 test('verified personal handoff is complete while the native acceptance state remains visible in the tooltip',()=>{
  const result=summary({personalCompleted:true,completed:true,parentCurrent:true,hasFeishu:true,ledgers:[ledger('done')],sources:[{source:'飞书',label:'已修复，待验收',tone:'waiting'}]});
  assert.equal(result.label,'本轮已完成');assert.match(result.description,/飞书仍待验收/);
  assert.match(result.description,/飞书父项：已修复，待验收/);
+ assert.equal(summary({personalCompleted:true,parentCurrent:true,parentExplicit:true,ledgers:[ledger('done')]}).label,'待确认');
 });
 test('termination distinguishes current delivery, whole workflow and cancellation',()=>{
  assert.equal(summary({completed:true,ledgers:[ledger('done')],hasFeishu:true}).label,'本轮已完成');

@@ -1,5 +1,6 @@
 import type { PendingApprovalKind } from '../../generated/relay-contracts.ts';
 import { containsInteractionCommandSyntax, normalizeInteractionReason } from '../../../../server/src/engine/interaction-purpose.ts';
+import { isDesktopHandoff } from '../../../../server/src/browser/handoff-guidance.ts';
 
 type ApprovalPresentationInput = {
   kind: PendingApprovalKind;
@@ -57,6 +58,7 @@ export function getApprovalPresentation(input: ApprovalPresentationInput): {
   typeLabel: string;
   purpose: string;
 } {
+  if (isDesktopHandoff(input.details)) return { typeLabel: '等待操作', purpose: input.fallbackTitle || '需要在 Windows 上操作' };
   if (input.kind === 'user_input' || input.kind === 'async_question') {
     return { typeLabel: '提问', purpose: input.fallbackTitle || '需要回答' };
   }

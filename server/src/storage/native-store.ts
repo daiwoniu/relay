@@ -1,8 +1,10 @@
 import { applyInitialNativeMigration,assertNativeMigration } from './native-migrations.js';
+import { writeTurnProcessCheckpoint } from './turn-process-checkpoint.js';
 import { readHostedSites,saveHostedSite,deleteHostedSite } from './native-hosting.js';
 import { acceptFeishuInbound, authorizeFeishuRelayAdmission, feishuAutoApproval, feishuRelayAttachmentMetadata, runFeishuAdmin, runFeishuWork } from './native-feishu-im.js';
 import { feishuExecutionActorPattern, isFeishuExecutionActor, isFeishuExecutionResource, resolveExecutionTrust } from '../integrations/feishu-im/native-session-scope.js';
 import { appendAnalytics,readAnalytics } from './native-analytics.js';
+import { readAiUsage } from './native-ai-usage.js';
 import { AnalyticsRecordSchema,AnalyticsQuerySchema } from '../analytics/contract.js';
 import { updateAcceptedAutomaticTitle } from './native-session-title.js';
 import { isCreditResetCommand,authorizeCreditReset,executeCreditReset,readCreditReset } from './native-credit-reset.js';
@@ -26,6 +28,8 @@ import { schedulerState,queueDispatch,readClaimedTurn,feishuClaimLimit } from '.
 import { requestStop,checkStop,finishStopAudits } from './native-stop.js';
 import { finishUnstarted } from './native-unstarted-turn.js';
 import { terminalFromFact } from './native-runtime-terminal.js';
+import { recordOpenCodeTurnConsumption, recordTokenConsumption } from './native-token-consumption.js';
+import { stageCodexHistory, commitCodexHistory } from './native-codex-history.js';
 import { runtimeRecoveryPage,runtimeRecoveryTurn,prepareRuntimeRecovery,projectRecoveredRuntime } from './native-runtime-recovery.js';
 import { recordAsyncQuestion,asyncQuestionAvailable,claimAsyncAnswer } from './native-async-questions.js';
 import { closeAsyncQuestion,applyClosedAsyncQuestions,isClosedAsyncQuestion } from './native-question-close.js';
@@ -37,9 +41,10 @@ import { isFollowupCommand,executeFollowup,readFollowupState } from './native-fo
 import { beginStandalone,resolveStandalone,closeStandalone } from './native-standalone-interactions.js';
 import { appendEngineTurnFactInDatabase } from '../db/engine-turn-facts.js';
 import { projectEngineTerminalInDatabase } from '../db/queries.js';
-import { parseMessageMetadata, serializeMessageMetadata, serializeTerminalMessageMetadata } from '../message-metadata.js';
-import { transitionSessionFollowup } from '../db/session-followups.js';
-import { presentPublicUser, MessagePageResultDtoSchema, MessageDetailsDtoSchema, SessionSearchResponseDtoSchema, SessionMessageMatchesResponseDtoSchema,MessageAttachmentDtoSchema } from '../contracts/index.js';
+import { parseMessageMetadata, serializeTerminalMessageMetadata } from '../message-metadata.js';
+import { parseFollowup, transitionSessionFollowup } from '../db/session-followups.js';
+import { buildFollowupBatch } from '../services/followup-batch.js';
+import { presentPublicUser, MessagePageResultDtoSchema, MessageDetailsDtoSchema, SessionSearchResponseDtoSchema, SessionMessageMatchesResponseDtoSchema } from '../contracts/index.js';
 import { presentMessage, presentMessageSummary, type AttachmentAvailability } from '../messages/presenter.js';
 import type { User } from '../db/query-types.js';
 import { executeNativeCredential } from './native-credentials.js';
@@ -112,6 +117,14 @@ export class NativeStore {
     const query=AnalyticsQuerySchema.safeParse(input.query);
     if(!query.success||!['summary','visits'].includes(input.view))deny('INVALID_ARGUMENT');
     return this.readOnly(()=>readAnalytics(nativeQueries(this.db),query.data,input.view));
+  }
+  readAiUsage(input: Parameters<CoreStoragePort['readAiUsage']>[0]) {
+    return this.readOnly(() => {
+      const actor = this.resourceActor(input, ['principal', 'days']);
+      if (actor.role !== 'admin') deny('FORBIDDEN');
+      if (input.days !== 7 && input.days !== 30) deny('INVALID_ARGUMENT');
+      return readAiUsage(this.db, input.days);
+    });
   }
   readHostedSites(input:Parameters<CoreStoragePort['readHostedSites']>[0]){
     return this.readOnly(()=>{
@@ -867,6 +880,7 @@ export class NativeStore {
     const request = parseCommandEnvelope(input);
     if (request.storeId !== this.storeId || request.workerGeneration !== this.generation) deny('CONFLICT');
     const identity = operationIdentity(request);
+    const checkpoint = request.command.name === 'turn.checkpointProcess';
     const data = request.command.input as unknown as Record<string, any>;
     const scope: string | null = data.sessionId ?? data.claim?.sessionId ?? data.fact?.sessionId ?? data.decision?.sessionId ?? null;
     try {
@@ -892,7 +906,7 @@ export class NativeStore {
           authorizeAccess(nativeQueries(this.db), this.user(request.principal) as AccessActor, request.command.name,
             accessScope(request.command as Parameters<typeof accessScope>[0]));
         }
-        const prior = this.get('SELECT * FROM _relay_storage_operations WHERE operation_id=?', [identity.operationId]);
+        const prior = checkpoint ? undefined : this.get('SELECT * FROM _relay_storage_operations WHERE operation_id=?', [identity.operationId]);
         if(isPurgeCommand(request.command.name))authorizePurge(request.principal.kind==='user'?this.user(request.principal) as AccessActor:null,request.principal);
         if (prior) {
           if(request.command.name==='session.markRead')this.authorizeReadReceipt(request.principal,scope!);
@@ -945,14 +959,19 @@ export class NativeStore {
           ||request.command.name==='turn.beginStandalone'||request.command.name==='turn.resolveStandalone'||request.command.name==='turn.closeStandalone'||request.command.name==='turn.recordAsyncQuestion'
           ||request.command.name==='turn.prepareAutoResponse'&&!!data.standalone
           ||['turn.authorizeAutoResponse','turn.confirmAutoResponse'].includes(request.command.name)&&!!readInteractionJob(nativeQueries(this.db),data.jobId)?.standalone,
-          ['turn.appendFact', 'turn.projectStarted', 'turn.prepareRecovery', 'turn.projectRecovered', 'turn.recordAsyncQuestion', 'turn.finishFromFact', 'turn.projectTerminal', 'turn.updateUsage', 'turn.setHostContext', 'turn.recordCompaction', 'turn.projectInteractions', 'turn.confirmAutoResponse', 'turn.resolveStandalone', 'turn.closeStandalone', 'capacity.observe'].includes(request.command.name));
+          checkpoint || ['turn.appendFact', 'turn.projectStarted', 'turn.prepareRecovery', 'turn.projectRecovered', 'turn.recordAsyncQuestion', 'turn.finishFromFact', 'turn.projectTerminal', 'turn.updateUsage', 'turn.setHostContext', 'turn.recordCompaction', 'turn.projectInteractions', 'turn.confirmAutoResponse', 'turn.resolveStandalone', 'turn.closeStandalone', 'capacity.observe'].includes(request.command.name));
         let value: unknown;
         assertMaintenanceAdmission(nativeQueries(this.db),request.command);
         assertPurgeWriteFence(nativeQueries(this.db),request.command,request.principal);
         assertDeletionWriteFence(nativeQueries(this.db),request.command,request.principal,'soft');
         assertUploadCleanupWriteFence(nativeQueries(this.db),request.command,request.principal);
         assertInteractionResponseWriteFence(nativeQueries(this.db),request.command);
-        if(isCreditResetCommand(request.command.name)){
+        if (request.command.name === 'turn.checkpointProcess' && request.principal.kind === 'runtime') {
+          const { turnId, sequence, snapshot } = request.command.input;
+          writeTurnProcessCheckpoint(nativeQueries(this.db), request.principal, turnId, sequence, snapshot);
+          // Replacing the active snapshot is idempotent. There is no permanent receipt for each batch.
+          return { state: 'committed', operationId: request.operationId, committedAt: Date.now(), replayed: false, value: null };
+        }else if(isCreditResetCommand(request.command.name)){
           value=executeCreditReset(nativeQueries(this.db),request.principal.kind==='user'?this.user(request.principal) as AccessActor:null,request.principal,request.command as Parameters<typeof executeCreditReset>[3]);
         }else if(request.command.name==='maintenance.acquire'){
           value=acquireMaintenanceFence(nativeQueries(this.db),request.command.input.fenceId,request.command.input.engineId);
@@ -1063,6 +1082,10 @@ export class NativeStore {
           value=executeUploadCleanup(nativeQueries(this.db),request.principal.kind==='user'?this.user(request.principal) as AccessActor:null,request.principal,request.command as Parameters<typeof executeUploadCleanup>[3]);
         }else if(isProviderSnapshotCommand(request.command.name)&&request.principal.kind==='user'){
           value=executeProviderSnapshot(nativeQueries(this.db),this.user(request.principal) as AccessActor,request.command as Parameters<typeof executeProviderSnapshot>[2]);
+        }else if(request.command.name==='usage.stageCodexHistory'){
+          value=stageCodexHistory(this.db,request.command.input);
+        }else if(request.command.name==='usage.commitCodexHistory'){
+          value=commitCodexHistory(this.db,request.command.input);
         }else if(isLocalUsageCommand(request.command.name)){
           value=executeLocalUsage(nativeQueries(this.db),request.principal.kind==='user'?this.user(request.principal) as AccessActor:null,request.principal,request.command as Parameters<typeof executeLocalUsage>[3]);
         }else if(isWorkspaceCommand(request.command.name)&&request.principal.kind==='user'){
@@ -1124,7 +1147,7 @@ export class NativeStore {
           let requestedByUserId: string;
           let preferencesRevision = input.expectedPreferencesRevision;
           let metadata = input.metadata === null ? null : canonicalJson(input.metadata);
-          let followupId: string | null = null;
+          let followupIds: string[] = [];
           if (input.origin.kind === 'feishu') {
             const db = nativeQueries(this.db);
             const turn = authorizeFeishuRelayAdmission(db, input);
@@ -1142,7 +1165,10 @@ export class NativeStore {
               }
             }
           } else if (isFeishuExecutionResource(input.resourceKey)) deny('FORBIDDEN');
-          else if (request.principal.kind === 'user') requestedByUserId = request.principal.userId;
+          else if (request.principal.kind === 'user') {
+            if (input.metadata && Object.hasOwn(input.metadata, 'followupAttachmentSources')) deny('INVALID_ARGUMENT');
+            requestedByUserId = request.principal.userId;
+          }
           else {
             if (input.origin.kind !== 'followup' || input.draft || input.bind || input.workspaceTaskLink) deny('INVALID_ARGUMENT');
             const row = this.get(`SELECT f.* FROM session_followups f
@@ -1152,21 +1178,21 @@ export class NativeStore {
               AND s.deleted_at IS NULL AND p.deleted_at IS NULL AND u.disabled_at IS NULL`,
             [input.origin.followupId, input.sessionId]);
             if (!row) deny('FORBIDDEN');
-            const first = this.get(`SELECT id FROM session_followups WHERE session_id=?
-              AND state NOT IN ('steered','delivered','cancelled') ORDER BY created_at,id LIMIT 1`, [input.sessionId]);
-            if (row.state !== 'queued' || first?.id !== row.id || row.id !== input.messageId
-              || String(row.content).trim() !== input.content) deny('CONFLICT');
-            let attachments: unknown;
-            let origin: any;
-            try { attachments = JSON.parse(row.attachments_json); origin = row.origin_json ? JSON.parse(row.origin_json) : undefined; }
-            catch { deny('CONFLICT'); }
-            if (!Array.isArray(attachments)) deny('CONFLICT');
-            const accepted=MessageAttachmentDtoSchema.array().max(10).safeParse(attachments);if(!accepted.success)deny('NOT_SUPPORTED');
-            metadata = serializeMessageMetadata({ origin, replyToAsyncQuestionId: row.reply_to_async_question_id ?? undefined,...(accepted.data.length?{attachments:accepted.data}:{}) });
-            if (canonicalJson(metadata ? JSON.parse(metadata) : null) !== canonicalJson(input.metadata)) deny('CONFLICT');
+            const ids = [input.origin.followupId, ...(input.origin.additionalIds ?? [])];
+            const records = this.all(`SELECT * FROM session_followups WHERE session_id=?
+              AND state NOT IN ('steered','delivered','cancelled') ORDER BY created_at,id LIMIT ?`, [input.sessionId, ids.length]);
+            const batch = buildFollowupBatch(records.map(parseFollowup), input.origin.resume);
+            if (!batch || row.id !== input.messageId || batch.first.id !== row.id
+              || batch.ids.length !== ids.length || ids.some((id, index) => batch.ids[index] !== id)
+              || batch.content !== input.content || canonicalJson(batch.metadata) !== canonicalJson(input.metadata)) deny('CONFLICT');
+            metadata = batch.metadata ? canonicalJson(batch.metadata) : null;
             requestedByUserId = row.user_id;
-            followupId = row.id;
-            transitionSessionFollowup(nativeQueries(this.db), { id: row.id, from: 'queued', to: 'dispatching', updatedAt: Date.now() });
+            followupIds = ids;
+            if (input.origin.resume) {
+              this.run(`UPDATE session_followups SET state='queued',error_code=NULL,updated_at=?
+                WHERE session_id=? AND user_id=? AND state='paused'`, [Date.now(), input.sessionId, requestedByUserId]);
+            }
+            for (const id of ids) transitionSessionFollowup(nativeQueries(this.db), { id, from: 'queued', to: 'dispatching', updatedAt: Date.now() });
           }
           if (!/^[a-z0-9][a-z0-9:._-]{0,119}$/.test(input.resourceKey) || !input.resourceKey.startsWith(input.engineId + ':')) deny('INVALID_ARGUMENT');
           const session = this.get('SELECT engine,engine_bound FROM sessions WHERE id=?', [input.sessionId]);
@@ -1184,7 +1210,7 @@ export class NativeStore {
               ...(input.workspaceTaskLink ? { workspaceTaskLink: input.workspaceTaskLink } : {}),
               ...(input.bind ? { bind: { engineId: input.engineId, preferences: { ...input.bind, expectedRevision: input.expectedPreferencesRevision } } } : {}),
             });
-            if (followupId) transitionSessionFollowup(nativeQueries(this.db), { id: followupId, from: 'dispatching', to: 'delivered', updatedAt: now });
+            for (const id of followupIds) transitionSessionFollowup(nativeQueries(this.db), { id, from: 'dispatching', to: 'delivered', updatedAt: now });
             updateAcceptedAutomaticTitle(nativeQueries(this.db),input.sessionId,input.content,metadata,now);
             const row = result.savedMessage.message;
             value = { queueId: result.queue.id, attemptId: input.attemptId, revision: result.savedMessage.revision,
@@ -1263,6 +1289,8 @@ export class NativeStore {
           const result = cancelQueuedTurnInDatabase(nativeQueries(this.db), { sessionId: input.sessionId, now: Date.now(),
             message: { id: input.messageId, session_id: input.sessionId, turn_id: input.expectedAttemptId,
               role: 'assistant', content: '', phase: null, items: null, metadata: null, stopped: 1 } });
+          if (result) this.run(`UPDATE session_followups SET state='paused',error_code='PREVIOUS_TURN_CANCELLED',updated_at=?
+            WHERE session_id=? AND state='queued'`, [Date.now(), input.sessionId]);
           const row = result?.savedMessage.message;
           value = { cancelled: !!result, resourceKey: result?.resourceKey ?? null,
             savedMessage: row ? { id: row.id, sessionId: row.session_id, turnId: row.turn_id, role: row.role,
@@ -1354,6 +1382,10 @@ export class NativeStore {
               [usage,canonicalJson(data.sessionUsage),data.sessionId,data.attemptId]).changes
             :this.run('UPDATE sessions SET active_turn_usage=? WHERE id=? AND active_attempt_id=? AND deleted_at IS NULL',
               [usage,data.sessionId,data.attemptId]).changes;
+          if (updated && data.consumption && request.principal.kind === 'runtime') {
+            if ('steps' in data.consumption) recordOpenCodeTurnConsumption(this.db, data.sessionId, data.attemptId, data.consumption.steps);
+            else recordTokenConsumption(nativeQueries(this.db), data.sessionId, data.attemptId, data.consumption);
+          }
           value = { updated: Number(updated) > 0 };
         } else if (request.command.name === 'turn.bindExternalSession') {
           const recoveringBinding=data.expectedExternalSessionId!==null&&data.externalSessionId===data.expectedExternalSessionId

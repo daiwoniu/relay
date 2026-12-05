@@ -14,7 +14,7 @@ export async function downloadPreviewFile(
   if (serverFile) {
     // Downloads remain available when the file exists but its preview format is unsupported.
     blob = await downloadFile(sourcePath, tab.fileAccessToken, { signal });
-  } else if (tab.loading || tab.previewError || tab.forceAccessAvailable) {
+  } else if (tab.loading || tab.previewError) {
     throw new Error(tab.previewError || '文件尚不可用，请先读取文件或确认访问权限。');
   } else if (tab.isImage && tab.imageUrl) {
     directUrl = tab.imageUrl;

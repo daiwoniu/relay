@@ -357,7 +357,7 @@ export function ServiceMaintenanceDialog({ open, onClose, controller, mobile }: 
           {hasActiveTasks && (
             <section data-service-maintenance-active-tasks className="rounded-xl border border-[var(--color-notice-attention-border)] bg-[var(--color-notice-attention-bg)] px-3 py-2 text-xs leading-5 text-[var(--color-text-secondary)]">
               <strong className="block font-semibold text-[var(--color-text)]">当前有 {capabilities?.activeTaskCount ?? 0} 个任务正在运行或等待处理</strong>
-              <span>重启前端不会中断任务；重启后端会导致未完成输出丢失。</span>
+              <span>重启前端不会中断任务。重启后端可能中断任务，最近尚未保存的输出可能丢失。</span>
             </section>
           )}
 

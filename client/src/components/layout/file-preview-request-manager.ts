@@ -106,9 +106,15 @@ export const filePreviewRequestManager = new FilePreviewRequestManager(
   (url) => URL.revokeObjectURL(url),
 );
 
+export function getFilePreviewObjectUrl(tab: Pick<RightPanelTab, 'mediaPreview' | 'documentPreview' | 'imageUrl'>): string | undefined {
+  return tab.mediaPreview?.previewUrl
+    ?? (tab.documentPreview?.type === 'pdf-document' ? tab.documentPreview.previewUrl : undefined)
+    ?? (tab.imageUrl?.startsWith('blob:') ? tab.imageUrl : undefined);
+}
+
 export function disposeFilePreviewTab(tab: RightPanelTab): void {
-  const managed = filePreviewRequestManager.dispose(tab.id);
-  if (!managed && tab.fileAccessToken) revokeAccessToken(tab.fileAccessToken);
-  if (!managed && tab.documentPreview?.type === 'pdf-document') URL.revokeObjectURL(tab.documentPreview.previewUrl);
-  if (!managed && tab.mediaPreview) URL.revokeObjectURL(tab.mediaPreview.previewUrl);
+  if (filePreviewRequestManager.dispose(tab.id)) return;
+  if (tab.fileAccessToken) revokeAccessToken(tab.fileAccessToken);
+  const url = getFilePreviewObjectUrl(tab);
+  if (url) URL.revokeObjectURL(url);
 }

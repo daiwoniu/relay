@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { isMainThread } from 'node:worker_threads';
 import type { NewsDatabase,NewsStorageDriver } from './news-storage-driver.js';
 import { NewsRepository } from './news-repository-core.js';
@@ -54,7 +54,7 @@ export class NativeNewsDriver implements NewsStorageDriver{
       db.exec('PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA foreign_keys=ON;PRAGMA busy_timeout=250;PRAGMA trusted_schema=OFF');
       if(db.prepare('PRAGMA journal_mode').get()?.journal_mode!=='wal'||db.prepare('PRAGMA synchronous').get()?.synchronous!==2)throw Error('NEWS_CONFIGURATION');
       const value=new NativeNewsDatabase(absolute,db,this.assertWriter,()=>this.openDatabases.delete(value));result=value;
-      this.openDatabases.set(value,value);if(migrate){applyNewsMigration(db,value,kind);value.persist();}return value;
+      this.openDatabases.set(value,value);if(migrate){applyNewsMigration(db,value,kind,migrate);value.persist();}return value;
     }catch(error){if(result)result.close();else db.close();throw error;}
   }
   persist(filename:string,database:NewsDatabase){const value=this.openDatabases.get(database);if(!value||value.filename!==path.resolve(filename))throw Error('NEWS_CONNECTION_MISMATCH');value.persist();}
@@ -74,4 +74,25 @@ export async function openNativeNewsRepository(root:string,assertWriter:()=>void
     if(!repository.getStatus().available){await repository.close();throw Error('NEWS_STORAGE_UNAVAILABLE');}
     return{repository,close:async()=>{await repository.close();driver.close();}};
   }catch(error){driver.close();throw error;}
+}
+
+export async function backupNewsTaxonomy(root: string, months: string[], assertWriter: () => void): Promise<string> {
+  assertWriter();
+  const base = path.join(root, 'taxonomy-backups');
+  fs.mkdirSync(base, { recursive: true });
+  if (fs.lstatSync(base).isSymbolicLink()) throw Error('NEWS_INVALID_BACKUP_PATH');
+  const directory = fs.mkdtempSync(path.join(base, 'before-reclassify-'));
+  for (const name of ['news.db', ...months.map((month) => `news-${month}.db`)]) {
+    assertWriter();
+    if (!/^news(?:-\d{4}-(?:0[1-9]|1[0-2]))?\.db$/.test(name)) throw Error('NEWS_INVALID_BACKUP_PATH');
+    const source = new DatabaseSync(path.join(root, name), { readOnly: true });
+    const target = path.join(directory, name);
+    try { await backup(source, target); }
+    finally { source.close(); }
+    const saved = new DatabaseSync(target, { readOnly: true });
+    try {
+      if (Object.values(saved.prepare('PRAGMA quick_check').get() ?? {})[0] !== 'ok') throw Error('NEWS_BACKUP_CHECK_FAILED');
+    } finally { saved.close(); }
+  }
+  return path.basename(directory);
 }

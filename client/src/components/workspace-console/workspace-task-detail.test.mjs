@@ -72,7 +72,7 @@ test('Feishu-only detail stays a Feishu detail when no local task is linked', as
   assert.equal(detail.taskId, null);
 });
 
-test('a completed local ledger does not complete its refreshed native defect', async () => {
+test('refreshing a handed-off defect retains both personal completion and native acceptance status', async () => {
   const defect={...item('9001000038',['inquiry-ledger']),typeName:'缺陷',statusName:'已修复，待验收',actionability:'state_responsibility',
     nativeCompleted:false,currentNodes:[],personalSubtasks:[],linkedStoryIds:['9001000013'],myRoleKeys:['operator'],baseOwnerIsMe:false};
   const local={id:'inquiry-ledger',status:'done',feishuWorkItemIds:[defect.workItemId]};
@@ -80,8 +80,9 @@ test('a completed local ledger does not complete its refreshed native defect', a
     async()=>dashboard([local]),async()=>report([defect]));
   assert.equal(snapshot.taskId,null);
   const projected=buildWorkspaceConsoleView(snapshot.dashboard,snapshot.responsibility).responsibility.stateResponsibility[0];
-  assert.equal(isPersonalProjectComplete(projected),false);
-  assert.deepEqual(projectTaskCardDetails(projected),{current:'负责流程流转，当前不一定需要操作',next:'飞书报表未提供明确下一步'});
+  assert.equal(isPersonalProjectComplete(projected),true);
+  assert.equal(projected.nativeCompleted,false);
+  assert.deepEqual(projectTaskCardDetails(projected),{current:'本轮已完成',next:'等待后续验收或流程流转'});
   assert.deepEqual(projected.tasks.map((task)=>task.id),[local.id]);
 });
 

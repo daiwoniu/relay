@@ -94,7 +94,6 @@ export interface RightPanelTab {
   loading?: boolean;
   previewError?: string;
   sourcePath?: string;
-  forceAccessAvailable?: boolean;
   fileAccessToken?: string;
   compressedPreviewAvailable?: boolean;
   documentPreview?: RightPanelDocumentPreview;
@@ -103,8 +102,8 @@ export interface RightPanelTab {
   fileMetadataLoading?: boolean;
   fileMetadataError?: string | { message: string; code?: string; status?: number };
   htmlPreviewMode?: HtmlPreviewMode;
+  previewLine?: { number: number; flash?: true };
   previewView?: 'preview' | 'source' | 'git-diff';
-  htmlPreviewScriptsEnabled?: boolean;
 }
 
 type RightPanelContentUpdate = Partial<Omit<RightPanelTab, 'id' | 'title'>>;
@@ -266,6 +265,14 @@ interface ChatStore {
 }
 
 const initialChatCandidate = getInitialChatCandidate();
+
+function idleStreamingState(): ChatStore['streaming'] {
+  return {
+    isWaiting: false, waitingStage: 'submitted', isStreaming: false, isStopping: false,
+    currentContent: '', processContent: '', currentPhase: null, startTime: null, errorMessage: null,
+    processSteps: [], processTimeline: [], streamingSessionId: null, blocks: [], tokenUsage: null,
+  };
+}
 
 export const useChatStore = create<ChatStore>((set, get) => ({
   projects: [],
@@ -536,24 +543,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
             ...(shouldApplyTerminalStatus ? { status: message.outcome } : {}),
           }
         : session),
-      ...(settleStreaming && isAssistantTerminalMessage(message) && disposition !== 'stale' && state.streaming.streamingSessionId === sessionId ? {
-        streaming: {
-          isWaiting: false,
-          waitingStage: 'submitted' as const,
-          isStreaming: false,
-          isStopping: false,
-          currentContent: '',
-          processContent: '',
-          currentPhase: null,
-          startTime: null,
-          errorMessage: null,
-          processSteps: [],
-          processTimeline: [],
-          streamingSessionId: null,
-          blocks: [],
-          tokenUsage: null,
-        },
-      } : {}),
+      ...(settleStreaming && disposition !== 'stale' && state.streaming.streamingSessionId === sessionId
+        ? { streaming: idleStreamingState() } : {}),
     };
   }),
   setActiveSession: (id, options) => {
@@ -698,7 +689,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       },
     })),
 
-  streaming: { isWaiting: false, waitingStage: 'submitted', isStreaming: false, isStopping: false, currentContent: '', processContent: '', currentPhase: null, startTime: null, errorMessage: null, processSteps: [], processTimeline: [], streamingSessionId: null, blocks: [], tokenUsage: null },
+  streaming: idleStreamingState(),
   applyRuntimeStreamingSnapshot: (snapshot) =>
     set(() => {
       const presentation = snapshot.processSteps.reduce(
@@ -821,7 +812,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   setStreamingTokenUsage: (usage) =>
     set((state) => ({ streaming: { ...state.streaming, tokenUsage: usage } })),
   finishStreaming: () =>
-    set({ streaming: { isWaiting: false, waitingStage: 'submitted', isStreaming: false, isStopping: false, currentContent: '', processContent: '', currentPhase: null, startTime: null, errorMessage: null, processSteps: [], processTimeline: [], streamingSessionId: null, blocks: [], tokenUsage: null } }),
+    set({ streaming: idleStreamingState() }),
   setNonTerminalError: (message, sessionId) => {
     const state = get();
     const target = sessionId || state.streaming.streamingSessionId || state.activeSessionId;

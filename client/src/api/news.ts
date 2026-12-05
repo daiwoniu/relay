@@ -1,4 +1,4 @@
-import type { NewsPublicPageDto, NewsVersionDto, NewsAdminSourcesDto, NewsSourceConfigDto, NewsGlobalPolicyDto, NewsPolicyPreviewDto, NewsPersonalPreferencesDto, NewsMemberPageDto } from '../generated/relay-contracts';
+import type { NewsPublicPageDto, NewsVersionDto, NewsSnapshotDto, NewsAdminSourcesDto, NewsSourceConfigDto, NewsGlobalPolicyDto, NewsPolicyPreviewDto, NewsPersonalPreferencesDto, NewsMemberPageDto } from '../generated/relay-contracts';
 import { jsonBody, requestJson } from './client';
 
 export interface NewsQuery {
@@ -6,6 +6,10 @@ export interface NewsQuery {
   category?: string; topic?: string; entity?: string; eventType?: string;
   source?: string; language?: string; q?: string;
   region?: 'cn' | 'global';
+}
+
+export function getNewsSnapshot(id: string, publishedAt: number, signal: AbortSignal): Promise<NewsSnapshotDto> {
+  return requestJson(`/api/news/snapshots/${encodeURIComponent(id)}?at=${publishedAt}`, { signal, timeoutMs: 10_000 });
 }
 
 async function skipEmptyPages<T extends { items: unknown[]; nextCursor: string | null }>(
@@ -50,12 +54,26 @@ export function saveNewsPreferences(preferences: NewsPersonalPreferencesDto): Pr
   return requestJson('/api/news/preferences', { analytics:{feature:'news',action:'save_preferences',surface:'news'},method: 'PUT', ...jsonBody(preferences) });
 }
 
-export function getAdminNewsSources(): Promise<NewsAdminSourcesDto> { return requestJson('/api/admin/news/sources'); }
+export function getAdminNewsSources(signal?: AbortSignal): Promise<NewsAdminSourcesDto> { return requestJson('/api/admin/news/sources', { signal }); }
 export function verifyAdminNewsSource(source: NewsSourceConfigDto): Promise<{ valid: boolean; status: string; sampleCount: number; sampleTitles: string[]; error: string | null }> {
   return requestJson('/api/admin/news/sources/validate', { analytics:{feature:'news_admin',action:'verify_source',surface:'admin'},method: 'POST', ...jsonBody(source) });
 }
 export function saveAdminNewsSource(source: NewsSourceConfigDto, existing = false): Promise<{ source: NewsSourceConfigDto }> {
   return requestJson(`/api/admin/news/sources${existing ? `/${encodeURIComponent(source.id)}` : ''}`, { analytics:{feature:'news_admin',action:'save_source',surface:'admin'},method: existing ? 'PUT' : 'POST', ...jsonBody(source) });
+}
+export function setAdminNewsSourceEnabled(id: string, enabled: boolean): Promise<{ source: NewsSourceConfigDto }> {
+  return requestJson(`/api/admin/news/sources/${encodeURIComponent(id)}/enabled`, { analytics:{feature:'news_admin',action:'save_source',surface:'admin'}, method: 'PATCH', ...jsonBody({ enabled }) });
+}
+export type NewsCollectorAccount = NonNullable<NewsAdminSourcesDto['accounts']>[number];
+export type NewsCollectorAccountInput = Pick<NewsCollectorAccount, 'id' | 'name' | 'enabled' | 'platform'>;
+export function saveNewsCollectorAccount(input: NewsCollectorAccountInput): Promise<{ account: NewsCollectorAccount }> {
+  return requestJson(`/api/admin/news/collector-accounts/${encodeURIComponent(input.id)}`, { analytics:{feature:'news_admin',action:'save_account',surface:'admin'}, method: 'PUT', ...jsonBody(input) });
+}
+export function openNewsCollectorLogin(id: string): Promise<{ opened: boolean }> {
+  return requestJson(`/api/admin/news/collector-accounts/${encodeURIComponent(id)}/login`, { analytics: { feature: 'news_admin', action: 'open_account_login', surface: 'admin' }, method: 'POST' });
+}
+export function closeNewsCollectorLogin(id: string): Promise<{ closed: boolean }> {
+  return requestJson(`/api/admin/news/collector-accounts/${encodeURIComponent(id)}/login`, { analytics: { feature: 'news_admin', action: 'close_account_login', surface: 'admin' }, method: 'DELETE' });
 }
 export function refreshAdminNewsSource(id: string): Promise<{ accepted: boolean; reason?: string }> {
   return requestJson(`/api/admin/news/sources/${encodeURIComponent(id)}/refresh`, { analytics:{feature:'news_admin',action:'refresh_source',surface:'admin'},method: 'POST' });
@@ -74,15 +92,47 @@ export function previewAdminNewsPolicy(policy: NewsGlobalPolicyDto): Promise<New
 export function saveAdminNewsPolicy(policy: NewsGlobalPolicyDto): Promise<{ policy: NewsGlobalPolicyDto }> {
   return requestJson('/api/admin/news/policy', { analytics:{feature:'news_admin',action:'save_policy',surface:'admin'},method: 'PUT', ...jsonBody(policy) });
 }
-export function saveAdminNewsCorrection(id: string, correction: { hidden: boolean; categoryId?: string; topicIds?: string[]; entityIds?: string[]; eventTypeId?: string | null }): Promise<unknown> {
+export function saveAdminNewsCorrection(id: string, correction: NewsAdminCorrection): Promise<unknown> {
   return requestJson(`/api/admin/news/items/${encodeURIComponent(id)}`, { analytics:{feature:'news_admin',action:'correct_item',surface:'admin'},method: 'PUT', ...jsonBody(correction) });
+}
+export function saveAdminNewsEvent(item: { id: string; publishedAt: number }, target: { id: string; publishedAt: number } | null): Promise<{ ok: boolean }> {
+  return requestJson('/api/admin/news/items/event', {
+    analytics: { feature: 'news_admin', action: 'correct_item', surface: 'admin' }, method: 'POST',
+    ...jsonBody({ item: { id: item.id, publishedAt: item.publishedAt }, target: target && { id: target.id, publishedAt: target.publishedAt } }),
+  });
+}
+export function setAdminNewsItemReviewed(id: string, publishedAt: number, reviewed: boolean): Promise<{ reviewed: boolean }> {
+  return requestJson(`/api/admin/news/items/${encodeURIComponent(id)}/review`, {
+    analytics: { feature: 'news_admin', action: 'review_item', surface: 'admin' }, method: 'PATCH', ...jsonBody({ publishedAt, reviewed }),
+  });
 }
 export function getAdminNewsCategories(): Promise<{ categories: Array<{ id: string; label: string }> }> { return requestJson('/api/admin/news/categories'); }
 export function saveAdminNewsCategory(id: string, label: string): Promise<{ id: string; label: string }> {
   return requestJson(`/api/admin/news/categories/${encodeURIComponent(id)}`, { analytics:{feature:'news_admin',action:'save_category',surface:'admin'},method: 'PUT', ...jsonBody({ label }) });
 }
-export interface NewsAdminStats { status: { version: number; lastSuccessAt: number | null; loadedShards: string[] }; storage: { itemCount: number; shardCount: number; bytes: number; freeBytes: number | null }; scheduler: { active: number } | null; sources: Array<{ id: string; lastError: string | null; lastDurationMs: number | null; lastFetchedCount: number | null }>; audit: Array<{ at: number; actorId: string; action: string }> }
-export function getAdminNewsStats(): Promise<NewsAdminStats> { return requestJson('/api/admin/news/stats'); }
-type NewsAdminCorrection = { hidden: boolean; categoryId?: string; topicIds?: string[]; entityIds?: string[]; eventTypeId?: string | null };
-export interface NewsAdminItems { items: Array<{ id: string; title: string; sourceId: string; categoryId: string; correction: NewsAdminCorrection | null }>; corrections: Array<{ itemId: string; correction: NewsAdminCorrection }> }
-export function getAdminNewsItems(): Promise<NewsAdminItems> { return requestJson('/api/admin/news/items'); }
+export interface NewsAdminAuditRecord { at: number; actorId: string; action: string; payload?: unknown }
+export interface NewsAdminStats { status: { version: number; lastSuccessAt: number | null; loadedShards: string[] }; storage: { itemCount: number; shardCount: number; bytes: number; freeBytes: number | null }; scheduler: { active: number } | null; sources: Array<{ id: string; lastError: string | null; lastDurationMs: number | null; lastFetchedCount: number | null }>; audit: NewsAdminAuditRecord[] }
+export function getAdminNewsStats(signal?: AbortSignal): Promise<NewsAdminStats> { return requestJson('/api/admin/news/stats', { signal }); }
+type NewsAdminCorrection = { hidden: boolean; categoryId?: string; topicIds?: string[]; entityIds?: string[]; relatedEntityIds?: string[]; eventTypeId?: string | null };
+export interface NewsMaintenanceQuery {
+  days: '1' | '7' | '30' | 'all';
+  status: 'all' | 'hidden' | 'corrected';
+  review: 'all' | 'pending' | 'reviewed';
+  date: 'published' | 'ingested';
+  direction: 'newest' | 'oldest';
+  source?: string;
+  q?: string;
+  cursor?: string;
+}
+export interface NewsAdminItems {
+  items: Array<{ id: string; title: string; url: string; sourceId: string; sourceName: string; categoryId: string; topicIds: string[];
+    entityIds: string[]; relatedEntityIds?: string[]; eventTypeId: string | null;
+    publishedAt: number; firstFetchedAt: number; timeIsFallback: boolean; reviewed: boolean; correction: NewsAdminCorrection | null }>;
+  sources: Array<{ id: string; name: string }>;
+  nextCursor: string | null;
+}
+export function getAdminNewsItems(query: NewsMaintenanceQuery, signal?: AbortSignal): Promise<NewsAdminItems> {
+  const params = new URLSearchParams({ view: 'maintenance' });
+  for (const [key, value] of Object.entries(query)) if (value) params.set(key, value);
+  return requestJson(`/api/admin/news/items?${params}`, { signal });
+}

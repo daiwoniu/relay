@@ -2,7 +2,7 @@ import type { WorkspaceConsoleDashboardDto, WorkspaceConsoleResponsibilityDto } 
 import { primaryFeishuWorkItemId } from './workspace-task-identity.ts';
 import { taskStatusPresentation } from './task-status.ts';
 import {summarizeTaskCardStatus} from './task-card-status.ts';
-import { compareFeishuListTimes, feishuSubtaskUrl, feishuTypeName, isFinishedProjectIssue,personalIssueCompleted, localLedgerTime, sortDetailLocalTasks, taskEntryLane, taskPrimaryFiles, workbenchFlowEnded, workbenchSubtaskStatusLabel, workItemCurrentNodeLines, type GroupedTaskEntry, type TaskEntry } from './workspace-console-view-model.ts';
+import { compareFeishuListTimes, feishuSubtaskUrl, feishuTypeName, isFinishedProjectIssue, isPersonalCurrentSubtask, personalIssueCompleted, localLedgerTime, sortDetailLocalTasks, taskEntryLane, taskPrimaryFiles, workbenchFlowEnded, workbenchPersonalState, workbenchSubtaskStatusLabel, workItemCurrentNodeLines, type GroupedTaskEntry, type TaskEntry } from './workspace-console-view-model.ts';
 
 type Report=WorkspaceConsoleResponsibilityDto;
 type Task=Extract<TaskEntry,{kind:'local'}>['task'];
@@ -59,15 +59,14 @@ export function buildTaskCardModel(entry:GroupedTaskEntry,report:Report|null,run
   const relations=new Map<string,CardRelation>();
   const add=(item:CardRelation)=>{if(item.id!==root?.id&&!relations.has(item.id))relations.set(item.id,item);};
   if(parent&&'mySubtasks' in parent){
-    for(const child of parent.mySubtasks)add({id:child.id,title:child.title,label:'子任务',url:feishuSubtaskUrl(parent,child),status:workbenchSubtaskStatusLabel(child),completed:child.passed,current:!child.passed&&child.phase==='current',ownerLabel:'负责人',ownerNames:child.ownerNames,updatedAt:child.updatedAt,finishedAt:child.finishedAt,target:{kind:'subtask',key:`subtask:${parent.workItemId}:${child.id}`,parent,subtask:child,localTasks:locals.filter(task=>child.localTaskIds?.includes(task.id))}});
+    for(const child of parent.mySubtasks)add({id:child.id,title:child.title,label:'子任务',url:feishuSubtaskUrl(parent,child),status:workbenchSubtaskStatusLabel(child),completed:child.passed,current:isPersonalCurrentSubtask(child),ownerLabel:'负责人',ownerNames:child.ownerNames,updatedAt:child.updatedAt,finishedAt:child.finishedAt,target:{kind:'subtask',key:`subtask:${parent.workItemId}:${child.id}`,parent,subtask:child,localTasks:locals.filter(task=>child.localTaskIds?.includes(task.id))}});
   }
   const candidates=[...(entry.kind==='group'?entry.members.flatMap(member=>member.kind==='project'?[member.item]:[]):[]),...(report?.items??[]),...(report?.workbenchItems??[])];
   const addNative=(item:Item|Parent)=>{
     const nativeEnded='mySubtasks' in item?workbenchFlowEnded(item):isFinishedProjectIssue(item);
     const completed=nativeEnded||!('mySubtasks' in item)&&personalIssueCompleted(item,locals);
-    const baseStatus=nativeEnded?'已结束':'statusName' in item&&item.statusName?item.statusName:'mySubtasks' in item&&item.currentNodeNames?.length?'流程进行中':'状态待核实';
-    const status=baseStatus;
-    const current=!completed&&report?.workbenchItems.find(parent=>parent.workItemId===item.workItemId)?.participated!==false&&('mySubtasks' in item?item.myNodes?.some(node=>node.phase==='current')||item.mySubtasks.some(child=>!child.passed&&child.phase==='current'):item.actionability==='current'||item.actionability==='state_responsibility');
+    const status=nativeEnded?'已结束':'statusName' in item&&item.statusName?item.statusName:'mySubtasks' in item&&item.currentNodeNames?.length?'流程进行中':'状态待核实';
+    const current=!completed&&report?.workbenchItems.find(parent=>parent.workItemId===item.workItemId)?.participated!==false&&('mySubtasks' in item?workbenchPersonalState(item)==='current':item.actionability==='current'||item.actionability==='state_responsibility');
     const target:TaskEntry='mySubtasks' in item?{kind:'parent',key:`parent:${item.workItemId}`,item}:{kind:'project',key:`project:${item.workItemId}`,item:{...item,localTaskIds:item.localTaskIds??[],tasks:locals.filter(task=>item.localTaskIds?.includes(task.id)),needsRecheck:false}};
     const ownerNames=item.responsibleNames?.length?item.responsibleNames:report?.workbenchItems.find(parent=>parent.workItemId===item.workItemId)?.currentNodes?.flatMap(node=>node.ownerNames);
     add({...identity(item),status,completed:!!completed,nativeEnded,current,ownerLabel:status==='新建'?'新建人':'负责人',ownerNames:status==='新建'?item.creatorNames:ownerNames,updatedAt:item.updatedAt,finishedAt:item.finishedAt,target});
@@ -127,15 +126,19 @@ export function buildTaskCardModel(entry:GroupedTaskEntry,report:Report|null,run
     statuses.push({source:'本地',label:selected.status,tone:badgeTone,description:ledgers.map(ledger=>`${ledger.task.title||ledger.task.id}：${ledger.status}${ledger.task.waitingOn?`；等待：${ledger.task.waitingOn}`:''}`).join('\n')});
   }
   const rootCompleted=!!(parent&&('mySubtasks' in parent?workbenchFlowEnded(parent):isFinishedProjectIssue(parent)));
+  const personalCompleted=!!rootState&&!('mySubtasks' in rootState)&&personalIssueCompleted(rootState,locals);
+  const parentExplicit=!!parent&&('mySubtasks' in parent
+    ?workbenchPersonalState({...parent,mySubtasks:[]})==='current'
+    :parent.actionability==='current');
   const rootStatus=rootCompleted?'已结束':rootState&&'statusName' in rootState&&rootState.statusName?rootState.statusName:lines.length?'流转中':'状态未核实';
   const parentAction:CardRelation|null=parent?{...identity(parent),status:rootStatus,completed:rootCompleted,
-    current:'mySubtasks' in parent?!!parent.myNodes?.some(node=>node.phase==='current'):parent.actionability==='current'||parent.actionability==='state_responsibility',
+    current:!rootCompleted&&!personalCompleted&&(parentExplicit||!('mySubtasks' in parent)&&parent.actionability==='state_responsibility'),
     ownerNames:parent.responsibleNames?.length?parent.responsibleNames:'mySubtasks' in parent?parent.currentNodes?.flatMap(node=>node.ownerNames):[],updatedAt:parent.updatedAt,
     target:'mySubtasks' in parent?{kind:'parent',key:`parent:${parent.workItemId}`,item:parent}:{kind:'project',key:`project:${parent.workItemId}`,item:{...parent,localTaskIds:parent.localTaskIds??[],tasks:locals,needsRecheck:false}}}:null;
   const localActions:CardRelation[]=displayedLedgers.map(ledger=>({id:ledger.task.id,title:ledger.task.title||ledger.task.id,label:'本地台账',url:null,status:ledger.status,completed:taskEntryLane({kind:'local',key:ledger.task.id,task:ledger.task})==='completed',target:{kind:'local',key:`local:${ledger.task.id}`,task:ledger.task}}));
   const summaryStatus=summarizeTaskCardStatus({ledgers,relations:[...relations.values()],sources:statuses,
-    personalCompleted:!!rootState&&!('mySubtasks' in rootState)&&personalIssueCompleted(rootState,locals),
-    parentCurrent:!!parentAction?.current,parentExplicit:!!parent&&('mySubtasks' in parent?!!parent.myNodes?.some(node=>node.phase==='current'):parent.actionability==='current'),parentEnded:rootCompleted,hasFeishu:!!root||localIds.length>0,completed,nodeLines:lines,
+    personalCompleted,
+    parentCurrent:!!parentAction?.current,parentExplicit,parentEnded:rootCompleted,hasFeishu:!!root||localIds.length>0,completed,nodeLines:lines,
     uncertain:!!root&&report?.relationCoverage!=='complete'||!!parent&&'mySubtasks' in parent&&!!parent.myNodes?.some(node=>node.phase==='unknown')||[...relations.values()].some(item=>!item.completed&&/待核实|未核实/.test(item.status)),
     stale:!!root&&report?.stale===true});
   return {title:root?.title||local?.title||local?.id||'任务',statuses,summaryStatus,tone,parent:root,

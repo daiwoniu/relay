@@ -18,6 +18,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import process from 'node:process';
 import readline from 'node:readline';
+import { zcodeHostResponse } from '../src/zcode/reverse-requests.js';
 
 type ProbeMode = 'availability' | 'basic';
 
@@ -75,10 +76,6 @@ function spawnAppServer(executable: string, cwd: string): ChildProcessWithoutNul
   return spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] }) as ChildProcessWithoutNullStreams;
 }
 
-function answerRuntimePreferences(): Record<string, unknown> {
-  return { nativeSearchEnhancementsEnabled: false, memoryEnabled: false, askUserQuestionAutoResolutionEnabled: false };
-}
-
 export async function probeZcodeProtocol(options: ProbeOptions): Promise<{ ok: boolean; summary: string; sessionId?: string }> {
   const executable = resolveZcodeExecutable();
   if (!executable) return { ok: false, summary: '未找到 ZCode 可执行文件(设置 RELAY_ZCODE_EXECUTABLE 或安装 ZCode 桌面版)' };
@@ -90,8 +87,6 @@ export async function probeZcodeProtocol(options: ProbeOptions): Promise<{ ok: b
     captured.push({ _direction: direction, ...(message as Record<string, unknown>) });
   };
 
-  const runtimePreferencesIds = new Set<string | number>();
-  const pendingServerRequests = new Map<string | number, string>();
   let sessionId: string | null = null;
   let turnCompleted = false;
   let failure: string | null = null;
@@ -105,11 +100,12 @@ export async function probeZcodeProtocol(options: ProbeOptions): Promise<{ ok: b
     const method = typeof message.method === 'string' ? message.method : null;
     const id = message.id as string | number | undefined;
     if (method && id !== undefined && id !== null) {
-      record('server-request', message);
-      pendingServerRequests.set(id, method);
-      if (method === 'session/requestRuntimePreferences') runtimePreferencesIds.add(id);
-      else runtimePreferencesIds.add(id); // 未识别的服务器请求统一回空对象,避免阻塞
-      child.stdin.write(`${JSON.stringify({ id, result: method === 'session/requestRuntimePreferences' ? answerRuntimePreferences() : {} })}\n`);
+      const authRequest = method === 'interaction/requestCredentialCipher'
+        || method === 'interaction/requestOfficialMcpAuthHeaders' || method === 'interaction/requestProviderRuntimeHeaders';
+      record('server-request', authRequest ? { id, method } : message);
+      const params = message.params && typeof message.params === 'object'
+        ? message.params as Record<string, unknown> : {};
+      child.stdin.write(`${JSON.stringify(zcodeHostResponse(id, method, params))}\n`);
       return;
     }
     record('server', message);

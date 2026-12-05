@@ -33,7 +33,7 @@ import { groupHistoricalOperationRecords, isHistoricalOperationRecord } from './
 import HistoricalOperationRecord from '../messages/HistoricalOperationRecord';
 import { buildCompletedFlows, captureProcessFlow, getFlowCompletionMessage } from '../messages/process-flow-session';
 import type { ProcessFlowContext } from '../messages/process-flow-model';
-import type { EngineId, SessionFollowupDto } from '../../generated/relay-contracts';
+import type { EngineId, SessionDto, SessionFollowupDto } from '../../generated/relay-contracts';
 
 const EMPTY_FOLLOWUPS: SessionFollowupDto[] = [];
 
@@ -61,7 +61,7 @@ interface Props {
   isStopping: boolean;
   stopControl?: ComponentProps<typeof AssistantMessage>['stopControl'];
   isAwaitingAction?: boolean;
-  pendingActionKind?: 'approval' | 'input' | 'mixed' | null;
+  pendingActionKind?: SessionDto['pending_action_kind'];
   isRecovering?: boolean;
   errorMessage: string | null;
   operationErrorMessage?: string;

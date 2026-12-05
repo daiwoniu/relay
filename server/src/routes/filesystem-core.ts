@@ -1,6 +1,6 @@
 import { defaultPreviewPreferences, effectivePreviewPreferences } from '../contracts/preview-preferences.js';
 import { Hono } from 'hono';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
@@ -24,14 +24,14 @@ import {
 } from './filesystem-host-browser.js';
 import {
   decodeTextPreview,
-  readTextPreviewHead,
-  fitsTextPreviewResponse,
+  readTextFilePreview,
   getFilePreviewDisposition,
   getMimeType,
   isImageFile,
   MAX_COMPRESSIBLE_IMAGE_SIZE,
   MAX_IMAGE_PREVIEW_SIZE,
   MAX_TEXT_PREVIEW_SIZE,
+  MAX_TEXT_PREVIEW_RESPONSE_SIZE,
   presentDocumentPreviewResult,
   presentSpreadsheetSheetResult,
 } from './filesystem-preview.js';
@@ -51,7 +51,6 @@ export {
   presentDocumentPreviewResult,
   presentSpreadsheetSheetResult,
 } from './filesystem-preview.js';
-
 
 const DOCUMENT_EXTENSIONS = new Set(['.pdf', '.docx', '.xlsx', '.zip']);
 const LEGACY_DOCUMENT_EXTENSIONS = new Set(['.doc', '.xls']);
@@ -137,16 +136,27 @@ export function isPathInsideRoots(targetPath: string, roots: string[]): boolean 
 
 export interface FilesystemCoreOptions {
   previewPreferences?: ReturnType<typeof effectivePreviewPreferences>;
+  localPreview?: boolean;
   getAllowedProjectRoots:(actor:Actor)=>Promise<string[]>;
   grants:{allows:(path:string,token:string|undefined,userId:string)=>boolean;grant:(path:string,userId:string)=>string;revoke:(token:string,userId:string)=>void};
 }
+
+function filePreviewVersion(scope: string, stat: fs.Stats): string {
+  return createHash('sha256').update(JSON.stringify([
+    scope, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs,
+  ])).digest('base64url');
+}
+
 /** File IO runs in the Native filesystem Worker; the legacy wrapper retains its previous execution model. */
 export function createFilesystemCore(options:FilesystemCoreOptions){
 const filesystem=new Hono<RelayEnv>(),fileAccessGrants=options.grants;
 const preferences=options.previewPreferences??effectivePreviewPreferences(defaultPreviewPreferences(),false);
 const previewFileSize=preferences.capacity.fileSizeMb*1024*1024;
-const imageDirectSize=preferences.image.directSizeMb*1024*1024;
-const documentOptions={maxFileSize:previewFileSize,maxItems:preferences.capacity.documentItems,maxRows:preferences.capacity.spreadsheetRows,maxColumns:preferences.capacity.spreadsheetColumns};
+const imageDirectSize=options.localPreview?MAX_COMPRESSIBLE_IMAGE_SIZE:preferences.image.directSizeMb*1024*1024;
+const textPreviewSize=options.localPreview?MAX_TEXT_PREVIEW_RESPONSE_SIZE:previewFileSize;
+const documentFileSize=options.localPreview?Infinity:previewFileSize;
+const documentSizeError=`文件超过 ${preferences.capacity.fileSizeMb} MB 预览上限，请调整预览容量或下载后查看`;
+const documentOptions={maxFileSize:documentFileSize,maxItems:preferences.capacity.documentItems,maxRows:preferences.capacity.spreadsheetRows,maxColumns:preferences.capacity.spreadsheetColumns};
 async function getAllowedProjectRoots(actor:Actor):Promise<string[]>{
   return (await options.getAllowedProjectRoots(actor)).flatMap(root=>{try{return[fs.realpathSync(root)];}catch{return[];}});
 }
@@ -290,6 +300,7 @@ filesystem.get('/metadata', async (c) => {
       size: stat.size,
       createdAt: getFileCreatedAt(stat),
       modifiedAt: stat.mtimeMs,
+      ...(options.localPreview ? { localPreview: true } : {}),
     });
   } catch (error: unknown) {
     if (error instanceof FileRouteError) {
@@ -329,14 +340,40 @@ filesystem.get('/read', async (c) => {
   }
 
   try {
-    const { realPath, stat } = await resolveAllowedFile(filePath, getRequestActor(c), accessToken);
+    const actor = getRequestActor(c);
+    const { realPath, stat } = await resolveAllowedFile(filePath, actor, accessToken);
     const ext = path.extname(realPath).toLowerCase();
+    const knownVersion = c.req.query('previewVersion');
+    const versionScope = knownVersion === undefined ? undefined
+      : JSON.stringify([actor.userId, actor.role, realPath, Boolean(options.localPreview), preferences]);
+    const version = versionScope === undefined ? undefined : filePreviewVersion(versionScope, stat);
+    if (versionScope !== undefined) {
+      c.header('Cache-Control', 'private, no-store');
+      if (version === knownVersion) {
+        // Verify the file can still be opened and has the same version on the actual handle.
+        const file = await fs.promises.open(realPath, 'r');
+        try {
+          if (filePreviewVersion(versionScope, await file.stat()) === version) {
+            return c.json({ type: 'preview-not-modified', previewVersion: version });
+          }
+        } finally {
+          await file.close();
+        }
+      }
+    }
+
+    function cacheablePreview<T extends object>(preview: T) {
+      if (versionScope === undefined) return c.json(preview);
+      const currentStat = fs.statSync(realPath, { throwIfNoEntry: false });
+      const unchanged = currentStat && filePreviewVersion(versionScope, currentStat) === version;
+      return c.json(unchanged ? { ...preview, previewVersion: version } : preview);
+    }
 
     if (LEGACY_DOCUMENT_EXTENSIONS.has(ext)) {
       return c.json(presentApiError('暂不支持此旧格式预览，请下载后查看', { code: 'DOCUMENT_FORMAT_UNSUPPORTED' }), 400);
     }
     if (DOCUMENT_EXTENSIONS.has(ext)) {
-      if (stat.size > previewFileSize) {
+      if (stat.size > documentFileSize) {
         return c.json(presentApiError(
           `文件过大 (${(stat.size / 1024 / 1024).toFixed(1)}MB)，当前预览上限 ${preferences.capacity.fileSizeMb}MB，请调整预览容量或下载后查看`,
           { code: 'FILE_PREVIEW_TOO_LARGE' },
@@ -347,10 +384,13 @@ filesystem.get('/read', async (c) => {
         ...baseTask,
         kind: ext === '.zip' ? 'archive' : ext === '.pdf' ? 'pdf-metadata' : ext === '.docx' ? 'word' : 'spreadsheet',
       });
-      return c.json(presentDocumentPreviewResult(result));
+      return cacheablePreview(presentDocumentPreviewResult(result));
     }
 
-    const previewDisposition = getFilePreviewDisposition(realPath, stat.size, previewFileSize, imageDirectSize);
+    const previewDisposition = getFilePreviewDisposition(realPath, stat.size, textPreviewSize, imageDirectSize);
+    if (options.localPreview && previewDisposition === 'image-too-large') {
+      return c.json({ type: 'image-preview-source' });
+    }
 
     // 图片：返回 base64 data URL
     if (previewDisposition.startsWith('image')) {
@@ -370,35 +410,22 @@ filesystem.get('/read', async (c) => {
       const buffer = fs.readFileSync(realPath);
       const mime = getMimeType(realPath);
       const base64 = buffer.toString('base64');
-      return c.json({
+      return cacheablePreview({
         type: 'image',
         dataUrl: `data:${mime};base64,${base64}`,
         size: stat.size,
       });
     }
 
-    // 文本文件：返回内容
-    let truncated = previewDisposition === 'text-too-large';
-    let truncationReason: 'file-size' | 'output-size' | undefined = truncated ? 'file-size' : undefined;
-    let content = truncated ? await readTextPreviewHead(realPath) : decodeTextPreview(fs.readFileSync(realPath));
-    if (content !== null && !truncated && !fitsTextPreviewResponse(content)) {
-      content = await readTextPreviewHead(realPath);
-      truncated = true;
-      truncationReason = 'output-size';
-    }
-    if (content === null) {
+    const text = await readTextFilePreview(realPath, stat.size, ext.slice(1) || 'plaintext',
+      previewDisposition === 'text-too-large', options.localPreview === true);
+    if (text === null) {
       return c.json(presentApiError(
         '该文件是二进制文件或不是受支持的 UTF-8 编码，请下载后查看',
         { code: 'FILE_PREVIEW_UNSUPPORTED' },
       ), 400);
     }
-    return c.json({
-      type: 'text',
-      content,
-      language: ext ? ext.slice(1) : 'plaintext',
-      size: stat.size,
-      ...(truncated ? { truncated: true, truncationReason } : {}),
-    });
+    return text.type === 'text' ? cacheablePreview(text) : c.json(text);
   } catch (error: unknown) {
     if (error instanceof FileRouteError) {
       return c.json(presentApiError(error.message, {
@@ -421,7 +448,7 @@ filesystem.get('/preview-pdf-source', async (c) => {
     const accessToken = c.req.query('accessToken');
     const { realPath, stat } = await resolveAllowedFile(filePath, getRequestActor(c), accessToken);
     if (path.extname(realPath).toLowerCase() !== '.pdf') throw new FileRouteError('不是支持预览的 PDF 文件', 400);
-    if (stat.size > previewFileSize) throw new FileRouteError(`文件超过 ${preferences.capacity.fileSizeMb} MB 预览上限，请调整预览容量或下载后查看`, 400, 'FILE_PREVIEW_TOO_LARGE');
+    if (stat.size > documentFileSize) throw new FileRouteError(documentSizeError, 400, 'FILE_PREVIEW_TOO_LARGE');
     const result = await runDocumentPreviewTask({
       kind: 'pdf-source',
       filePath: realPath,
@@ -456,7 +483,7 @@ filesystem.get('/preview-spreadsheet-sheet', async (c) => {
     if (!sheetName || sheetName.length > 31) throw new FileRouteError('缺少有效的工作表名称', 400);
     const { realPath, stat } = await resolveAllowedFile(filePath, getRequestActor(c), accessToken);
     if (path.extname(realPath).toLowerCase() !== '.xlsx') throw new FileRouteError('不是支持预览的 Excel 文件', 400);
-    if (stat.size > previewFileSize) throw new FileRouteError(`文件超过 ${preferences.capacity.fileSizeMb} MB 预览上限，请调整预览容量或下载后查看`, 400, 'FILE_PREVIEW_TOO_LARGE');
+    if (stat.size > documentFileSize) throw new FileRouteError(documentSizeError, 400, 'FILE_PREVIEW_TOO_LARGE');
     const result = await runDocumentPreviewTask({
       kind: 'spreadsheet',
       filePath: realPath,

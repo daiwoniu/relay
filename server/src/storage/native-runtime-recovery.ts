@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readTurnProcessCheckpoint } from './turn-process-checkpoint.js';
 import type { CoreStoragePort,StoredRecoveryTurn,StoragePrincipal } from './contracts.js';
 import type { nativeQueries } from './native-queries.js';
 import { claimedPayload } from './native-scheduler.js';
@@ -33,7 +34,8 @@ export function runtimeRecoveryTurn(db:DB,input:Parameters<CoreStoragePort['read
   const questions=db.all('SELECT item_json FROM _relay_async_questions WHERE session_id=? AND attempt_id=? ORDER BY created_at,question_id LIMIT 129',[value.sessionId,claim.attemptId]);if(questions.length>128)deny();
   const asyncQuestions=questions.map(question=>ProcessItemDtoSchema.parse(JSON.parse(question.item_json)));canonicalJson(asyncQuestions,2*1024*1024);
   return{claim,payload:payload!,turnId:row!.active_turn_id,startedAt:row!.active_turn_started_at,previousStatus:row!.status==='recovering'?row!.recovery_previous_status:row!.status,
-    tokenUsage:usage(row!.active_turn_usage),latestTokenUsage:usage(row!.token_usage),asyncQuestions};
+    tokenUsage:usage(row!.active_turn_usage),latestTokenUsage:usage(row!.token_usage),asyncQuestions,
+    processCheckpoint:readTurnProcessCheckpoint(db, claim.attemptId, row!.active_turn_id)};
 }
 export function prepareRuntimeRecovery(db:DB,runtime:Extract<StoragePrincipal,{kind:'runtime'}>){
   const row=db.get('SELECT status,recovery_previous_status FROM sessions WHERE id=? AND active_attempt_id=?',[runtime.sessionId,runtime.attemptId]);

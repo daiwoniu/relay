@@ -24,6 +24,9 @@ const failureReasons:Record<string,string>={
   OPERATION_FAILED:'操作未完成，记录中没有更具体的原因。',UNKNOWN:'该记录未采集到具体原因。',
   DOCUMENT_INVALID:'文档内容无法解析，可能损坏或与格式不符。',DOCUMENT_ENCRYPTED:'文档已加密或需要密码，无法在线预览。',
   DOCUMENT_CHANGED:'文件在读取过程中发生了变化。',
+  PREVIEW_ACCESS_REQUIRED:'文件访问受限，可确认临时授权后继续预览。',
+  PREVIEW_ACCESS_BLOCKED_BACKFILL:'首次加载被权限拦截（历史补记）。',
+  PREVIEW_SIGN_IN_REQUIRED:'登录状态失效，请重新登录后预览。',
 };
 export function actionFailureDescription(result:string|null,reasonCode?:string){
   return reasonCode?failureReasons[reasonCode]??failureReasons.UNKNOWN:result==='error'?failureReasons.UNKNOWN:null;

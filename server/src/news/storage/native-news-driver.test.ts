@@ -34,6 +34,23 @@ test('Native news opens existing legacy databases and rejects a revoked writer w
     const refused=await run(root,'lost-owner');assert.equal(refused.refused,true);assert.deepEqual(refused.counts,{'source-a':2});
   }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('native taxonomy migration backs up original WAL data before rewriting, and restart leaves it unchanged', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-native-news-'));
+  try {
+    const revised = await run(root, 'taxonomy');
+    assert.equal(revised.page.version, 2);
+    assert.deepEqual(revised.page.items.map((entry: NewsItemInput) => entry.eventTypeId), [null, null]);
+    const backups = path.join(root, 'taxonomy-backups');
+    const [directory] = await fs.readdir(backups);
+    const original = new DatabaseSync(path.join(backups, directory!, 'news-2026-11.db'), { readOnly: true });
+    try {
+      assert.equal(original.prepare('SELECT event_type_id FROM news_items WHERE id=?').get('second')?.event_type_id, 'release');
+    } finally { original.close(); }
+    await run(root, 'taxonomy');
+    assert.deepEqual(await fs.readdir(backups), [directory]);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
 test('missing metadata beside historical shards and corrupt metadata fail instead of initializing an empty news collection',async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-native-news-'));
   try{

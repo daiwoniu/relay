@@ -22,7 +22,6 @@ test('统一文件引用支持键盘访问和只读降级', () => {
   assert.match(referenceSource, /resolveCodexFileReferencePathResult\(reference\.path, projectPath\)/);
   assert.match(referenceSource, /aria-disabled="true"/);
   assert.match(referenceSource, /resolution\.reason/);
-  assert.match(referenceSource, /allowHtmlScripts: reference\.kind === 'visualization'/);
 });
 
 test('Markdown 渲染内容允许手动框选文件引用和行内代码', () => {
@@ -37,5 +36,4 @@ test('Markdown 渲染内容允许手动框选文件引用和行内代码', () =>
 test('文件预览只在首次打开 HTML 标签时采用首选模式', () => {
   assert.match(previewHookSource, /existing\?\.htmlPreviewMode \?\? preferredMode/);
   assert.match(previewHookSource, /options\.preferredMode \?\? 'source'/);
-  assert.match(previewHookSource, /existing\?\.htmlPreviewScriptsEnabled \?\? options\.allowHtmlScripts === true/);
 });

@@ -30,6 +30,10 @@ test('显式语义调用携带同一匿名关联ID且不传送请求正文，普
     assert.equal(new Headers(seen[0].headers).get('x-retained'),'yes');
     assert.equal(seen[0].analytics,undefined);assert.doesNotMatch(JSON.stringify(events),/PRIVATE_SENTINEL/);
     await requestJson('/api/projects');assert.equal(events.length,1);
+    const operationId='33333333-3333-4333-8333-333333333333';
+    await requestJson('/api/filesystem/authorize-file',{method:'POST',analytics:{feature:'file_preview',action:'authorize',surface:'preview_toolbar',operationId}});
+    assert.equal(events.at(-1).operationId,operationId);
+    assert.equal(new Headers(seen.at(-1).headers).get('x-relay-analytics-operation'),operationId);
     tracker.action=()=>{throw Error('synthetic-telemetry-failure');};
     assert.deepEqual(await requestJson('/api/projects',{method:'POST',analytics:{feature:'project',action:'create',surface:'sidebar'}}),{ok:true});
   }finally{globalThis.fetch=fetchBefore;tracker.action=actionBefore;}

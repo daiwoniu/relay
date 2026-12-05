@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { Actor } from '../auth/authorization.js';
 import type { StoreWriterProof } from '../storage/store-owner.js';
 import { assertWorkerWriter } from '../storage/worker-writer-fence.js';
-import { openNativeNewsRepository } from './storage/native-news-driver.js';
+import { backupNewsTaxonomy, openNativeNewsRepository } from './storage/native-news-driver.js';
 import { NewsScheduler } from './ingest/scheduler.js';
 import { SEED_SOURCES,LEGACY_DISABLED_SEED_SOURCES } from './sources/seed-sources.js';
 import type { NewsSource } from './sources/source-types.js';
@@ -12,11 +12,22 @@ import { createPublicNewsRouter } from '../routes/news-public.js';
 import { createNewsAdminRouter } from '../routes/news-admin.js';
 import { createNewsPreferencesRouter } from '../routes/news-preferences.js';
 import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import type { NewsAnalyticsObserver,NewsAnalyticsFact } from './analytics-observation.js';
+import { fetchSource, GITHUB_RATE_LIMIT_ERROR } from './sources/fetch-source.js';
+import { WechatAccounts } from './sources/wechat-accounts.js';
+import { isLocalRsshubUrl } from './sources/rsshub-local.js';
+import { keywordPlatform } from './sources/keyword-platforms.js';
+import { archiveAssetHeader, NewsArchive } from './snapshot/archive.js';
+import { createNewsSnapshotsRouter } from '../routes/news-snapshots.js';
 
 const options=workerData as{root:string;proof:StoreWriterProof;sources?:NewsSource[];initialize?:boolean};
 const assertWriter=()=>assertWorkerWriter(options.proof);
 let opened:Awaited<ReturnType<typeof openNativeNewsRepository>>|undefined,scheduler:NewsScheduler|undefined,closing=false;
+let collectorAccounts:WechatAccounts|undefined;
+let archive:NewsArchive|undefined;
+const collect:typeof fetchSource = async (source, fetchOptions) =>
+  await collectorAccounts?.fetch(source, fetchOptions) ?? fetchSource(source, fetchOptions);
 let authSequence=0;
 const authPending=new Map<number,{resolve:(actor:Actor)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}>();
 const requests=new WeakMap<Request,{id:number;clientId:string;facts:Array<NewsAnalyticsFact&{id:string}>}>();
@@ -32,7 +43,22 @@ function authorize(request:Request):Promise<Actor>{
 }
 const app=new Hono();
 app.route('/api/public/news',createPublicNewsRouter({repository:()=>opened?.repository??null,getClientId:c=>requests.get(c.req.raw)?.clientId??'anonymous'}));
-app.route('/api/admin/news',createNewsAdminRouter({observe,repository:()=>opened?.repository??null,scheduler:()=>scheduler??null,getActor:c=>authorize(c.req.raw)}));
+app.route('/api/admin/news',createNewsAdminRouter({
+  observe, repository:()=>opened?.repository??null, scheduler:()=>scheduler??null, getActor:c=>authorize(c.req.raw),
+  collectorAccounts:()=>collectorAccounts??null,
+  archive:()=>archive??null,
+  verifySource:async(source)=>{
+    if(scheduler?.githubCooldown(source))return{status:'rate_limited',candidates:[],etag:null,lastModified:null,error:GITHUB_RATE_LIMIT_ERROR};
+    const platform=keywordPlatform(source.kind);
+    const keywords=platform&&platform!=='wechat'?source.keywords?.slice(0,1):source.keywords;
+    const result=await collect({...source,enabled:true,keywords}, {
+      signal:AbortSignal.timeout(platform||isLocalRsshubUrl(source.url)?30_000:8_000),
+    }).catch(()=>({status:'failed' as const,candidates:[],etag:null,lastModified:null,error:'试采集超时或暂不可用'}));
+    scheduler?.observeGithubLimit(source,result);
+    return result;
+  },
+}));
+app.route('/api/news',createNewsSnapshotsRouter(()=>opened?.repository??null,authorize));
 app.route('/api/news',createNewsPreferencesRouter({observe,repository:()=>opened?.repository??null,getActor:c=>authorize(c.req.raw)}));
 app.onError((error,c)=>c.json({error:error instanceof HTTPException&&error.status===403?'当前账号无权执行此操作':'资讯暂时不可用'},error instanceof HTTPException&&error.status===403?403:503));
 
@@ -40,8 +66,17 @@ async function control(action:string){
   if(action==='initialize'){
     if(opened||closing)throw Error('NEWS_CONFLICT');assertWriter();
     opened=await openNativeNewsRepository(options.root,assertWriter,{initialize:options.initialize});
+    opened.repository.ensureSourceConfigTimes();
     opened.repository.ensureSources(options.sources??SEED_SOURCES,LEGACY_DISABLED_SEED_SOURCES);
-    scheduler=new NewsScheduler({repository:opened.repository,dataDir:options.root,sources:opened.repository.listSources(),observeManualRefresh:fact=>parentPort!.postMessage({type:'analyticsManualRefresh',...fact})});return null;
+    opened.repository.ensureCollectorBindings();
+    opened.repository.resumeEditorialEvent();
+    await opened.repository.backfillTaxonomy((months) => backupNewsTaxonomy(options.root, months, assertWriter));
+    collectorAccounts=new WechatAccounts(opened.repository,join(dirname(options.root),'news-collector-profiles'));
+    archive=new NewsArchive(options.root);
+    scheduler=new NewsScheduler({repository:opened.repository,dataDir:options.root,sources:opened.repository.listSources(),fetchSource:collect,
+      archive,
+      temporaryBlock:source=>collectorAccounts?.temporarilyBlocked(source),
+      observeManualRefresh:fact=>parentPort!.postMessage({type:'analyticsManualRefresh',...fact})});return null;
   }
   if(action==='resume'){if(!scheduler||closing)throw Error('NEWS_CONFLICT');assertWriter();scheduler.start();return null;}
   if(action==='close'){
@@ -60,7 +95,7 @@ async function http(message:any){
   try{
     const response=await app.fetch(request),body=await response.arrayBuffer();assertWriter();
     if(body.byteLength>4*1024*1024)throw Error('NEWS_RESULT_LIMIT');
-    const result={type:'result',id:message.id,ok:true,value:{status:response.status,headers:[...response.headers].filter(([key])=>['content-type','cache-control','retry-after'].includes(key)),body,facts:requests.get(request)!.facts}};
+    const result={type:'result',id:message.id,ok:true,value:{status:response.status,headers:[...response.headers].filter(([key])=>['content-type','cache-control','retry-after',archiveAssetHeader].includes(key)),body,facts:requests.get(request)!.facts}};
     parentPort!.postMessage(result,[body]);
   }finally{requests.delete(request);}
 }

@@ -70,8 +70,28 @@ test('没有 AST 节点时也能无分隔符拼接嵌套 React children', () => 
   assert.equal(extractMarkdownCodeText(undefined, [repeated, '+', repeated]), 'id+id');
 });
 
+test('Mermaid 围栏保留图表标签的换行标记并交给图表组件', () => {
+  const diagram = 'flowchart LR\n    A["合入 develop<br/>保留 env = test"] --> B["合入 test"]';
+  const markdown = ['```mermaid', diagram, '```'].join('\n');
+  const blocks = [];
+  renderToStaticMarkup(React.createElement(ReactMarkdown, {
+    rehypePlugins: [rehypeHighlight],
+    components: {
+      code({ node, children, className }) {
+        blocks.push([className, extractMarkdownCodeText(node, children).replace(/\n$/, '')]);
+        return null;
+      },
+    },
+    children: markdown,
+  }));
+  assert.equal(blocks.length, 1);
+  assert.match(blocks[0][0], /\blanguage-mermaid\b/);
+  assert.equal(blocks[0][1], diagram);
+  assert.match(assistantSource, /if \(language\.toLowerCase\(\) === 'mermaid'\)\s*\{\s*return <MermaidDiagram/);
+});
+
 test('代码块复制使用非安全上下文兼容函数并处理失败', () => {
   assert.match(assistantSource, /copyToClipboard\(code\)/);
-  assert.match(assistantSource, /copyToClipboard\(code\)[\s\S]*?\.catch\(\(\) => \{\}\)/);
+  assert.match(assistantSource, /copyToClipboard\(code\)[\s\S]*?\.catch\(\(\) => \{report\(false\);\}\)/);
   assert.doesNotMatch(assistantSource, /navigator\.clipboard\.writeText\(code\)/);
 });

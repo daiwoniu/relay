@@ -8,6 +8,7 @@ import type { StorageCommandEnvelope } from './contracts.js';
 import { ensureEngineConcurrencyTables } from '../db/engine-concurrency.js';
 import { ensureWorkspaceConsoleLinksTable } from '../db/workspace-console-links-migration.js';
 import { nativeQueries } from './native-queries.js';
+import { TURN_PROCESS_CHECKPOINT_SQL } from './turn-process-checkpoint.js';
 import { ensureEngineTurnFactTables } from '../db/engine-turn-facts.js';
 import { ensureSessionFollowupsTable } from '../db/session-followups.js';
 import { ensureAdminAuditTable } from '../db/admin-audit.js';
@@ -34,6 +35,7 @@ export function fixture() {
     INSERT INTO messages VALUES('m1','session','turn','assistant','first','final_answer',NULL,NULL,1,NULL,0),
       ('m2','session','turn','assistant','latest','final_answer',NULL,NULL,2,NULL,0);`);
   db.exec(PREVIEW_PREFERENCES_SCHEMA_SQL);
+  db.exec(TURN_PROCESS_CHECKPOINT_SQL);
   db.exec(ANALYTICS_SCHEMA_SQL);
   for (const id of ['owner', 'other', 'admin']) db.prepare('INSERT INTO auth_sessions VALUES(?,?,?)').run(`auth-${id}`, id, Date.now() + 3600_000);
   db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,owner_user_id TEXT,path TEXT,deleted_at INTEGER);

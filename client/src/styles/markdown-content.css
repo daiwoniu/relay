@@ -144,8 +144,8 @@
   background: transparent;
 }
 
-/* highlight.js 主题会给 code.hljs 再加一层 padding，需在预览面板中显式清除以对齐行号。 */
-.right-panel-code-frame > pre > code.hljs {
+/* 源码视图统一代码行高和行号间距，也清除 highlight.js 主题附加的 padding。 */
+.right-panel-code-frame > pre > code {
   display: block;
   overflow: visible;
   padding: 0;

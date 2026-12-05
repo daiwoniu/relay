@@ -1,10 +1,13 @@
 import type { FileMetadataResult, FileReadResult } from '../../api/filesystem';
 import { readFileMetadata, readPdfPreviewSource } from '../../api/filesystem';
 import { ApiError } from '../../api/client';
-import { assertMediaPreviewCapacity, downloadFile, readImagePreviewSource } from '../../api/filesystem';
+import { assertMediaPreviewCapacity, downloadFile, readImagePreviewSource, readLocalPreviewSource } from '../../api/filesystem';
 import { compressImageForPreview } from '../../utils/image-preview';
 import { getEffectivePreviewPreferences } from '../../stores/preview-preferences';
 import type { RightPanelTab } from '../../stores/chat';
+import { getFilePreviewObjectUrl } from './file-preview-request-manager';
+
+export { getFilePreviewObjectUrl };
 
 export type FilePreviewUpdate = Partial<Omit<RightPanelTab, 'id' | 'title'>>;
 
@@ -22,13 +25,8 @@ export const EMPTY_FILE_PREVIEW_MODES = {
 } satisfies FilePreviewUpdate;
 
 export function disposeFilePreviewUpdate(update: FilePreviewUpdate): void {
-  if (update.documentPreview?.type === 'pdf-document') URL.revokeObjectURL(update.documentPreview.previewUrl);
-  if (update.mediaPreview) URL.revokeObjectURL(update.mediaPreview.previewUrl);
-}
-
-export function getFilePreviewObjectUrl(update: FilePreviewUpdate): string | undefined {
-  return update.mediaPreview?.previewUrl
-    ?? (update.documentPreview?.type === 'pdf-document' ? update.documentPreview.previewUrl : undefined);
+  const url = getFilePreviewObjectUrl(update);
+  if (url) URL.revokeObjectURL(url);
 }
 
 export async function buildFileMetadataUpdate(
@@ -64,16 +62,16 @@ export async function buildFilePreviewUpdate(
     textPreviewTruncated: undefined,
     textPreviewTruncationReason: undefined,
     loading: false,
-    forceAccessAvailable: false,
     compressedPreviewAvailable: false,
     documentPreview: undefined,
     mediaPreview: undefined,
     previewError: undefined,
   };
   if (data.type === 'media') {
-    const blob = await downloadFile(sourcePath, accessToken, { signal });
+    const loadSource = data.localPreview === true ? readLocalPreviewSource : downloadFile;
+    const blob = await loadSource(sourcePath, accessToken, { signal });
     signal?.throwIfAborted();
-    assertMediaPreviewCapacity(blob.size);
+    assertMediaPreviewCapacity(blob.size, data.localPreview === true);
     return {
       ...common,
       content: '',
@@ -86,6 +84,11 @@ export async function buildFilePreviewUpdate(
   }
   if (data.type === 'image') {
     return { ...common, content: '', language: undefined, isImage: true, imageUrl: data.dataUrl };
+  }
+  if (data.type === 'image-preview-source') {
+    const blob = await readImagePreviewSource(sourcePath, accessToken, { signal, timeoutMs: 0 });
+    signal?.throwIfAborted();
+    return { ...common, content: '', language: undefined, isImage: true, imageUrl: URL.createObjectURL(blob) };
   }
   if (data.type === 'image-preview-required') {
     try {

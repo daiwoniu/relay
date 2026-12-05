@@ -4,6 +4,7 @@ import { buildEngineTurnFact, buildLocalEngineTurnFact } from '../engine/turn-fa
 import type { EngineEventEnvelope } from '../engine/events.js';
 import type { EngineId } from '../engine/types.js';
 import type { EngineTurnFact } from '../engine/turn-facts.js';
+import { compactRecoveryProcessItem } from '../messages/storage.js';
 import type { CoreCommandInputs, CoreCommandName, CoreCommandOutputs, CoreStoragePort, StorageCommandEnvelope, StoragePrincipal } from './contracts.js';
 import { RuntimeEventQueue, RuntimeEventQueueError, type RuntimeFence } from './runtime-event-queue.js';
 import { operationIdentity, StorageContractError } from './command-boundary.js';
@@ -35,6 +36,13 @@ export class RuntimeStorage {
   private readonly principal: Extract<StoragePrincipal, { kind: 'runtime' }>;
   private notifiedFailure = false;
   private terminalConfirmed = false;
+  private processCheckpointTimer?: ReturnType<typeof setTimeout>;
+  private pendingProcessCheckpoint?: () => void;
+  private processCheckpointQueued = false;
+  private processCheckpointWrite?: Promise<void>;
+  private savedProcessCheckpoint?: string;
+  private processCheckpointSequence = 0;
+  private attemptedProcessCheckpoint = false;
   private deltaBatch?:{event:EngineEventEnvelope;handler:Parameters<RuntimeStorage['process']>[1];parts:string[];bytes:number;identities:Set<string>};
   private readonly acceptedDeltas=new Set<string>();
   constructor(private readonly port: CoreStoragePort, private readonly options: {
@@ -71,13 +79,13 @@ export class RuntimeStorage {
       stage,code,...(eventType?{eventType}:{}),pending:health.pending,bytes:health.bytes,
     }); } catch { /* Diagnostic only. */ }
   }
-  private enqueue<T>(bytes:number,work:(guard:Guard)=>Promise<T>){
+  private enqueue<T>(bytes:number,work:(guard:Guard)=>Promise<T>, options?:{confirmedStop:true}){
     this.flushDeltas();
     if(this.terminalConfirmed)return Promise.resolve({state:'stale' as const});
     return this.queue.enqueue(this.fence,bytes,async guard=>{
       if(this.terminalConfirmed)return{ignored:true as const};
       return{ignored:false as const,value:await work(guard)};
-    }).then(result=>result.state==='stale'||result.value.ignored?{state:'stale' as const}:{state:'handled' as const,value:result.value.value});
+    }, options).then(result=>result.state==='stale'||result.value.ignored?{state:'stale' as const}:{state:'handled' as const,value:result.value.value});
   }
   private async persist<K extends CoreCommandName>(operationId: string, name: K, input: CoreCommandInputs[K], guard: Guard): Promise<{ value: CoreCommandOutputs[K]; replayed: boolean }> {
     guard.assertCurrent();
@@ -87,7 +95,7 @@ export class RuntimeStorage {
     const result = await this.port.execute<K>(request);
     guard.assertCurrent();
     if (result.state === 'committed') return { value: result.value, replayed: result.replayed };
-    if (result.state === 'unknown') {
+    if (result.state === 'unknown' && name !== 'turn.checkpointProcess') {
       const record = await this.port.lookup({ storeId: this.options.storeId, operationId, principal: this.principal,
         expected: { commandName: name, inputDigest: operationIdentity(request).inputDigest } });
       guard.assertCurrent();
@@ -111,10 +119,11 @@ export class RuntimeStorage {
     guard.assertCurrent();
     return effect;
   }
-  private usage(input: CoreCommandInputs['turn.updateUsage']['usage'], guard: Guard,sessionUsage?:CoreCommandInputs['turn.updateUsage']['sessionUsage']) {
+  private usage(input: CoreCommandInputs['turn.updateUsage']['usage'], guard: Guard,sessionUsage?:CoreCommandInputs['turn.updateUsage']['sessionUsage'], consumption?:CoreCommandInputs['turn.updateUsage']['consumption']) {
     return this.persist(runtimeOperationId('usage', randomUUID()), 'turn.updateUsage', {
       sessionId: this.principal.sessionId, attemptId: this.principal.attemptId, usage: structuredClone(input),
       ...(sessionUsage?{sessionUsage:structuredClone(sessionUsage)}:{}),
+      ...(consumption ? { consumption: structuredClone(consumption) } : {}),
     }, guard);
   }
   private async finishFromFact(factId: string, message: CoreCommandInputs['turn.projectTerminal']['message'], guard: Guard): Promise<TerminalEffect> {
@@ -185,8 +194,8 @@ export class RuntimeStorage {
       await handler({ fact: stored.value.fact, guard, persistTerminal: (input) => this.terminal(input, guard),
         finishTerminal:(message)=>this.finishFromFact(stored.value.fact.id,message,guard) });
       guard.assertCurrent();
-    });
-    void result.catch(error => this.reportFailure(error));
+    }, captured.type === 'interrupt_confirmed' && captured.userInitiated ? { confirmedStop: true } : undefined);
+    void result.catch(error => this.reportFailure(error,'local',captured.type));
     return result;
   }
   prepareRecovery(){return this.enqueue(128,async guard=>{await this.ready;guard.assertCurrent();return this.persist(runtimeOperationId('session',JSON.stringify([this.principal,'recovery-prepare'])),'turn.prepareRecovery',{sessionId:this.principal.sessionId},guard);});}
@@ -195,7 +204,7 @@ export class RuntimeStorage {
     finishTerminal: (message: CoreCommandInputs['turn.projectTerminal']['message']) => Promise<TerminalEffect>;
     persistStarted: () => Promise<{ value: CoreCommandOutputs['turn.projectStarted']; replayed: boolean }>;
     persistTerminal: (input: CoreCommandInputs['turn.projectTerminal']) => Promise<TerminalEffect>;
-    persistUsage: (usage: CoreCommandInputs['turn.updateUsage']['usage'],sessionUsage?:CoreCommandInputs['turn.updateUsage']['sessionUsage']) => ReturnType<RuntimeStorage['usage']>;
+    persistUsage: (usage: CoreCommandInputs['turn.updateUsage']['usage'],sessionUsage?:CoreCommandInputs['turn.updateUsage']['sessionUsage'],consumption?:CoreCommandInputs['turn.updateUsage']['consumption']) => ReturnType<RuntimeStorage['usage']>;
     persistCompaction:(input:Omit<CoreCommandInputs['turn.recordCompaction'],'sessionId'>)=>Promise<{value:CoreCommandOutputs['turn.recordCompaction'];replayed:boolean}>;
     persistInteractions:(pendingCount:number)=>Promise<{value:CoreCommandOutputs['turn.projectInteractions'];replayed:boolean}>;
     persistRecovered:(input:Omit<CoreCommandInputs['turn.projectRecovered'],'sessionId'>)=>Promise<{value:CoreCommandOutputs['turn.projectRecovered'];replayed:boolean}>;
@@ -211,7 +220,16 @@ export class RuntimeStorage {
     if (event.engineId !== this.options.engineId) return Promise.resolve({ state: 'stale' as const });
     let captured: EngineEventEnvelope;
     let bytes: number;
-    try { captured = structuredClone(event); bytes = Buffer.byteLength(JSON.stringify(captured)); }
+    try {
+      const payload = event.payload;
+      // Recovery can bring back a whole turn at once. Keep the history projection,
+      // including file references, without queueing raw image bytes or tool logs.
+      const boundedEvent: EngineEventEnvelope = payload.type === 'recovery_snapshot' ? {
+        ...event, payload: { ...payload, items: payload.items.map(compactRecoveryProcessItem) },
+      } : event;
+      captured = structuredClone(boundedEvent);
+      bytes = Buffer.byteLength(JSON.stringify(captured));
+    }
     catch { const error=new RuntimeEventQueueError('INVALID_EVENT');this.reportFailure(error,'capture');return Promise.reject(error); }
     const fact = buildEngineTurnFact(captured, { sessionId: this.principal.sessionId, attemptId: this.principal.attemptId,
       engineId: this.options.engineId, connectionId: this.principal.connectionId, userStopRequested: false });
@@ -227,7 +245,7 @@ export class RuntimeStorage {
             sessionId:this.principal.sessionId,factId:committed.id,externalTurnId:captured.payload.turnId,
           },guard);
         },
-        persistUsage: (input,sessionUsage) => this.usage(input, guard,sessionUsage), persistHostContext: (input) => this.hostContext(input, guard),
+        persistUsage: (input,sessionUsage,consumption) => this.usage(input, guard,sessionUsage,consumption), persistHostContext: (input) => this.hostContext(input, guard),
         persistCompaction:input=>this.persist(runtimeOperationId('host',JSON.stringify([this.principal,'compaction',input.externalSessionId,input.externalTurnId])),
           'turn.recordCompaction',{...input,sessionId:this.principal.sessionId},guard),
         persistInteractions:pendingCount=>this.persist(runtimeOperationId('session',randomUUID()),'turn.projectInteractions',{sessionId:this.principal.sessionId,pendingCount},guard),
@@ -291,6 +309,54 @@ export class RuntimeStorage {
     void result.catch(error => this.reportFailure(error,'usage'));
     return result;
   }
+  scheduleProcessCheckpoint(
+    read: () => Omit<CoreCommandInputs['turn.checkpointProcess'], 'sessionId' | 'sequence'> | null,
+    onFailure: () => void,
+  ) {
+    if (this.terminalConfirmed || this.pendingProcessCheckpoint || this.processCheckpointQueued) return;
+    const report = () => { try { onFailure(); } catch { /* Diagnostics only. */ } };
+    this.pendingProcessCheckpoint = () => {
+      this.processCheckpointTimer = undefined;
+      this.pendingProcessCheckpoint = undefined;
+      this.processCheckpointQueued = true;
+      void this.enqueue(128, async guard => {
+        // Build the snapshot on the same queue that applies deltas and settles the turn.
+        this.processCheckpointQueued = false;
+        try {
+          const checkpoint = read();
+          if (!checkpoint) return;
+          this.attemptedProcessCheckpoint = true;
+          const digest = createHash('sha256').update(JSON.stringify(checkpoint)).digest('hex');
+          if (digest === this.savedProcessCheckpoint) return;
+          // Submit before later terminal writes, but do not stall live events on a best-effort checkpoint.
+          this.processCheckpointWrite = this.persist(runtimeOperationId('session', randomUUID()), 'turn.checkpointProcess',
+            { sessionId: this.principal.sessionId, sequence: ++this.processCheckpointSequence, ...checkpoint }, guard)
+            .then(() => { this.savedProcessCheckpoint = digest; }, () => { if (guard.isCurrent() && !this.terminalConfirmed) report(); })
+            .finally(() => {
+              this.processCheckpointWrite = undefined;
+              this.armProcessCheckpoint();
+            });
+        } catch {
+          if (guard.isCurrent()) report();
+        }
+      }).then(result => {
+        if (result.state === 'stale') this.processCheckpointQueued = false;
+      }, () => {
+        this.processCheckpointQueued = false;
+        report();
+      });
+    };
+    this.armProcessCheckpoint();
+  }
+  private armProcessCheckpoint() {
+    if (this.terminalConfirmed || this.processCheckpointTimer || this.processCheckpointWrite || !this.pendingProcessCheckpoint) return;
+    this.processCheckpointTimer = setTimeout(this.pendingProcessCheckpoint, this.attemptedProcessCheckpoint ? 1000 : 0);
+    this.processCheckpointTimer.unref();
+  }
+  private flushProcessCheckpoint() {
+    clearTimeout(this.processCheckpointTimer);
+    this.pendingProcessCheckpoint?.();
+  }
   setHostContext(input: HostContextInput) {
     if(this.terminalConfirmed)return Promise.resolve({state:'stale' as const});
     const { captured, bytes } = this.capture(input);
@@ -329,8 +395,23 @@ export class RuntimeStorage {
   health() { return this.queue.health(); }
   isTerminalCommitted() { return this.terminalConfirmed; }
   /** External lifecycle only; never await from inside an event handler. */
-  async drain() { this.flushDeltas();await this.ready; await this.queue.drain(); }
+  async drain(options?: { flushProcessCheckpoint: true }) {
+    this.flushDeltas();
+    await this.ready;
+    await this.queue.drain();
+    if (options?.flushProcessCheckpoint) {
+      await this.processCheckpointWrite;
+      if (this.pendingProcessCheckpoint) {
+        this.flushProcessCheckpoint();
+        await this.queue.drain();
+        await this.processCheckpointWrite;
+      }
+    }
+  }
   async close() {
+    clearTimeout(this.processCheckpointTimer);
+    this.processCheckpointTimer = undefined;
+    this.pendingProcessCheckpoint = undefined;
     this.flushDeltas();
     try { await this.queue.close(); await this.ready; }
     finally {

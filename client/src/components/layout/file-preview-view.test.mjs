@@ -4,7 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { getFilePreviewView, markdownHeadingIds, resolveMarkdownReference } from './file-preview-view.ts';
+import { getFilePreviewView, markdownHeadingIds, markdownLineAtViewport, markdownLineTarget, resolveMarkdownReference } from './file-preview-view.ts';
 
 const tab = (overrides = {}) => ({ id: 'a', title: 'readme.md', content: '', language: 'md', ...overrides });
 
@@ -13,6 +13,49 @@ test('Markdown defaults to reading and remembers explicit source or Git views', 
   assert.equal(getFilePreviewView(tab({ previewView: 'source' })), 'source');
   assert.equal(getFilePreviewView(tab({ previewView: 'git-diff' })), 'git-diff');
   assert.equal(getFilePreviewView(tab({ language: 'markdown' })), 'preview');
+});
+
+test('switching from Markdown preview reads the line at the top of the visible content', () => {
+  const block = (line, top, bottom, contains = () => false) => ({
+    dataset: { previewSourceLine: String(line) },
+    getBoundingClientRect: () => ({ top, bottom }),
+    contains,
+  });
+  const firstQuoteParagraph = block(4, 40, 68);
+  const secondQuoteParagraph = block(8, 75, 100);
+  const blocks = [
+    block(1, 15, 30),
+    block(3, 35, 110, (element) => element === firstQuoteParagraph || element === secondQuoteParagraph),
+    firstQuoteParagraph,
+    secondQuoteParagraph,
+    block(10, 115, 115),
+    block(12, 125, 150),
+  ];
+  const lineAt = (top) => markdownLineAtViewport({ getBoundingClientRect: () => ({ top }), querySelectorAll: () => blocks });
+  assert.equal(lineAt(0), 1);
+  assert.equal(lineAt(55), 4);
+  assert.equal(lineAt(70), 8);
+  assert.equal(lineAt(90), 8);
+  assert.equal(lineAt(116), 12);
+  assert.equal(lineAt(160), 12);
+});
+
+test('switching views inside a long Markdown code block keeps the visible code line', (t) => {
+  const savedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ lineHeight: '20px' });
+  t.after(() => { globalThis.getComputedStyle = savedStyle; });
+  const code = { getBoundingClientRect: () => ({ top: 60, height: 600 }) };
+  const block = {
+    dataset: { previewSourceLine: '10', previewCodeFirstLine: '11' },
+    getBoundingClientRect: () => ({ top: 50, bottom: 680 }),
+    querySelector: () => code,
+  };
+  const lineAt = (top) => markdownLineAtViewport({ getBoundingClientRect: () => ({ top }), querySelectorAll: () => [block] });
+  assert.equal(lineAt(55), 10);
+  assert.equal(lineAt(305), 23);
+  assert.equal(lineAt(670), 40);
+  assert.deepEqual(markdownLineTarget(block, 23), { node: code, offset: 240, height: 20 });
+  assert.deepEqual(markdownLineTarget(block, 41), { node: code, offset: 580, height: 20 });
 });
 
 test('HTML legacy preferences remain compatible, and non-text results cannot retain Git mode', () => {

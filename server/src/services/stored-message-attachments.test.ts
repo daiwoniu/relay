@@ -12,6 +12,7 @@ import { UploadPromoter } from '../uploads/upload-promoter.js';
 import { FileAccessGrants } from '../file-access.js';
 import { hashSessionToken } from '../auth/session.js';
 import { StoredMessageAttachments } from './stored-message-attachments.js';
+import { buildFollowupBatch } from './followup-batch.js';
 async function setup(){
   const f=fixture(),root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'relay-native-attachments-'))),user=randomUUID(),project=randomUUID(),session=randomUUID(),message=randomUUID();
   const hash=hashSessionToken('synthetic-attachments');
@@ -42,5 +43,35 @@ test('host files require the same user grant and valid grants are consumed after
     await assert.rejects(h.service.prepare(h.actor,h.project,h.message,[descriptor]),{code:'FORBIDDEN'});
     const accessToken=h.grants.grant(host,h.user);const result=await h.service.prepare(h.actor,h.project,h.message,[{...descriptor,accessToken}]);
     assert.equal(result[0]!.path,host);assert.equal(h.grants.allows(host,accessToken,h.user),false);
+  }finally{await h.close();}
+});
+test('merged followups validate each upload under its original message id',async()=>{
+  const h=await setup();try{
+    h.f.mutate(`INSERT INTO sessions(id,project_id,owner_user_id,engine,engine_bound,status)
+      VALUES('${h.session}','${h.project}','${h.user}','codex',1,'completed')`);
+    const originals=[h.message,randomUUID()];
+    for(const [index,messageId] of originals.entries()){
+      async function* body(){yield Buffer.from('file');}
+      const draft=await new ProjectUploadStore().writeUpload({projectPath:h.root,projectId:h.project,userId:h.user,messageId,uploadId:randomUUID(),name:`file-${index}.txt`,mimeType:'text/plain',declaredSize:4,body:body()});
+      const attachments=await h.service.prepare(h.actor,h.project,messageId,[draft]);
+      const submitted=await h.port.execute({...markRead(),operationId:`submit:${messageId}`,principal:h.actor,command:{name:'followup.submit',input:{sessionId:h.session,messageId,attachments,content:`part ${index}`,origin:null,replyToAsyncQuestionId:null}}});
+      assert.equal(submitted.state,'committed');
+      const held=await h.port.execute({...markRead(),operationId:`hold:${messageId}`,principal:{kind:'system',purpose:'maintenance'},command:{name:'followup.transition',input:{sessionId:h.session,id:messageId,from:'received',to:'queued',errorCode:null}}});
+      assert.equal(held.state,'committed');
+    }
+    const scope={kind:'system',purpose:'scheduler'} as const;
+    const {records}=await h.port.readFollowupState({principal:scope,sessionId:h.session});
+    const batch=buildFollowupBatch(records);assert.ok(batch);
+    const queued=await h.port.execute({...markRead(),operationId:'combined-upload',principal:scope,command:{name:'turn.enqueue',input:{
+      sessionId:h.session,attemptId:randomUUID(),messageId:h.message,engineId:'codex',resourceKey:'codex:default',content:batch.content,metadata:batch.metadata,
+      expectedPreferencesRevision:0,origin:{kind:'followup',followupId:h.message,additionalIds:originals.slice(1)},
+    }}});
+    assert.equal(queued.state,'committed');
+    const selected=await h.port.execute({...markRead(),operationId:'combined-claim',principal:scope,command:{name:'queue.claim',input:{resourceKey:'codex:default',claimToken:randomUUID()}}});
+    assert.equal(selected.state,'committed');if(selected.state!=='committed'||!selected.value)throw Error('missing claim');
+    const payload=await h.port.readClaimedTurn({principal:scope,claim:selected.value});assert.ok(payload);
+    const content=await h.service.prepareEngineInput(selected.value,payload,new AbortController().signal);
+    assert.ok(content.startsWith('part 0\n\npart 1'));
+    for(const [index,messageId] of originals.entries())assert.ok(content.includes(path.join(messageId,`file-${index}.txt`)));
   }finally{await h.close();}
 });

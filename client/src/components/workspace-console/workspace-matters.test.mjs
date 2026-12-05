@@ -54,7 +54,7 @@ test('verified standalone defects share one card with their delivery across pers
 });
 
 test('handed-off standalone defect appears once in completed history and once in open flow tracking',()=>{
- const native={workItemId:'7174371958',title:'裁判文书单案主体人工还原',typeKey:'issue',typeName:'缺陷',linkedStoryIds:[],nativeCompleted:false,statusName:'已修复，待验收',actionability:'state_responsibility',updatedAt:'2026-11-20T11:13:24Z',currentNodes:[],personalSubtasks:[],reasons:[],localTaskIds:['delivery']};
+ const native={workItemId:'7174371958',title:'裁判文书单案主体人工还原',typeKey:'issue',typeName:'缺陷',linkedStoryIds:[],nativeCompleted:false,statusName:'已修复，待验收',actionability:'state_responsibility',updatedAt:'2026-11-20T11:13:30.647Z',currentNodes:[],personalSubtasks:[],reasons:[],localTaskIds:['delivery']};
  const parent={...native,myNodes:[],mySubtasks:[],currentNodeNames:[],flowFinished:false,participated:true};
  const delivery={...local('delivery',[native.workItemId]).task,completedAt:'2026-11-20T11:13:30Z'};
  const source={...report,items:[native],workbenchItems:[parent],localAssociated:[]};
@@ -65,12 +65,17 @@ test('handed-off standalone defect appears once in completed history and once in
  const tracked=trackingItemsForMatters(source,[delivery],cards);
  assert.equal(tracked.length,1);assert.equal(tracked[0].kind,'project');assert.equal(tracked[0].item.workItemId,native.workItemId);
  assert.equal(tracked[0].item.statusName,'已修复，待验收');assert.equal(trackedParticipationLabel(tracked[0],[delivery]),'本轮已完成');
+ const later={...source,items:[{...native,updatedAt:'2026-11-22T11:14:00Z'}]};
+ assert.equal(workbenchTaskLanes(cardsFor(later)).completed.length,1);
+ assert.equal(workbenchTaskLanes(cardsFor(later)).unstarted.length,0);
  assert.equal(trackingItemsForMatters(source,[],cards).length,0,'completion requires the matching ledger evidence');
  for(const change of [{statusName:'重新打开',updatedAt:'2026-11-20T11:14:00Z'},{nativeCompleted:true}]){
    const changed={...source,items:[{...native,...change}],workbenchItems:[{...parent,...change,flowFinished:change.nativeCompleted===true}]};
    assert.equal(trackingItemsForMatters(changed,[delivery],cardsFor(changed)).length,0);
  }
  assert.equal(trackingItemsForMatters({...source,workbenchItems:[{...parent,participated:false}]},[delivery],cards).length,0);
+ const closedWithoutParent={...source,items:[{...native,nativeCompleted:true}],workbenchItems:[]};
+ assert.equal(trackingItemsForMatters(closedWithoutParent,[delivery],cardsFor(closedWithoutParent)).length,0);
  assert.equal(native.nativeCompleted,false,'tracking must not close the Feishu defect');
 });
 test('a current rollout remains pending after all defects and deliveries completed',()=>{

@@ -1,5 +1,5 @@
 import { TextDecoder } from 'node:util';
-import { open } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import {
   ArchivePreviewDtoSchema,
   PdfDocumentPreviewDtoSchema,
@@ -15,10 +15,11 @@ export const MAX_TEXT_HEAD_BYTES = 64 * 1024;
 export const MAX_TEXT_HEAD_LINES = 100;
 export const MAX_IMAGE_PREVIEW_SIZE = 5 * 1024 * 1024; // 5MB
 export const MAX_COMPRESSIBLE_IMAGE_SIZE = 20 * 1024 * 1024; // 20MB
+export const MAX_TEXT_PREVIEW_RESPONSE_SIZE = 30 * 1024 * 1024;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 /** Reserve room for the response envelope below the file Worker's 32 MiB ceiling. */
-export function fitsTextPreviewResponse(content: string, maxBytes = 30 * 1024 * 1024): boolean {
+export function fitsTextPreviewResponse(content: string, maxBytes = MAX_TEXT_PREVIEW_RESPONSE_SIZE): boolean {
   const sourceBytes = Buffer.byteLength(content, 'utf8');
   let encodedBytes = sourceBytes + 2;
   if (encodedBytes > maxBytes) return false;
@@ -71,6 +72,21 @@ export async function readTextPreviewHead(filePath: string): Promise<string | nu
     }
     return content;
   } finally { await file.close(); }
+}
+
+export async function readTextFilePreview(filePath: string, size: number, language: string, exceedsInlineSize: boolean, local: boolean) {
+  const source = { type: 'text-preview-source', language };
+  let truncationReason: 'file-size' | 'output-size' | undefined = exceedsInlineSize ? 'file-size' : undefined;
+  let content = exceedsInlineSize ? await readTextPreviewHead(filePath) : decodeTextPreview(await readFile(filePath));
+  if (content === null) return null;
+  if (exceedsInlineSize && local) return source;
+  if (!exceedsInlineSize && !fitsTextPreviewResponse(content)) {
+    if (local) return source;
+    truncationReason = 'output-size';
+    content = await readTextPreviewHead(filePath);
+    if (content === null) return null;
+  }
+  return { type: 'text', content, language, size, ...(truncationReason ? { truncated: true, truncationReason } : {}) };
 }
 
 export function isImageFile(filePath: string): boolean {

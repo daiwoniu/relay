@@ -19,8 +19,8 @@ import { feishuExecutionId, feishuExecutionResource } from '../integrations/feis
 const key='codex:default',system={kind:'system',purpose:'scheduler'} as const;
 const feishuKey = feishuExecutionResource('codex');
 const gate=()=>{let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return{promise,resolve};};
-async function until(check:()=>boolean){for(let i=0;i<200&&!check();i++)await new Promise<void>(r=>setTimeout(r,5));assert.ok(check(),'mock stage timed out');}
-async function setup(nativeHost=false,acknowledge=true,auto=false,onRuntimeChanged?:()=>Promise<void>){
+async function until(check:()=>boolean,attempts=200){for(let i=0;i<attempts&&!check();i++)await new Promise<void>(r=>setTimeout(r,5));assert.ok(check(),'mock stage timed out');}
+async function setup(nativeHost=false,acknowledge=true,auto=false,onRuntimeChanged?:()=>Promise<void>,resumable=false){
   const f=fixture();f.mutate('DELETE FROM engine_resource_leases');
   const port=await StorageWorkerClient.open({filename:f.filename,storeId:'store',generation:1,initialize:true,defaultConcurrency:{[key]:1,[feishuKey]:1}});
   let nextTurn=0,modelCalls=0,available=true,readyId='external',closeOnConnect=false,modelGate:ReturnType<typeof gate>|undefined,publishGate:ReturnType<typeof gate>|undefined;
@@ -31,6 +31,8 @@ async function setup(nativeHost=false,acknowledge=true,auto=false,onRuntimeChang
   const streamEvents:any[]=[];
   class MockConnection {
     responses:unknown[]=[];
+    steerCalls=0;
+    steerReply?:Promise<void>;
     sentPreferences: unknown[]=[];
     inputs:string[]=[];closed=false;closes=0;lastTurn='';sequence=0;ready:Promise<void>;
     constructor(readonly options:EngineConnectionOptions){const id=readyId;this.ready=Promise.resolve().then(async()=>{await options.onSessionReady(id);});void this.ready.catch(()=>{});}
@@ -41,10 +43,11 @@ async function setup(nativeHost=false,acknowledge=true,auto=false,onRuntimeChang
       this.emit({type:'turn_start',turnId:this.lastTurn},this.lastTurn);if(acknowledge)this.options.onInputAccepted?.(this.lastTurn,content);})
       .catch(()=>this.emit({type:'error',diagnostic:{code:'CODEX_SESSION_FAILED',phase:'connect',retryable:false,userMessage:'synthetic failure'}}));}
     finish(turn=this.lastTurn){this.emit({type:'message_complete',turnId:turn,content:`result:${turn}`},turn);}
+    async steer(){this.steerCalls++;await this.steerReply;return 'accepted' as const;}
     cancel(){cancelCalls++;return(cancelGate?.promise??Promise.resolve()).then(()=>{if(cancelFails)throw Error('synthetic unknown cancel');});}respondToInteraction(id:string|number,response:unknown){this.responses.push({id,response});}
     close(){if(this.closed)return;this.closed=true;this.closes++;this.options.onClosed();}
   }
-  const registry=new EngineRegistry([{id:'codex',...(auto?{interactions:{normalize:(request:any)=>({id:'interaction:1',requestId:request.requestId,kind:'command',snapshot:{title:'synthetic'},availableActions:['accept_once','decline'],autoApprovable:true}),buildResponse:(_request:any,command:any)=>({decision:command.action})}}:{}),availability:{getCurrent:()=>({available,code:available?'AVAILABLE':'UNAVAILABLE'})},runtime:{connect:(options:EngineConnectionOptions)=>{
+  const registry=new EngineRegistry([{id:'codex',...(resumable?{recovery:{restartMode:'resume'}}:{}),...(auto?{interactions:{normalize:(request:any)=>({id:'interaction:1',requestId:request.requestId,kind:'command',snapshot:{title:'synthetic'},availableActions:['accept_once','decline'],autoApprovable:true}),buildResponse:(_request:any,command:any)=>({decision:command.action})}}:{}),availability:{getCurrent:()=>({available,code:available?'AVAILABLE':'UNAVAILABLE'})},runtime:{connect:(options:EngineConnectionOptions)=>{
     const connection=new MockConnection(options);raw.push(connection);if(closeOnConnect)connection.close();return connection;
   }}} as unknown as EngineAdapter]);
   const runtimes=new Map<string,SessionRuntime>();
@@ -80,6 +83,27 @@ async function setup(nativeHost=false,acknowledge=true,auto=false,onRuntimeChang
     models:(value:ReturnType<typeof gate>|undefined)=>{modelGate=value;},publication:(value:ReturnType<typeof gate>|undefined)=>{publishGate=value;},ready:(id:string)=>{readyId=id;},immediateClose:()=>{closeOnConnect=true;},
     cleanup:async()=>{modelGate?.resolve();publishGate?.resolve();cancelGate?.resolve();await scheduler.close();for(const connection of raw)connection.close();await port.close();f.cleanup();}};
 }
+
+test('a terminal event observed before steer leaves the followup eligible for normal queuing',async()=>{
+  const h=await setup();
+  const reply=gate();
+  try {
+    await h.enqueue(1);
+    await h.scheduler.drain(key);
+    await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-1');
+    const connection=h.runtimes.get('draft')!.engineConnection!;
+    const input={content:'followup',messageId:'next',expectedTurnId:'turn-1'};
+    h.raw[0]!.steerReply=reply.promise;
+    const submitted=connection.steer!(input);
+    h.raw[0]!.finish();
+    assert.equal(await connection.steer!(input),'turn_changed');
+    await until(()=>h.terminals.includes('attempt-1'));
+    reply.resolve();
+    assert.equal(await submitted,'accepted');
+    assert.equal(await connection.steer!(input),'turn_changed');
+    assert.equal(h.raw[0]!.steerCalls,1);
+  } finally { reply.resolve();await h.cleanup(); }
+});
 
 test('a Feishu handoff supplies history on the first engine turn without altering the saved user message',async()=>{
   const h=await setup();try{
@@ -238,9 +262,20 @@ test('actual Native connection projects stream and merged tools before saving th
     await until(()=>h.streamEvents.some(e=>e.type==='item_complete'));
     assert.equal(h.runtimes.get('draft')!.currentContent,'progress');
     assert.equal(h.streamEvents[0].type,'turn_start');
+    await until(()=>h.f.scalar("SELECT count(*) FROM turn_process_checkpoints WHERE attempt_id='attempt-1'")===1);
+    assert.equal(h.f.scalar("SELECT count(*) FROM messages WHERE session_id='draft' AND role='assistant'"),0);
+    h.raw[0]!.emit({type:'delta',itemId:'narrative',phase:'commentary',content:' continues'},'turn-1');
+    await until(()=>String(h.f.scalar("SELECT snapshot_json FROM turn_process_checkpoints WHERE attempt_id='attempt-1'")).includes('progress continues'),500);
+    assert.equal(h.f.scalar("SELECT count(*) FROM turn_process_checkpoints WHERE attempt_id='attempt-1'"),1);
+    assert.equal(h.f.scalar("SELECT count(*) FROM _relay_storage_operations WHERE command_name='turn.checkpointProcess'"),0);
+    h.raw[0]!.emit({type:'delta',itemId:'answer-1',phase:'final_answer',content:'result:'},'turn-1');
+    h.raw[0]!.emit({type:'delta',itemId:'answer-2',phase:'final_answer',content:'turn-1'},'turn-1');
     await h.finish(1);
     const saved=String(h.f.scalar("SELECT items FROM messages WHERE id='result-attempt-1'"));
     assert.match(saved,/echo test/);assert.match(saved,/test/);
+    assert.equal(h.f.scalar("SELECT count(*) FROM turn_process_checkpoints WHERE attempt_id='attempt-1'"),0);
+    const timeline = JSON.parse(String(h.f.scalar("SELECT json_extract(metadata,'$.processTimeline') FROM messages WHERE id='result-attempt-1'")));
+    assert.deepEqual(timeline.map((entry: {itemId: string})=>entry.itemId),['narrative','tool']);
     const before=h.streamEvents.length;h.raw[0]!.emit({type:'delta',itemId:'old',content:'late'},'turn-1');
     await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(h.streamEvents.length,before);
     assert.deepEqual(h.failures,[]);
@@ -488,6 +523,38 @@ test('Native stop in flight must settle before the shared physical connection ca
     release.resolve();assert.deepEqual(await stopping,{state:'requested',confirmed:false});await next;
     await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-2');await h.finish(2);assert.equal(h.raw.length,1);assert.equal(h.cancelCalls(),1);
   }finally{release.resolve();await stop?.close();await h.cleanup();}
+});
+test('a confirmed Codex stop settles a failed event queue without reconnecting or blocking the next turn',async()=>{
+  const h=await setup(false,true,false,undefined,true),release=gate(),execute=h.port.execute.bind(h.port);
+  h.port.execute=(async(request:Parameters<typeof execute>[0])=>request.command.name==='turn.updateUsage'
+    ?{state:'rejected',operationId:request.operationId,code:'NOT_SUBMITTED'}:execute(request)) as typeof execute;
+  const stop=new StoredRuntimeStop(h.port,{storeId:'store',generation:1,assertExclusiveWriter:async()=>{},
+    getBinding:id=>h.pool.getBinding(id),onStopped:async(runtimeBinding,context)=>{
+      await context.finishTerminal({id:'stopped-first',turnId:runtimeBinding.runtime.currentTurnId!,content:'已停止',items:null,metadata:null,durationMs:null});
+    }});
+  try{
+    h.cancellation(release);
+    await h.enqueue(1);await h.scheduler.drain(key);
+    await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-1');
+    h.raw[0]!.emit({type:'token_usage',usage:{inputTokens:1,outputTokens:1,cachedInputTokens:0,reasoningOutputTokens:0,totalTokens:2,modelContextWindow:null}},'turn-1');
+    await until(()=>h.failures.length===1);
+    const storage=h.pool.getBinding('draft')!.events.storage;
+    assert.equal(storage.health().failed,true);
+    const stopping=stop.request({kind:'user',userId:'owner',authSessionHash:'auth-owner'},
+      {sessionId:'draft',expectedAttemptId:'attempt-1'},'stop-after-usage-failure');
+    await until(()=>h.cancelCalls()===1);
+    h.raw[0]!.emit({type:'error',diagnostic:{code:'CODEX_TURN_INTERRUPTED',phase:'send',retryable:false,userMessage:'Interrupted'}},'turn-1');
+    release.resolve();
+    assert.deepEqual(await stopping,{state:'requested',confirmed:true});
+    assert.equal(h.f.scalar("SELECT status FROM sessions WHERE id='draft'"),'stopped');
+    assert.equal(h.f.scalar("SELECT outcome FROM engine_terminal_decisions WHERE attempt_id='attempt-1'"),'stopped');
+    assert.equal(h.f.scalar("SELECT stopped FROM messages WHERE id='stopped-first'"),1);
+    assert.equal(h.f.scalar('SELECT count(*) FROM engine_resource_leases'),0);
+    await h.enqueue(2);await h.scheduler.drain(key);
+    await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-2');await h.finish(2);
+    assert.equal(h.raw.length,1);
+    assert.equal(h.cancelCalls(),1);
+  }finally{release.resolve();await stop.close();await h.cleanup();}
 });
 test('an uncertain physical cancel fences connection reuse after a natural terminal',async()=>{
   const h=await setup(),release=gate();let stop:StoredRuntimeStop|undefined;try{

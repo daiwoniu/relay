@@ -5,6 +5,7 @@ import type { CoreStoragePort } from '../storage/contracts.js';
 import { StorageContractError } from '../storage/command-boundary.js';
 import type { StoredFilesystem } from '../services/stored-filesystem.js';
 import { presentApiError } from '../contracts/index.js';
+import { isLocalFilePreviewRequest } from '../http-client-ip.js';
 export function createStoredFilesystemRouter(options:{port:CoreStoragePort;service:Pick<StoredFilesystem,'request'>}){
   const router=new Hono<RelayEnv>();router.use('*',createRequireStoredUserSession(options.port));
   for(const [method,paths] of [['GET',['/browse','/browse-files','/metadata','/git-diff','/read','/preview-pdf-source','/preview-spreadsheet-sheet','/preview-image-source']],['POST',['/directories','/authorize-file','/authorize-host-files','/revoke-file']]] as const){
@@ -16,7 +17,7 @@ export function createStoredFilesystemRouter(options:{port:CoreStoragePort;servi
           if(reader)try{while(true){const next=await reader.read();if(next.done)break;size+=next.value.byteLength;if(size>128*1024){await reader.cancel();throw new StorageContractError('PAYLOAD_TOO_LARGE');}chunks.push(next.value);}}finally{reader.releaseLock();}
           body=Buffer.concat(chunks).toString('utf8');
         }
-        const result=await options.service.request(c.get('relayStoragePrincipal')!,route+new URL(c.req.url).search,method,body);
+        const result=await options.service.request(c.get('relayStoragePrincipal')!,route+new URL(c.req.url).search,method,body,method==='GET'&&isLocalFilePreviewRequest(c));
         result.headers.set('Cache-Control','private, no-store');return result;
       }catch(error){
         const code=error instanceof StorageContractError?error.code:'STORAGE_UNAVAILABLE';

@@ -61,6 +61,7 @@ const KNOWN_CODES: Record<string, KnownGuidance> = {
   RESTART_RECOVERY_FAILED: guide('恢复重启前的任务失败。', '请打开原会话查看已保留的结果，必要时重新发送。'),
   CODEX_INIT_FAILED: guide('Codex 会话初始化失败，本条消息尚未正常开始处理。', '可以稍后重新发送；如果持续出现，请检查 Codex 状态。'),
   CODEBUDDY_AUTH_REQUIRED: guide('CodeBuddy 尚未登录，无法开始处理。', '请先完成 CodeBuddy 登录后重试。'),
+  CODEBUDDY_QUOTA_EXHAUSTED: guide('当前 CodeBuddy 账号没有可用积分。', '请查看 CodeBuddy 的「套餐与用量」，等积分恢复后再发送。'),
   CODEBUDDY_PROCESS_START_FAILED: guide('CodeBuddy 子进程启动失败。', '请检查 CodeBuddy 安装与配置后重试；如持续出现，请查看引擎维护面板。'),
   CODEBUDDY_PROCESS_EXITED: guide('CodeBuddy 子进程已退出，本轮任务中断。', '请确认引擎维护面板中的状态后重新发送。'),
   CODEBUDDY_PROTOCOL_ERROR: guide('与 CodeBuddy 的通信出现异常，消息未正常处理。', '请更新 CodeBuddy 或 Relay 后重试。'),

@@ -1,13 +1,77 @@
 import Tooltip from '../ui/Tooltip';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
+import { readInlineImagePreviewSource } from '../../api/filesystem';
+import { blobToDataUrl } from '../../utils/image-preview';
 import { useFilePreview } from '../messages/useFilePreview';
-import { markdownHeadingIds, markdownLinkedImages, resolveMarkdownReference } from './file-preview-view';
+import { markdownHeadingIds, markdownLinkedImages, markdownPreviewLine, resolveMarkdownReference } from './file-preview-view';
 
-export default function MarkdownFilePreview({ content, sourcePath }: { content: string; sourcePath: string }) {
+function MarkdownImage({ target, local, alt, fallback, loadLocalImage }: {
+  target: string;
+  local: boolean;
+  alt: string;
+  fallback: string;
+  loadLocalImage: (path: string) => Promise<string>;
+}) {
+  const [src, setSrc] = useState(local ? '' : target);
+  const placeholder = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    // Require a click for Windows network shares before the server touches the path.
+    if (!local || target.startsWith('//') || !placeholder.current) return;
+    let disposed = false;
+    const load = async () => {
+      if (disposed) return;
+      try {
+        const url = await loadLocalImage(target);
+        if (!disposed) setSrc(url);
+      } catch {
+        // Keep the file-opening fallback for missing files and permission prompts.
+      }
+    };
+    const observer = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer?.disconnect();
+      void load();
+    });
+    if (observer) observer.observe(placeholder.current);
+    else void load();
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+    };
+  }, [loadLocalImage, local, target]);
+
+  return src
+    ? <img src={src} alt={alt} loading={local ? 'eager' : 'lazy'} decoding="async" referrerPolicy="no-referrer" onError={() => setSrc('')} />
+    : <span ref={placeholder}>{fallback}</span>;
+}
+
+export default function MarkdownFilePreview({ content, sourcePath, line }: { content: string; sourcePath: string; line?: number }) {
   const openFile = useFilePreview();
+  const localImages = useMemo(() => {
+    const requests = new Map<string, Promise<string>>();
+    let controller: AbortController | undefined;
+    return {
+      load(path: string) {
+        const existing = requests.get(path);
+        if (existing) return existing;
+        controller ??= new AbortController();
+        const { signal } = controller;
+        const request = readInlineImagePreviewSource(path, { signal }).then((image) => blobToDataUrl(image, signal));
+        requests.set(path, request);
+        return request;
+      },
+      dispose() {
+        controller?.abort();
+        controller = undefined;
+        requests.clear();
+      },
+    };
+  }, [content, sourcePath]);
+  useEffect(() => localImages.dispose, [localImages]);
   const components = useMemo<Components>(() => {
     return {
       a: ({ href, children }) => {
@@ -24,15 +88,20 @@ export default function MarkdownFilePreview({ content, sourcePath }: { content: 
         }}>{children}</a>;
         return <a href={link.target} target="_blank" rel="noopener noreferrer">{children}</a>;
       },
-      // Local images use the same authorized file-opening flow; remote images do not load implicitly.
       img: ({ src, alt, node }) => {
-        if (node?.properties.dataPreviewLinkedImage) return <span className="preview-image-link">{alt || '图片链接'}</span>;
         const image = resolveMarkdownReference(sourcePath, src ?? '');
-        if (image.kind === 'file') return <Tooltip content={image.target} asChild><button type="button" className="md-link-file preview-file-link preview-image-link" onClick={() => void openFile(image.target)}>查看图片：{alt || image.target.split('/').pop()}</button></Tooltip>;
-        if (image.kind === 'external') return <a className="preview-image-link" href={image.target} target="_blank" rel="noopener noreferrer">查看图片：{alt || '外部图片'}</a>;
-        return <span>{alt || '图片不可用'}</span>;
+        const local = image.kind === 'file';
+        if (!local && (image.kind !== 'external' || !/^https?:\/\//i.test(image.target))) {
+          return <span>{alt || '图片不可用'}</span>;
+        }
+        const linked = Boolean(node?.properties.dataPreviewLinkedImage);
+        const label = alt || (local ? image.target.split('/').pop() : '外部图片') || '图片';
+        const preview = <MarkdownImage key={image.target} target={image.target} local={local} alt={linked ? label : alt ?? ''} fallback={linked ? label : `查看图片：${label}`} loadLocalImage={localImages.load} />;
+        if (linked) return preview;
+        if (local) return <Tooltip content={image.target} asChild><button type="button" aria-label={`查看图片：${label}`} className="md-link-file preview-file-link preview-image-link" onClick={() => void openFile(image.target)}>{preview}</button></Tooltip>;
+        return <a className="preview-image-link" aria-label={`查看图片：${label}`} href={image.target} target="_blank" rel="noopener noreferrer">{preview}</a>;
       },
     };
-  }, [openFile, sourcePath]);
-  return <article className="markdown-body workspace-preview-markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm, markdownHeadingIds, markdownLinkedImages]} rehypePlugins={[rehypeHighlight]} components={components} urlTransform={(url) => resolveMarkdownReference(sourcePath, url).kind === 'blocked' ? '' : url}>{content}</ReactMarkdown></article>;
+  }, [localImages, openFile, sourcePath]);
+  return <article className="markdown-body workspace-preview-markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm, markdownHeadingIds, markdownLinkedImages]} rehypePlugins={[rehypeHighlight, [markdownPreviewLine, line]]} components={components} urlTransform={(url) => resolveMarkdownReference(sourcePath, url).kind === 'blocked' ? '' : url}>{content}</ReactMarkdown></article>;
 }

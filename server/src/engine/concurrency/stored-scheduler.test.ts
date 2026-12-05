@@ -48,6 +48,27 @@ test('a former administrator cannot dispatch another owner\'s claimed turn after
   }finally{await p.cleanup();}
 });
 
+test('desktop browser dispatch is granted only to the owner of an administrator turn', async () => {
+  for (const [actor, owner, expected] of [['admin', 'admin', true], ['admin', 'owner', undefined], ['owner', 'owner', undefined]] as const) {
+    const p = await prepared();
+    try {
+      await p.enqueue('', actor);
+      if (actor !== owner) p.f.mutate("UPDATE sessions SET owner_user_id='owner' WHERE id='draft'");
+      let observed = false;
+      const service = p.make({ start: async (claim, context) => {
+        const payload = await p.port.readClaimedTurn({ principal, claim });
+        assert(payload);
+        assert.equal(payload.browserDesktopAllowed, expected);
+        await context.dispatch(() => { observed = true; });
+      } });
+      await service.drain(key);
+      assert.equal(observed, true);
+    } finally {
+      await p.cleanup();
+    }
+  }
+});
+
 test('unknown claim uses the exact receipt before dispatch and never repeats a submitted claim',async()=>{
   const p=await prepared();try{await p.enqueue();let claims=0,starts=0;const custom=proxy(p.port,{execute:async(request)=>{
     const result=await p.port.execute<CoreCommandName>(request);if(request.command.name==='queue.claim'){claims++;if(claims===1)return{state:'unknown',operationId:request.operationId,cause:'transport',recovery:'lookup'};}return result;

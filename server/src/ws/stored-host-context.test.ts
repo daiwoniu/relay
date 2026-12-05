@@ -8,7 +8,7 @@ import { RELAY_HOST_CONTEXT_VERSION } from '../engine/host-context.js';
 function harness(metadata: string|null=null, compactionCount=0) {
   const writes: unknown[]=[];let terminal=false;
   let response: unknown={state:'handled',value:{value:{updated:true}}};
-  const binding={session:{engineSessionId:'external',engineMetadata:metadata,contextCompactionCount:compactionCount} as StoredClaimedTurn['session'],
+  const binding={session:{ownerUserId:'owner',engineSessionId:'external',engineMetadata:metadata,contextCompactionCount:compactionCount} as StoredClaimedTurn['session'],
     events:{storage:{isTerminalCommitted:()=>terminal,setHostContext:(input:unknown)=>{writes.push(input);return Promise.resolve(response);}}} as unknown as StoredRuntimeEvents};
   let current:typeof binding|null=binding;
   const proxy=createStoredHostContext(()=>current,()=>true);
@@ -18,7 +18,7 @@ const marker=(id='external',count=0,version=RELAY_HOST_CONTEXT_VERSION)=>JSON.st
 
 test('Native send scopes only trust markers matching version, session and compaction count',()=>{
   assert.equal(harness(marker()).proxy.capture!().delivered,true);
-  for(const metadata of [null,'broken','[]',marker('other'),marker('external',1),marker('external',0,99)])
+  for(const metadata of [null,'broken','[]',marker('other'),marker('external',1),marker('external',0,1),marker('external',0,2),marker('external',0,3),marker('external',0,99)])
     assert.equal(harness(metadata).proxy.capture!().delivered,false);
 });
 test('captured callbacks cannot acquire a later binding or write after terminal',async()=>{

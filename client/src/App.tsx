@@ -22,6 +22,7 @@ const WorkspaceConsolePage = lazy(() => import('./components/workspace-console/W
 const FeishuImAdminPage = lazy(() => import('./components/feishu-im/FeishuImAdminPage'));
 const PageHostingPage = lazy(() => import('./components/page-hosting/PageHostingPage'));
 const AnalyticsPage = lazy(() => import('./components/analytics/AnalyticsPage'));
+const AiUsagePage = lazy(() => import('./components/ai-usage/AiUsagePage'));
 
 const pageElements = {
   tools: <ToolsPage />,
@@ -34,6 +35,7 @@ const pageElements = {
   ),
   news_admin: <NewsAdminPage />,
   analytics_admin: <AnalyticsPage />,
+  ai_usage_admin: <AiUsagePage />,
   feishu_bots: <FeishuImAdminPage />,
   chat: <ChatView />,
   page_hosting_admin: <PageHostingPage />,

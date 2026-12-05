@@ -102,7 +102,13 @@ export class StoredFrontendCommands {
   async failed(client:FrontendClient,command:Partial<FrontendCommand>|undefined,error:unknown){
     const code=error instanceof StorageContractError?error.code:'STORAGE_UNAVAILABLE';
     const sessionId=command?.type==='cancel'?command.sessionId??client.activeSubscriptionSessionId:command&&'sessionId'in command?command.sessionId:null;
-    const message=code==='FORBIDDEN'?'当前操作不可用':code==='CONFLICT'?'状态已变化，请刷新后核对':command?.type==='cancel'?'停止结果暂时无法确认，请刷新状态核对':'操作未能完成，请刷新状态核对';
+    const message=code==='FORBIDDEN'?'当前操作不可用'
+      :code==='CONFLICT'?'状态已变化，请刷新后核对'
+      :code==='PAYLOAD_TOO_LARGE'&&command?.type==='send'?'消息或待发队列太大，请减少内容后重试'
+      :command?.type==='resume_followups'
+        ? code==='STORAGE_UNAVAILABLE'?'暂时无法确认是否已继续发送，请核对待发消息':'未能继续发送，待发消息已保留'
+      :command?.type==='cancel'?'停止结果暂时无法确认，请刷新状态核对'
+      :'操作未能完成，请刷新状态核对';
     await this.options.graph.hub.send(client,{type:'error',protocolVersion:RELAY_PROTOCOL_VERSION,code:command?.type==='cancel'?`TURN_CANCEL_${code}`:code,message,
       ...(command?{commandType:command.type}:{}),
       ...(sessionId?{sessionId}:{}),...(command&&'messageId'in command&&command.messageId?{messageId:command.messageId}:{})});

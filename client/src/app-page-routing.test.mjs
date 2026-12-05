@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter, Outlet, useRoutes } from 'react-router-dom';
+import { matchRoutes, MemoryRouter, Outlet, useRoutes } from 'react-router-dom';
 import { appPageRouteEntries, publicPageForPath } from '../../server/src/analytics/pages.ts';
 import { createPrivatePageRoutes, privatePageForPath } from './app-page-routing.ts';
 
@@ -38,4 +38,17 @@ test('公开页面用精确路径，分享的无效路径保留在公开分享�
 test('页面注册表内没有重复路径', () => {
   const paths = appPageRouteEntries.map(([, route]) => route.path);
   assert.equal(new Set(paths).size, paths.length);
+});
+
+test('AI 用量是管理员独立页面，共用页面统计路由', () => {
+  assert.equal(renderRoutes(adminRoutes, '/admin/ai-usage'), '<span>ai_usage_admin</span>');
+  assert.equal(privatePageForPath(adminRoutes, '/admin/ai-usage'), 'ai_usage_admin');
+  assert.equal(privatePageForPath(memberRoutes, '/admin/ai-usage'), 'unknown');
+});
+
+test('已下线的公众号路径没有页面路由或访问统计', () => {
+  assert.equal(matchRoutes(adminRoutes, '/admin/wechat'), null);
+  assert.equal(privatePageForPath(adminRoutes, '/admin/wechat'), 'unknown');
+  assert.equal(privatePageForPath(memberRoutes, '/admin/wechat'), 'unknown');
+  assert.equal(publicPageForPath('/admin/wechat'), undefined);
 });

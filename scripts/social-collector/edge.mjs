@@ -121,12 +121,14 @@ async function connect(url) {
   }
 }
 
-export async function withEdge({ edgePath, profile }, run) {
+export async function withEdge({ edgePath, profile, signal }, run) {
+  signal?.throwIfAborted();
   try {
     await access(join(profile, 'Local State'));
   } catch {
     throw new CollectionError('profile_missing', '没有找到已初始化的专用 Edge 配置。通过 --profile 指向已有配置。');
   }
+  signal?.throwIfAborted();
   const child = spawn(edgePath, [
     `--user-data-dir=${profile}`, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     '--headless=new', '--no-first-run', '--window-size=1280,800', 'about:blank',
@@ -134,12 +136,19 @@ export async function withEdge({ edgePath, profile }, run) {
   child.on('error', () => {});
   let devTools;
   const onInterrupt = () => { void devTools?.call('Browser.close').catch(() => {}); };
+  const onAbort = () => {
+    if (devTools) devTools.disconnect();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   process.once('SIGINT', onInterrupt);
   try {
     devTools = await connect(await debuggerUrl(child));
     child.stderr.resume();
+    signal?.throwIfAborted();
     return await run(devTools);
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     process.removeListener('SIGINT', onInterrupt);
     if (devTools) {
       await Promise.race([devTools.call('Browser.close').catch(() => {}), sleep(3000, null, { ref: false })]);

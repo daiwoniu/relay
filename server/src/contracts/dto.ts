@@ -282,7 +282,7 @@ export const SessionDtoSchema = z.object({
     status: z.enum(['completed', 'failed', 'stopped', 'interrupted']),
     createdAt: z.number(), executionStage: z.enum(['accepted', 'started', 'responding']).optional(),
   }).strict().nullable().optional(),
-  pending_action_kind: z.enum(['approval', 'input', 'mixed']).nullable().optional(),
+  pending_action_kind: z.enum(['approval', 'input', 'desktop', 'mixed']).nullable().optional(),
   execution_stage: z.enum(['accepted', 'started', 'responding']).nullable().optional(),
   active_attempt_id: z.string().nullable().optional(),
   engine_preferences: EnginePreferencesDtoSchema,

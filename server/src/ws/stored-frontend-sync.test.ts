@@ -76,6 +76,24 @@ test('large generated images survive full sync, manual resync and runtime-only r
   }finally{await p.cleanup();}
 });
 
+test('a live refresh waits for the initial handshake to send the protocol and receipts',async()=>{
+  const p=await prepared(),entered=deferred(),release=deferred();try{
+    const a=await p.client(),original=p.port.readFrontendSync.bind(p.port);
+    let first=true;
+    p.port.readFrontendSync=async request=>{
+      if(first){first=false;entered.resolve();await release.promise;}
+      return original(request);
+    };
+    const connecting=p.sync.connect(a.c);
+    await entered.promise;
+    const refreshing=p.sync.refresh(a.c,true);
+    release.resolve();
+    assert.deepEqual(await Promise.all([connecting,refreshing]),[true,true]);
+    assert.equal(a.socket.messages.filter(event=>event.type==='protocol_info').length,1);
+    assert.equal(a.socket.messages[0]?.type,'protocol_info');
+    assert.equal(a.socket.messages.at(-1)?.live,true);
+  }finally{release.resolve();await p.cleanup();}
+});
 test('initial connection and reconnect restore receipts, terminal state, messages and owner followups without writes',async()=>{
   const p=await prepared();try{
     const first=await p.client();assert.equal(await p.sync.connect(first.c),true);
@@ -193,15 +211,24 @@ test('durable unanswered questions restore globally without a runtime and clear 
   }finally{await p.cleanup();}
 });
 
-test('ordinary questions enter live snapshots independently of automatic approval settings',async()=>{
+test('questions and desktop handoffs reach live and reconnect snapshots independently of automatic approval settings',async()=>{
   const p=await prepared();try{
     const a=await p.client();await p.sync.connect(a.c);
     const runtime=p.running();
-    runtime.turnItems=[{id:'question',type:'interaction',status:'in_progress',details:{interactionKind:'user_input',questions:[{id:'q',question:'确认需求？'}]}}];
+    runtime.turnItems=[
+      {id:'question',type:'interaction',status:'in_progress',details:{interactionKind:'user_input',questions:[{id:'q',question:'确认需求？'}]}},
+      {id:'desktop',type:'interaction',status:'in_progress',details:{interactionKind:'user_input',method:'relay/browser/handoff',title:'完成桌面操作',message:'在 Windows 输入框完成操作。'}},
+    ];
     runtime.pendingInteractions.set('question',{createdAt:2,connectionId:'live-connection',interaction:{kind:'user_input'}} as any);
+    runtime.pendingInteractions.set('desktop',{createdAt:3,connectionId:'live-connection',interaction:{kind:'user_input'}} as any);
     p.f.mutate(`INSERT INTO approval_trust_settings VALUES('trust-global','owner',NULL,'${session}','trusted',${Date.now()+600000},1,1)`);
     await p.sync.refresh(a.c,true);
-    const event=a.socket.messages.at(-1);assert.equal(event.live,true);assert.equal(event.approvals[0].kind,'user_input');assert.deepEqual(event.approvals[0].availableActions,[]);
+    const event=a.socket.messages.at(-1);assert.equal(event.live,true);assert.equal(event.approvals.length,2);
+    assert(event.approvals.every((item:{kind:string;availableActions:unknown[]})=>item.kind==='user_input'&&item.availableActions.length===0));
+
+    const phone=await p.client();await p.sync.connect(phone.c);
+    const snapshot=phone.socket.messages.find(message=>message.type==='pending_approvals_snapshot');
+    assert.equal(snapshot.approvals.find((item:{id:string})=>item.id==='desktop')?.summary,'在 Windows 输入框完成操作。');
     runtime.pendingInteractions.clear();await p.sync.refresh(a.c,true);assert.deepEqual(a.socket.messages.at(-1).approvals,[]);
   }finally{await p.cleanup();}
 });
@@ -327,6 +354,12 @@ test('native initialization guards scope, duplicate runtime IDs, disabled accoun
     await assert.rejects(p.port.readFrontendSync({...input,scope:'all'}),{code:'FORBIDDEN'});
     await assert.rejects(p.port.readFrontendSync({...input,runtimeSessionIds:[session,session]}),{code:'INVALID_ARGUMENT'});
     await assert.rejects(p.port.readFrontendSync({...input,runtimeSessionIds:Array.from({length:513},()=>randomUUID())}),{code:'INVALID_ARGUMENT'});
+    p.f.mutate(`WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<510)
+      INSERT INTO session_followups(id,session_id,user_id,content,state,created_at,updated_at)
+      SELECT 'done-'||n,'${session}','owner','sent','delivered',100+n,100+n FROM nums`);
+    const bounded=await p.port.readSessionSync({principal:principal(),sessionId:session,includeMessages:false});
+    assert.equal(bounded.followups?.length,500);
+    assert.equal(bounded.followups?.find(item=>item.id==='followup')?.state,'paused');
     p.f.mutate("UPDATE session_followups SET content=CAST(zeroblob(1048577) AS TEXT) WHERE id='followup'");
     await assert.rejects(p.port.readSessionSync({principal:principal(),sessionId:session,includeMessages:true}),{code:'PAYLOAD_TOO_LARGE'});
     assert.equal((await p.port.readSessionSync({principal:principal('other'),sessionId:session,includeMessages:true})).followups,null);

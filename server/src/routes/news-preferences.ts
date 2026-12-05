@@ -5,8 +5,7 @@ import { isAllowedOrigin } from '../security.js';
 import type { NewsRepository } from '../news/storage/news-repository.js';
 import type { NewsFilters, NewsItemInput } from '../news/types.js';
 import { PersonalNewsPreferencesSchema, matchesPersonalRule, personalDecision } from '../news/policy/personal-policy.js';
-import { matchesGlobalBlock } from '../news/policy/global-policy.js';
-import { matchesVisibleFilters, shardFilters } from '../news/policy/visible-filters.js';
+import { shardFilters, visibleNewsSources } from '../news/policy/visible-filters.js';
 import { publicItem } from './news-public.js';
 import { socialSourceNames, sourceIdsForRegion } from '../news/sources/social-platforms.js';
 
@@ -49,8 +48,7 @@ export function createNewsPreferencesRouter(options: {
       const page = await repo.list({ from: end - 2 * DAY_MS, to: end, limit: 50, cursor });
       for (const event of page.items) {
         sampled++;
-        const sources = event.sources.map((source) => ({ ...source, ...repo.getCorrection(source.id) }))
-          .filter((source) => !source.hidden && !matchesGlobalBlock(source, policy));
+        const sources = visibleNewsSources(event.sources, {}, policy, (id) => repo.getCorrection(id));
         for (const rule of rules) if (sources.some((source) => matchesPersonalRule(source, rule))) counts[rule.id]++;
       }
       if (!page.nextCursor) {
@@ -68,8 +66,14 @@ export function createNewsPreferencesRouter(options: {
   });
   router.put('/preferences', async (c) => {
     const parsed = PersonalNewsPreferencesSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: '关注规则无效' }, 400);
-    if (new Set(parsed.data.rules.map((rule) => rule.id)).size !== parsed.data.rules.length) return c.json({ error: '规则 ID 重复' }, 400);
+    if (!parsed.success) {
+      observeNews(options.observe,c,'save_preferences','rejected','news');
+      return c.json({ error: '关注规则无效' }, 400);
+    }
+    if (new Set(parsed.data.rules.map((rule) => rule.id)).size !== parsed.data.rules.length) {
+      observeNews(options.observe,c,'save_preferences','rejected','news');
+      return c.json({ error: '规则 ID 重复' }, 400);
+    }
     options.repository()!.saveUserPreferences((await actor(c)).userId, parsed.data);
     observeNews(options.observe,c,'save_preferences','success','news');
     return c.json(parsed.data);
@@ -105,8 +109,7 @@ export function createNewsPreferencesRouter(options: {
         const page = await repo.list({ from: start, to: end, limit: limit - visible.length, cursor: scanCursor, filters: shardFilters(filters) });
         version = page.version;
         for (const event of page.items) {
-          const sources = event.sources.map((source) => ({ ...source, ...repo.getCorrection(source.id) })).filter((source) => {
-            if (source.hidden || matchesGlobalBlock(source, policy) || !matchesVisibleFilters(source, filters)) return false;
+          const sources = visibleNewsSources(event.sources, filters, policy, (id) => repo.getCorrection(id)).filter((source) => {
             const decision = personalDecision(source, preferences);
             return !decision.muted && (view === 'all' || decision.followed);
           });

@@ -44,7 +44,13 @@ async function execute(task: DocumentPreviewTask): Promise<DocumentPreviewTaskRe
   const buffer = readStableFile(task);
   if (task.kind === 'archive') return parseArchivePreview(buffer);
   if (task.kind === 'pdf-metadata') return { ...(await inspectPdf(buffer, task.options?.maxItems)), size: buffer.length };
-  if (task.kind === 'pdf-source') return { type: 'pdf-source', ...(await createPdfPreview(buffer, Math.min(30 * 1024 * 1024, Math.max(10 * 1024 * 1024, (task.options?.maxFileSize ?? MAX_DOCUMENT_PREVIEW_SIZE) * 1.5)), task.options?.maxItems)) };
+  if (task.kind === 'pdf-source') {
+    const inputLimit = task.options?.maxFileSize ?? MAX_DOCUMENT_PREVIEW_SIZE;
+    const outputLimit = inputLimit === Infinity
+      ? Infinity
+      : Math.min(30 * 1024 * 1024, Math.max(10 * 1024 * 1024, inputLimit * 1.5));
+    return { type: 'pdf-source', ...(await createPdfPreview(buffer, outputLimit, task.options?.maxItems)) };
+  }
   if (task.kind === 'word') return { ...(await parseWordPreview(buffer, task.options?.maxItems)), size: buffer.length };
   const preview = await parseSpreadsheetPreview(buffer, task.sheetName, task.options?.maxRows, task.options?.maxColumns);
   return 'type' in preview ? { ...preview, size: buffer.length } : preview;

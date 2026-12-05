@@ -1,4 +1,5 @@
 import { formatDateTime } from '../../utils/date-display.ts';
+import { embeddedCodeSourceSelector } from '../messages/message-copy-text.ts';
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 
@@ -38,6 +39,10 @@ html[data-static-share-document]{height:auto!important;min-height:100%;overflow-
 export function prepareStaticShareRoot(root: HTMLElement, exportedAt = new Date()): void {
   root.querySelectorAll<HTMLElement>('[data-static-share-exported-at]').forEach(time => { time.textContent = formatDateTime(exportedAt, { seconds: true }); time.setAttribute('datetime', exportedAt.toISOString()); });
   root.querySelectorAll('[data-static-share-exclude], .process-timeline__collapse').forEach(element => element.remove());
+  root.querySelectorAll(embeddedCodeSourceSelector).forEach(details => {
+    details.querySelector('summary')?.remove();
+    details.replaceWith(...details.childNodes);
+  });
   const panels: Array<[string, string, string]> = [
     ['.changed-files-summary__toggle', '.changed-files-summary', '.changed-files-summary__content'],
     ['.process-timeline__trigger', '.process-timeline', '.process-timeline__panel'],

@@ -12,18 +12,21 @@ import ExpandCornersIcon from '../ui/ExpandCornersIcon';
 import Modal from '../ui/Modal';
 import FileTypeIcon from '../messages/FileTypeIcon';
 import PageHostingIcon from '../icons/PageHostingIcon';
+import { MenuIcon } from '../icons/MenuIcon';
 import ProgressiveCodePreview from './ProgressiveCodePreview';
 import { formatGitDiffHunkHeader } from './git-diff-hunk';
 import { readFileGitDiff, type FileGitDiffResult } from '../../api/filesystem';
 import PreviewState from './PreviewState';
 import ImageFilePreview from './ImageFilePreview';
-import { getFilePreviewView, isMarkdownPreview, supportsRenderedPreview, type FilePreviewView } from './file-preview-view';
+import { getFilePreviewView, isMarkdownPreview, markdownLineAtViewport, markdownLineTarget, supportsRenderedPreview, type FilePreviewView } from './file-preview-view';
 import { attachPreviewScrollRestoration, type PreviewScrollPosition } from './preview-scroll-restoration';
 import { revealPreviewTab } from './preview-tab-scroll';
 import { buildStandaloneHtmlPreview } from './html-preview-document';
+import type { HtmlPreviewImages } from './html-preview-images';
 import {
   buildCodePreviewMarkdown,
   buildPreviewLineNumbers,
+  hasPreviewLine,
   isLargeCodePreview,
   MAX_PREVIEW_LINE_NUMBERS,
 } from './file-preview-lines';
@@ -36,7 +39,6 @@ import {
 const PREVIEW_ACTION_ICON_PATHS: Record<string, string> = {
   refresh: 'M13 6a5.2 5.2 0 10.2 3M13 2.5V6H9.5',
   open: 'M9 2.5h4.5V7M13 3 7 9M6 3H3.5a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1H12a1 1 0 0 0 1-1V10',
-  scripts: 'M6 3.5 11 8l-5 4.5z',
   download: 'M8 2v8m0 0L5 7m3 3l3-3M3 13h10',
 };
 const PdfDocumentPreview = lazy(() => import('./PdfDocumentPreview'));
@@ -46,7 +48,39 @@ const ArchivePreview = lazy(() => import('./ArchivePreview'));
 const MediaFilePreview = lazy(() => import('./MediaFilePreview'));
 const MarkdownFilePreview = lazy(() => import('./MarkdownFilePreview'));
 
-type MobileInfo = 'force-access' | 'file-info' | null;
+function sourceLineAtViewport(viewport: HTMLElement): number | undefined {
+  const code = viewport.querySelector<HTMLElement>('.right-panel-code-frame > pre > code');
+  if (!code) return undefined;
+  const height = parseFloat(getComputedStyle(code).lineHeight);
+  if (!(height > 0)) return undefined;
+  const hiddenHeight = viewport.getBoundingClientRect().top - code.getBoundingClientRect().top;
+  return Math.max(1, 1 + Math.floor(hiddenHeight / height));
+}
+
+type PreviewLineLocation = { node: HTMLElement; offset: number; height?: number };
+
+function flashPreviewLocation(viewport: HTMLElement, indicator: HTMLElement, { node, offset, height }: PreviewLineLocation) {
+  const viewportBounds = viewport.getBoundingClientRect();
+  const bounds = node.getBoundingClientRect();
+  const top = bounds.top + offset - viewportBounds.top - viewport.clientTop;
+  const left = bounds.left - viewportBounds.left - viewport.clientLeft;
+  const visibleTop = Math.max(0, top);
+  const visibleLeft = Math.max(0, left);
+  const visibleHeight = Math.min(viewport.clientHeight, top + (height ?? bounds.height)) - visibleTop;
+  const visibleWidth = Math.min(viewport.clientWidth, left + bounds.width) - visibleLeft;
+  if (visibleHeight <= 0 || visibleWidth <= 0 || typeof indicator.animate !== 'function') return undefined;
+  const position = {
+    top: `${visibleTop + viewport.scrollTop}px`,
+    left: `${visibleLeft + viewport.scrollLeft}px`,
+    height: `${visibleHeight}px`,
+    width: `${visibleWidth}px`,
+  };
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const opacity = reducedMotion ? [1, 1, 0] : [1, 0.25, 0.85, 0];
+  return indicator.animate(opacity.map((value) => ({ ...position, opacity: value })), { duration: 1000 });
+}
+
+type MobileInfo = 'file-info' | null;
 
 interface FileMetadataContentProps {
   filePath: string;
@@ -125,10 +159,11 @@ interface RightPanelContentProps {
   rightPanelPinned: boolean;
   copiedPath: boolean;
   mobileInfo: MobileInfo;
-  forceLoadingTabId: string | null;
   compressingTabId: string | null;
   downloading?: boolean;
   isHtmlPreview: boolean;
+  htmlPreviewImages?: HtmlPreviewImages;
+  htmlPreviewImagesPending: boolean;
   sandboxedHtmlDocument: string;
   htmlPreviewHeight: number;
   htmlIframeRef: RefObject<HTMLIFrameElement | null>;
@@ -141,12 +176,10 @@ interface RightPanelContentProps {
   setIsMaximized: Dispatch<SetStateAction<boolean>>;
   onCloseAllTabs: () => void;
   onCopyPath: (filePath: string) => void;
-  onForceAccess: (tab: RightPanelTab) => void;
   onDownload: (tab: RightPanelTab) => void;
   onCompressedPreview: (tab: RightPanelTab) => void;
-  onPreviewView: (mode: FilePreviewView) => void;
+  onPreviewView: (mode: FilePreviewView, previewLine?: RightPanelTab['previewLine']) => void;
   onRefresh: (tab: RightPanelTab) => void;
-  onRequestHtmlScripts: () => void;
   setMobileInfo: Dispatch<SetStateAction<MobileInfo>>;
 }
 
@@ -160,10 +193,11 @@ export default function RightPanelContent({
   rightPanelPinned,
   copiedPath,
   mobileInfo,
-  forceLoadingTabId,
   compressingTabId,
   downloading = false,
   isHtmlPreview,
+  htmlPreviewImages,
+  htmlPreviewImagesPending,
   sandboxedHtmlDocument,
   htmlPreviewHeight,
   htmlIframeRef,
@@ -176,12 +210,10 @@ export default function RightPanelContent({
   setIsMaximized,
   onCloseAllTabs,
   onCopyPath,
-  onForceAccess,
   onDownload,
   onCompressedPreview,
   onPreviewView,
   onRefresh,
-  onRequestHtmlScripts,
   setMobileInfo,
 }: RightPanelContentProps) {
   const { user } = useAuth();
@@ -190,6 +222,7 @@ export default function RightPanelContent({
   const contextRef = useRef<HTMLDivElement>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
   const pathMeasureRef = useRef<HTMLSpanElement>(null);
+  const pathShieldRef = useRef<HTMLSpanElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const extraActionsRef = useRef<HTMLDivElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
@@ -213,35 +246,33 @@ export default function RightPanelContent({
   }, [activeTab?.id, activeTab?.loading]);
   const previewView = activeTab ? getFilePreviewView(activeTab) : 'source';
   const largeCodePreview = Boolean(activeTab?.language && isLargeCodePreview(activeTab.contentSize));
-  const standaloneDocument = useMemo(() => (
-    isHtmlPreview && activeTab && !activeTab.loading && !activeTab.previewError && !activeTab.textPreviewTruncated
-      ? buildStandaloneHtmlPreview(activeTab.content, activeTab.title, activeTab.htmlPreviewScriptsEnabled === true)
-      : ''
-  ), [isHtmlPreview, activeTab?.content, activeTab?.title, activeTab?.loading, activeTab?.previewError, activeTab?.textPreviewTruncated, activeTab?.htmlPreviewScriptsEnabled]);
-  const [standalonePreview, setStandalonePreview] = useState({ document: '', url: '' });
-  useEffect(() => {
-    if (!standaloneDocument) return;
-    const url = URL.createObjectURL(new Blob([standaloneDocument], { type: 'text/html;charset=utf-8' }));
-    setStandalonePreview({ document: standaloneDocument, url });
-    return () => URL.revokeObjectURL(url);
-  }, [standaloneDocument]);
-  const standaloneUrl = standalonePreview.document === standaloneDocument ? standalonePreview.url : '';
-  const canAddHosting = user?.role==='admin' && /\.html?$/i.test(activeTab?.sourcePath||activeTab?.title||'') && !activeTab?.previewError && !activeTab?.forceAccessAvailable;
+  const canOpenStandalone = Boolean(
+    isHtmlPreview && activeTab && !activeTab.loading && !activeTab.previewError && !activeTab.textPreviewTruncated && !htmlPreviewImagesPending,
+  );
+  const standaloneUrlRef = useRef('');
+  useLayoutEffect(() => () => {
+    if (standaloneUrlRef.current) URL.revokeObjectURL(standaloneUrlRef.current);
+    standaloneUrlRef.current = '';
+  }, [activeTab?.id, activeTab?.content, activeTab?.title, canOpenStandalone, htmlPreviewImages]);
+  const externalPath = Boolean(activeTab?.fileAccessToken);
+  const canAddHosting = user?.role==='admin' && /\.html?$/i.test(activeTab?.sourcePath||activeTab?.title||'') && !activeTab?.previewError;
   const extraActions: ContextMenuItem[] = activeTab ? [
-    {id:'refresh',label:'刷新文件',onSelect:()=>onRefresh(activeTab)},
-    ...(standaloneUrl ? [{ id: 'open', label: '在新标签页打开 HTML', onSelect: () => {
+    {id:'refresh',label:'刷新文件',disabled:activeTab.loading,onSelect:()=>onRefresh(activeTab)},
+    ...(canOpenStandalone ? [{ id: 'open', label: '在新标签页打开 HTML', onSelect: () => {
       featureAction('file_preview', 'open_external', 'preview_toolbar');
-      window.open(standaloneUrl, '_blank', 'noopener,noreferrer');
+      if (!standaloneUrlRef.current) {
+        const html = buildStandaloneHtmlPreview(activeTab.content, activeTab.title, htmlPreviewImages);
+        standaloneUrlRef.current = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+      }
+      window.open(standaloneUrlRef.current, '_blank', 'noopener,noreferrer');
     } }] : []),
-    ...(standaloneUrl && largeCodePreview && !activeTab.htmlPreviewScriptsEnabled
-      ? [{ id: 'scripts', label: '启用 HTML 脚本', onSelect: onRequestHtmlScripts }]
-      : []),
-    ...(!activeTab.forceAccessAvailable?[{id:'download',label:downloading?'正在下载文件':'下载文件',disabled:downloading||activeTab.loading,onSelect:()=>onDownload(activeTab)}]:[]),
-    ...(canAddHosting?[{id:'hosting',label:'添加托管',onSelect:()=>{window.dispatchEvent(new CustomEvent('relay:open-page-hosting',{detail:{path:activeTab.sourcePath||activeTab.title}}));}}]:[]),
+    {id:'download',label:downloading?'正在下载文件':'下载文件',disabled:downloading||activeTab.loading,onSelect:()=>onDownload(activeTab)},
+    ...(canAddHosting?[{id:'hosting',label:'添加托管',disabled:activeTab.loading,onSelect:()=>{window.dispatchEvent(new CustomEvent('relay:open-page-hosting',{detail:{path:activeTab.sourcePath||activeTab.title}}));}}]:[]),
   ].map(action=>({...action,icon:action.id==='hosting'?<PageHostingIcon size={15}/>:<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d={PREVIEW_ACTION_ICON_PATHS[action.id]} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>})) : [];
   useLayoutEffect(() => {
     const row=contextRef.current, input=pathInputRef.current, text=pathMeasureRef.current;
     const actions=actionsRef.current, extra=extraActionsRef.current;
+    const shield=pathShieldRef.current;
     if(!row||!input||!text||!actions||!extra) return;
     const measure=()=>{
       const rowStyle=getComputedStyle(row), inputStyle=getComputedStyle(input);
@@ -249,7 +280,8 @@ export default function RightPanelContent({
       text.style.letterSpacing=inputStyle.letterSpacing;
       const pixels=(value:string)=>parseFloat(value)||0;
       const available=row.clientWidth-pixels(rowStyle.paddingLeft)-pixels(rowStyle.paddingRight);
-      const pathWidth=text.getBoundingClientRect().width+pixels(inputStyle.paddingLeft)+pixels(inputStyle.paddingRight)+pixels(inputStyle.borderLeftWidth)+pixels(inputStyle.borderRightWidth);
+      const shieldWidth=shield ? shield.getBoundingClientRect().width+pixels(getComputedStyle(shield).marginRight) : 0;
+      const pathWidth=shieldWidth+text.getBoundingClientRect().width+pixels(inputStyle.paddingLeft)+pixels(inputStyle.paddingRight)+pixels(inputStyle.borderLeftWidth)+pixels(inputStyle.borderRightWidth);
       // Always compare the full toolbar, even while extras are collapsed, to avoid resize oscillation.
       const moreWidth=moreButtonRef.current?.getBoundingClientRect().width;
       const fullActionsWidth=actions.getBoundingClientRect().width+(moreWidth===undefined?0:extra.getBoundingClientRect().width-moreWidth);
@@ -260,11 +292,12 @@ export default function RightPanelContent({
     measure();
     const resize=new ResizeObserver(measure);
     for(const element of [row,actions,extra,text])resize.observe(element);
+    if(shield)resize.observe(shield);
     const theme=new MutationObserver(measure);
     theme.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-text-scale','data-theme']});
     document.fonts?.addEventListener('loadingdone',measure);
     return()=>{resize.disconnect();theme.disconnect();document.fonts?.removeEventListener('loadingdone',measure);};
-  },[activeTab?.id,activeTab?.title,activeTab?.loading,activeTab?.forceAccessAvailable,settingsOpen,isMobile,standaloneUrl,canAddHosting]);
+  },[activeTab?.id,activeTab?.title,externalPath,settingsOpen,isMobile,canOpenStandalone,canAddHosting]);
   const codeMarkdown = useMemo(
     () => largeCodePreview ? '' : activeTab?.language ? buildCodePreviewMarkdown(activeTab.content, activeTab.language) : '',
     [activeTab?.content, activeTab?.language, largeCodePreview],
@@ -278,7 +311,7 @@ export default function RightPanelContent({
   useEffect(() => {
     setGitDiffResult(null);
     setGitDiffError(null);
-    if (!activeTab || activeTab.loading || activeTab.previewError || !activeTab.language || activeTab.forceAccessAvailable || activeTab.textPreviewTruncated) return;
+    if (!activeTab || activeTab.loading || activeTab.previewError || !activeTab.language || activeTab.textPreviewTruncated) return;
     const controller = new AbortController();
     const sourcePath = activeTab.sourcePath || activeTab.title;
     void readFileGitDiff(sourcePath, activeTab.fileAccessToken, { signal: controller.signal })
@@ -287,7 +320,7 @@ export default function RightPanelContent({
         if (!controller.signal.aborted) setGitDiffError({ tabId: activeTab.id, message: error instanceof Error ? error.message : '读取失败' });
       });
     return () => controller.abort();
-  }, [activeTab?.id, activeTab?.loading, activeTab?.previewError, activeTab?.language, activeTab?.forceAccessAvailable, activeTab?.textPreviewTruncated, activeTab?.fileAccessToken, activeTab?.sourcePath, activeTab?.title]);
+  }, [activeTab?.id, activeTab?.loading, activeTab?.previewError, activeTab?.language, activeTab?.textPreviewTruncated, activeTab?.fileAccessToken, activeTab?.sourcePath, activeTab?.title]);
   const gitDiff = gitDiffResult && gitDiffResult.tabId === activeTab?.id && gitDiffResult.result.changed ? gitDiffResult.result.diff : null;
   const showGitDiff = previewView === 'git-diff';
   const imageUrl = !showGitDiff && !activeTab?.previewError && activeTab?.isImage ? activeTab.imageUrl : undefined;
@@ -298,7 +331,40 @@ export default function RightPanelContent({
   }, [gitDiff]);
   const newFileDiff = gitDiff?.includes('\n--- /dev/null\n') ?? false;
   const renderedPreview = Boolean(activeTab && supportsRenderedPreview(activeTab));
-  const hasText = Boolean(activeTab?.language && !activeTab.previewError && !activeTab.forceAccessAvailable);
+  const markdownPreview = previewView === 'preview' && isMarkdownPreview(activeTab);
+  const requestedLine = activeTab?.previewLine;
+  const line = useMemo(
+    () => activeTab && requestedLine && hasPreviewLine(activeTab.content, requestedLine.number) ? requestedLine.number : undefined,
+    [activeTab?.content, requestedLine],
+  );
+  // Keep the position of each file/view, including while hidden or refreshing.
+  const scrollPositions = useRef(new Map<string, PreviewScrollPosition>());
+  const handledLineRequests = useRef({
+    source: new WeakMap<NonNullable<RightPanelTab['previewLine']>, number>(),
+    preview: new WeakMap<NonNullable<RightPanelTab['previewLine']>, number>(),
+  });
+  const consumedLineFlashes = useRef(new WeakSet<NonNullable<RightPanelTab['previewLine']>>());
+  const lineFlashRef = useRef<HTMLDivElement>(null);
+  const scrollKey = activeTab ? `${activeTab.id}:${previewView}` : null;
+  const selectView = (mode: FilePreviewView) => {
+    let request: RightPanelTab['previewLine'];
+    if (mode !== previewView && requestedLine?.flash) consumedLineFlashes.current.add(requestedLine);
+    const viewport = htmlPreviewScrollRef.current;
+    if (viewport && scrollKey && isMarkdownPreview(activeTab) && mode !== previewView && mode !== 'git-diff' && previewView !== 'git-diff') {
+      const handled = handledLineRequests.current[previewView];
+      // Keep the cited line when the reader switches views without scrolling away from it.
+      const aligned = requestedLine && handled.get(requestedLine) === viewport.scrollTop;
+      const readLine = previewView === 'source' ? sourceLineAtViewport : markdownLineAtViewport;
+      const number = aligned && line !== undefined ? line : readLine(viewport);
+      if (number !== undefined) {
+        request = { number };
+        handled.set(request, viewport.scrollTop);
+        scrollPositions.current.set(scrollKey, { top: viewport.scrollTop, left: viewport.scrollLeft });
+      }
+    }
+    onPreviewView(mode, request);
+  };
+  const hasText = Boolean(activeTab?.language && !activeTab.previewError);
   const modes: FilePreviewView[] = [
     ...(renderedPreview ? ['preview'] as const : []),
     'source',
@@ -309,7 +375,7 @@ export default function RightPanelContent({
       <div className="workspace-preview-modes" role="group" aria-label={isHtmlPreview ? 'HTML 预览模式' : '文件预览模式'}>
         {modes.map((mode) => {
           const disabled = mode === 'preview' && (largeCodePreview || activeTab?.textPreviewTruncated);
-          return <Tooltip key={mode} content="大文件或截断内容请使用源码视图" disabled={isMobile || !disabled} placement="bottom" className="workspace-preview-mode-hint"><button type="button" aria-pressed={previewView === mode} disabled={disabled} onClick={() => onPreviewView(mode)}>
+          return <Tooltip key={mode} content="大文件或截断内容请使用源码视图" disabled={isMobile || !disabled} placement="bottom" className="workspace-preview-mode-hint"><button type="button" aria-pressed={previewView === mode} disabled={disabled} onClick={() => selectView(mode)}>
             {mode === 'preview' ? (isHtmlPreview ? '可视化' : '预览') : mode === 'source' ? (renderedPreview ? '源码' : '内容') : 'Git 变更'}
           </button></Tooltip>;
         })}
@@ -317,9 +383,6 @@ export default function RightPanelContent({
     </div>
   ) : null;
 
-  // Keep the position of each file/view, including while hidden or refreshing.
-  const scrollPositions = useRef(new Map<string, PreviewScrollPosition>());
-  const scrollKey = activeTab ? `${activeTab.id}:${previewView}` : null;
   useLayoutEffect(() => {
     const element = htmlPreviewScrollRef.current;
     if (!element || !scrollKey || activeTab?.loading) return;
@@ -327,8 +390,57 @@ export default function RightPanelContent({
       element.scrollTo(0, 0);
       return;
     }
-    return attachPreviewScrollRestoration(element, scrollPositions.current.get(scrollKey), (position) => scrollPositions.current.set(scrollKey, position));
-  }, [scrollKey, activeTab?.loading, htmlPreviewScrollRef, showingImage]);
+    const savePosition = (position: PreviewScrollPosition) => scrollPositions.current.set(scrollKey, position);
+    const alignWith = (node: HTMLElement, offset = 0) => {
+      const nodeTop = node.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
+      return { top: Math.max(0, nodeTop + offset - element.clientHeight / 3), left: 0 };
+    };
+    const handled = previewView === 'git-diff' ? undefined : handledLineRequests.current[previewView];
+    const saveLinePosition = (position: PreviewScrollPosition) => {
+      if (requestedLine && handled && !handled.has(requestedLine)) handled.set(requestedLine, position.top);
+      savePosition(position);
+    };
+    const shouldFlash = requestedLine?.flash && !consumedLineFlashes.current.has(requestedLine);
+    if (line !== undefined && requestedLine && handled && (!handled.has(requestedLine) || shouldFlash)) {
+      const resolveLocation = (): PreviewLineLocation | undefined => {
+        if (markdownPreview && !activeTab?.previewError) {
+          const article = element.querySelector<HTMLElement>('.workspace-preview-markdown');
+          if (!article) return undefined;
+          const block = article.querySelector<HTMLElement>('[data-preview-line-target]') ?? article;
+          return markdownLineTarget(block, line);
+        }
+        if (previewView !== 'source') return undefined;
+        const code = element.querySelector<HTMLElement>('.right-panel-code-frame > pre > code');
+        if (!code) return undefined;
+        const height = parseFloat(getComputedStyle(code).lineHeight);
+        if (height > 0) return { node: code, offset: (line - 1) * height, height };
+      };
+      if (!activeTab?.previewError && (markdownPreview || (previewView === 'source' && activeTab?.language))) {
+        let animation: Animation | undefined;
+        let flashFrame: number | undefined;
+        let location: PreviewLineLocation | undefined;
+        const detach = attachPreviewScrollRestoration(element, () => {
+          location = resolveLocation();
+          if (location) return alignWith(location.node, location.offset);
+        }, saveLinePosition, {
+          isContentComplete: () => !largeCodePreview || Boolean(location?.node.hasAttribute('data-preview-complete')),
+          onRestored: () => {
+            if (!shouldFlash) return;
+            flashFrame = window.requestAnimationFrame(() => {
+              consumedLineFlashes.current.add(requestedLine);
+              if (location && lineFlashRef.current) animation = flashPreviewLocation(element, lineFlashRef.current, location);
+            });
+          },
+        });
+        return () => {
+          detach();
+          if (flashFrame !== undefined) window.cancelAnimationFrame(flashFrame);
+          animation?.cancel();
+        };
+      }
+    }
+    return attachPreviewScrollRestoration(element, scrollPositions.current.get(scrollKey), savePosition);
+  }, [scrollKey, activeTab?.loading, activeTab?.previewError, line, requestedLine, previewView, markdownPreview, largeCodePreview, htmlPreviewScrollRef, showingImage]);
   useEffect(() => {
     const ids = new Set(tabs.map((tab) => tab.id));
     for (const key of scrollPositions.current.keys()) {
@@ -429,14 +541,14 @@ export default function RightPanelContent({
       <div className="preview-settings-layout">
       {settingsOpen && !isMobile && <aside className="preview-settings-sidebar">{settingsPanel}</aside>}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {!hasTabs ? (
-          <PreviewState title="还没有打开文件" description="在会话消息中点击文件链接，即可在这里预览内容。" />
-        ) : !activeTab ? null : activeTab.loading ? (
-          <PreviewState tone="loading" title="正在读取文件" description="文件准备好后会自动显示。" />
-        ) : (
-          <>
+        {activeTab && (
             <div ref={contextRef} className="workspace-preview-context theme-region-section">
               <div className="workspace-preview-identity">
+                {externalPath && (
+                  <span ref={pathShieldRef} className="workspace-preview-path-shield" role="img" aria-label="项目目录外文件" title="项目目录外文件">
+                    <MenuIcon type="shield" size={15} />
+                  </span>
+                )}
                 <Tooltip overflowOnly content={activeTab.title} disabled={isMobile} placement="bottom" className="workspace-preview-path-hint">
                 <input ref={pathInputRef} type="text" readOnly value={activeTab.title} onFocus={(event) => event.currentTarget.select()} className="workspace-preview-path" aria-label="文件路径" />
                 </Tooltip>
@@ -456,31 +568,27 @@ export default function RightPanelContent({
               </div>
               {!expandedActions&&<button ref={moreButtonRef} type="button" aria-label="更多文件操作" aria-haspopup="menu" aria-expanded={moreMenu?.tabId===activeTab.id} className={isMobile ? 'h-10 w-10 rounded-lg hover:bg-[var(--color-surface-hover)]' : 'h-7 w-7 rounded-lg hover:bg-[var(--color-surface-hover)]'} onClick={event=>setMoreMenu(moreMenu?null:{tabId:activeTab.id,rect:event.currentTarget.getBoundingClientRect()})}>⋯</button>}
               {!expandedActions&&moreMenu?.tabId===activeTab.id&&<ContextMenu open anchorRect={moreMenu.rect} mobile={isMobile} label="更多文件操作" onClose={()=>setMoreMenu(null)} items={extraActions} />}
-              {activeTab.forceAccessAvailable ? (
-                <div className="flex shrink-0 items-center gap-1">
-                  {isMobile && (
-                    <IconActionButton label="了解临时授权" variant="neutral" tooltip={false} className="h-10 w-10" onClick={() => setMobileInfo('force-access')}>
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" data-icon="file-access-info"><path d="M8 2.2l4.5 1.7v3.4c0 2.8-1.8 5.1-4.5 6.5-2.7-1.4-4.5-3.7-4.5-6.5V3.9L8 2.2z" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round"/><path d="M6.5 8l1 1 2-2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                    </IconActionButton>
-                  )}
-                  <Tooltip disabled={isMobile} placement="bottom" content="权限仅适用于当前文件和本次打开，关闭标签后会撤销。">
-                    <button type="button" onClick={() => onForceAccess(activeTab)} disabled={forceLoadingTabId === activeTab.id} className={`shrink-0 rounded px-2 text-xs text-[var(--color-status-warning)] transition-colors hover:bg-[var(--color-warning-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-50 ${isMobile ? 'min-h-10 py-2' : 'py-1'}`}>
-                      {forceLoadingTabId === activeTab.id ? '授权中…' : '强制访问'}
-                    </button>
-                  </Tooltip>
-                </div>
-              ) : null}
               </div>
             </div>
+        )}
+        {!hasTabs ? (
+          <PreviewState title="还没有打开文件" description="在会话消息中点击文件链接，即可在这里预览内容。" />
+        ) : !activeTab ? null : activeTab.loading ? (
+          <div className="flex-1 min-h-0 overflow-auto">
+            <PreviewState tone="loading" title="正在读取文件" description="文件准备好后会自动显示。" />
+          </div>
+        ) : (
+          <>
             {previewModeControl}
             {updating && <div className="workspace-preview-git-status" role="status">正在更新预览…</div>}
             {!showGitDiff && gitDiffError?.tabId === activeTab.id && <div className="workspace-preview-git-status" role="status">Git 变更暂不可用<button type="button" onClick={() => onRefresh(activeTab)}>重试</button></div>}
             <div ref={htmlPreviewScrollRef} className="workspace-preview-viewport flex-1 min-h-0 overflow-auto"
               role={showingImage ? undefined : 'region'} aria-label={showingImage ? undefined : '文件内容'} tabIndex={showingImage ? undefined : 0}>
+              <div ref={lineFlashRef} className="workspace-preview-line-flash" aria-hidden="true" />
               {activeTab.textPreviewTruncated && !activeTab.previewError && <div className="workspace-preview-notice is-warning is-compact" role="status">文件 {formatFileMetadataSize(activeTab.contentSize ?? activeTab.fileMetadata?.size ?? NaN)}，{activeTab.textPreviewTruncationReason === 'output-size' ? '转换后的内容超过输出保护上限，请下载查看完整文件' : '超过当前预览容量'}；仅显示开头（最多 100 行 / 64 KB）。{activeTab.textPreviewTruncationReason !== 'output-size' && <button type="button" onClick={onOpenSettings}>调整预览容量</button>}</div>}
               {activeTab.previewError ? (
                 <PreviewState
-                  tone={activeTab.forceAccessAvailable ? 'warning' : 'danger'}
+                  tone="danger"
                   title="文件预览失败"
                   description={activeTab.previewError}
                   action={/上限|过大|预览容量/.test(activeTab.previewError) && onOpenSettings ? <button type="button" className="workspace-preview-state__button" onClick={onOpenSettings}>调整预览容量</button> : undefined}
@@ -529,16 +637,12 @@ export default function RightPanelContent({
                 />
               ) : previewView === 'preview' && isMarkdownPreview(activeTab) ? (
                 <Suspense fallback={<PreviewState tone="loading" title="正在排版 Markdown" />}>
-                  <MarkdownFilePreview content={activeTab.content} sourcePath={activeTab.sourcePath || activeTab.title} />
+                  <MarkdownFilePreview content={activeTab.content} sourcePath={activeTab.sourcePath || activeTab.title} line={line} />
                 </Suspense>
+              ) : isHtmlPreview && previewView === 'preview' && htmlPreviewImagesPending ? (
+                <PreviewState tone="loading" title="正在加载 HTML 图片" />
               ) : sandboxedHtmlDocument ? (
                 <div className="min-h-full bg-transparent">
-                  {!activeTab.htmlPreviewScriptsEnabled && (
-                    <div className="workspace-preview-notice is-warning">
-                      <div><div className="font-medium text-[var(--color-text)]">普通 HTML 默认禁用脚本</div><div className="mt-0.5">静态内容可以直接查看；仅在确认文件可信时启用交互脚本。</div></div>
-                      <button type="button" onClick={onRequestHtmlScripts} className="min-h-10 shrink-0 rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">启用脚本</button>
-                    </div>
-                  )}
                   <iframe key={activeTab.id} ref={htmlIframeRef} className="block min-h-[20rem] w-full border-0 bg-transparent" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={sandboxedHtmlDocument} style={{ height: `${htmlPreviewHeight}px` }} aria-label={`HTML 可视化：${activeTab.title}`} />
                 </div>
               ) : activeTab.language ? (
@@ -566,16 +670,12 @@ export default function RightPanelContent({
 
       </div>
       <Modal open={settingsOpen && isMobile} onClose={() => onCloseSettings?.()} labelledBy="mobile-preview-settings-title" containerClassName="!items-end !p-0" contentClassName="preview-settings-mobile"><h2 id="mobile-preview-settings-title" className="sr-only">预览设置</h2>{settingsPanel}</Modal>
-      <Modal open={mobileInfo !== null} onClose={() => setMobileInfo(null)} labelledBy="preview-mobile-info-title" containerClassName={isMobile ? '!items-end !p-0' : ''} contentClassName={`w-full border border-[var(--color-overlay-border)] bg-[var(--color-overlay-surface)] p-4 shadow-[var(--color-overlay-shadow)] ${isMobile ? 'max-w-none rounded-t-2xl border-b-0' : 'max-w-sm rounded-2xl'}`}>
+      <Modal open={mobileInfo === 'file-info' && Boolean(activeTab)} onClose={() => setMobileInfo(null)} labelledBy="preview-mobile-info-title" containerClassName={isMobile ? '!items-end !p-0' : ''} contentClassName={`w-full border border-[var(--color-overlay-border)] bg-[var(--color-overlay-surface)] p-4 shadow-[var(--color-overlay-shadow)] ${isMobile ? 'max-w-none rounded-t-2xl border-b-0' : 'max-w-sm rounded-2xl'}`}>
         <div className="mb-3 flex items-center justify-between gap-3">
-          <div id="preview-mobile-info-title" className="text-sm font-medium text-[var(--color-text)]">{mobileInfo === 'file-info' ? '文件信息' : '临时授权说明'}</div>
-          <IconActionButton label={mobileInfo === 'file-info' ? '关闭文件信息' : '关闭说明'} variant="neutral" tooltip={false} onClick={() => setMobileInfo(null)}><svg width="14" height="14" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg></IconActionButton>
+          <div id="preview-mobile-info-title" className="text-sm font-medium text-[var(--color-text)]">文件信息</div>
+          <IconActionButton label="关闭文件信息" variant="neutral" tooltip={false} onClick={() => setMobileInfo(null)}><svg width="14" height="14" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg></IconActionButton>
         </div>
-        {mobileInfo === 'file-info' && activeTab ? (
-          <FileMetadataContent filePath={activeTab.sourcePath || activeTab.title} metadata={activeTab.fileMetadata} loading={activeTab.fileMetadataLoading} error={activeTab.forceAccessAvailable ? '临时授权后可查看文件信息' : activeTab.fileMetadataError} copiedPath={copiedPath} onCopyPath={onCopyPath} />
-        ) : (
-          <div className="space-y-1 text-xs text-[var(--color-text-secondary)]"><div className="font-medium text-[var(--color-text)]">仅临时授权当前文件</div><div>授权不会扩大到目录，关闭当前文件标签后会自动撤销。</div></div>
-        )}
+        {activeTab && <FileMetadataContent filePath={activeTab.sourcePath || activeTab.title} metadata={activeTab.fileMetadata} loading={activeTab.fileMetadataLoading} error={activeTab.fileMetadataError} copiedPath={copiedPath} onCopyPath={onCopyPath} />}
       </Modal>
     </>
   );

@@ -9,6 +9,7 @@ import type { BatchAction } from './batch-approvals';
 import { engineLabel } from '../../engine/catalog';
 import McpElicitationForm from '../messages/McpElicitationForm';
 import { buildMcpDefaults, getMcpDirectSubmission, isMcpFormComplete, isSupportedMcpForm } from '../messages/interaction-model';
+import { isDesktopHandoff } from '../../../../server/src/browser/handoff-guidance';
 
 type ResponseOptions = Pick<RespondInteractionCommand, 'formData'>;
 type Respond = (
@@ -57,6 +58,7 @@ function AuthorizationReminderItem({ approval, approvalKey, orderedIds, current,
   const model = getApprovalCardModel({ approval, approvalKey, orderedIds, connected, submitting, detailsExpanded: expanded });
   const isMcp = approval.kind === 'mcp_elicitation';
   const isQuestion = approval.kind === 'user_input' || approval.kind === 'async_question';
+  const desktopHandoff = isDesktopHandoff(approval.details);
   const mcpSupported = useMemo(() => isSupportedMcpForm(approval.details), [approval.details]);
   const mcpDirectSubmission = useMemo(() => getMcpDirectSubmission(approval.details), [approval.details]);
   const manualJsonResult = useMemo(() => {
@@ -106,6 +108,7 @@ function AuthorizationReminderItem({ approval, approvalKey, orderedIds, current,
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true" className={`mt-1 shrink-0 text-[var(--color-text-tertiary)] transition-transform ${expanded ? '' : '-rotate-90'}`}><path d="M3 4.5l3 3 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
 
+      {expanded && desktopHandoff && <p id={detailsId} className="mt-2 border-t border-[var(--color-border-light)] pt-2 text-xs text-[var(--color-text-secondary)]">{String(approval.details.message || approval.summary)}</p>}
       {expanded && !isQuestion && <div id={detailsId} className="mt-2 border-t border-[var(--color-border-light)] pt-2">
         {isMcp ? <McpElicitationForm
           details={approval.details}
@@ -127,8 +130,12 @@ function AuthorizationReminderItem({ approval, approvalKey, orderedIds, current,
         {isMcp && (expanded || mcpDirectSubmission) && <button type="button" disabled={model.responsesDisabled || !mcpCanSubmit} onClick={() => void respond('submit', { formData: mcpSupported ? formData : manualJsonResult.value || {} })} className="authorization-reminder-action authorization-reminder-action--primary">继续</button>}
         {isMcp && !expanded && !mcpDirectSubmission && <button type="button" disabled={model.responsesDisabled} onClick={toggleDetails} className="authorization-reminder-action authorization-reminder-action--primary">填写并继续</button>}
         {isMcp && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('decline')} className="authorization-reminder-action authorization-reminder-action--danger">拒绝</button>}
-        {approval.kind === 'async_question' && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('cancel')} className="authorization-reminder-action">关闭问题</button>}
-        <button type="button" onClick={() => onNavigate(approval)} className="authorization-reminder-action ml-auto">{isQuestion ? '前往回答' : '前往会话'}</button>
+        {approval.kind === 'async_question' && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('cancel')} className="authorization-reminder-action authorization-reminder-action--danger">关闭问题</button>}
+        {desktopHandoff && expanded && <>
+          <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('submit')} className="authorization-reminder-action authorization-reminder-action--primary">继续</button>
+          <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('cancel')} className="authorization-reminder-action authorization-reminder-action--danger">取消</button>
+        </>}
+        <button type="button" onClick={() => onNavigate(approval)} className="authorization-reminder-action ml-auto">{isQuestion && !desktopHandoff ? '前往回答' : '前往会话'}</button>
       </div>
     </article>
   );

@@ -4,6 +4,8 @@ import {
   type CodexHandshakeStageEvent,
 } from './client.js';
 import type { RelayWSMessage } from './protocol.js';
+import { DESKTOP_BROWSER_HANDOFF } from '../browser/handoff-guidance.js';
+import { CODEX_USER_INPUT_METHOD, DESKTOP_ACTION_QUESTION_ID, DESKTOP_ACTION_CONFIRM, DESKTOP_ACTION_CANCEL, readDesktopUserInput } from './desktop-user-input.js';
 import type {
   EngineAdapter,
   EngineConnection,
@@ -44,10 +46,11 @@ const CODEX_DECISION_ACTIONS: Record<string, InteractionAction> = {
 };
 
 function codexInteractionKind(method: string): NormalizedInteractionKind {
+  if (method === DESKTOP_BROWSER_HANDOFF) return 'user_input';
   if (method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval') return 'command';
   if (method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval') return 'file';
   if (method === 'item/permissions/requestApproval') return 'permissions';
-  if (method === 'item/tool/requestUserInput' || method === 'session/request_user_input') return 'user_input';
+  if (method === CODEX_USER_INPUT_METHOD || method === 'session/request_user_input') return 'user_input';
   if (method === 'mcpServer/elicitation/request') return 'mcp_elicitation';
   return 'unknown';
 }
@@ -90,18 +93,29 @@ function codexDecisionForAction(action: InteractionAction): string {
 export const codexInteractionAdapter: EngineInteractionAdapter = {
   normalize(request) {
     const kind = codexInteractionKind(request.method);
-    const snapshot = kind === 'unknown'
+    const desktopInput = request.method === CODEX_USER_INPUT_METHOD ? readDesktopUserInput(request.params) : undefined;
+    if (desktopInput === null) throw new Error('桌面操作请求格式无效');
+    const snapshot = desktopInput ? desktopInput
+      : request.method === DESKTOP_BROWSER_HANDOFF
+      ? { title: typeof request.params.title === 'string' ? request.params.title : '需要在 Windows 上操作', message: request.params.message }
+      : kind === 'unknown'
       ? { title: codexInteractionTitle(kind) }
       : { ...request.params, title: codexInteractionTitle(kind) };
     return defineNormalizedInteraction({
       requestId: request.requestId,
       kind,
       snapshot,
+      ...(desktopInput || request.method === DESKTOP_BROWSER_HANDOFF ? { desktopAction: true } : {}),
       availableActions: codexAvailableActions(request, kind),
     });
   },
   buildResponse(request, command) {
     const { action } = command;
+    if (request.method === DESKTOP_BROWSER_HANDOFF) {
+      if (action === 'submit') return { decision: 'continue' };
+      if (action === 'cancel') return { decision: 'cancel' };
+      throw new Error('该桌面操作当前不可用');
+    }
     if (CODEX_APPROVAL_METHODS.has(request.method)
       && !codexAvailableActions(request, codexInteractionKind(request.method)).includes(action)) {
       throw new Error('该授权决定当前不可用');
@@ -136,7 +150,14 @@ export const codexInteractionAdapter: EngineInteractionAdapter = {
         scope: action === 'accept_for_session' ? 'session' : 'turn',
       };
     }
-    if (request.method === 'item/tool/requestUserInput' || request.method === 'session/request_user_input') {
+    if (request.method === CODEX_USER_INPUT_METHOD) {
+      const desktopInput = readDesktopUserInput(request.params);
+      if (desktopInput !== undefined) {
+        if (!desktopInput || (action !== 'submit' && action !== 'cancel')) throw new Error('该桌面操作当前不可用');
+        return { answers: { [DESKTOP_ACTION_QUESTION_ID]: { answers: [action === 'submit' ? DESKTOP_ACTION_CONFIRM : DESKTOP_ACTION_CANCEL] } } };
+      }
+    }
+    if (request.method === CODEX_USER_INPUT_METHOD || request.method === 'session/request_user_input') {
       if (action === 'cancel' && request.method === 'session/request_user_input') return { outcome: { outcome: 'cancelled' } };
       if (action !== 'submit') throw new Error('该输入决定当前不可用');
       if (request.method === 'session/request_user_input') return { answers: command.answers || {} };

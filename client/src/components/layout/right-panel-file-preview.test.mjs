@@ -5,10 +5,12 @@ import test from 'node:test';
 const panel = [
   fs.readFileSync(new URL('RightPanel.tsx', import.meta.url), 'utf8'),
   fs.readFileSync(new URL('RightPanelContent.tsx', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('useHtmlPreviewDocument.ts', import.meta.url), 'utf8'),
 ].join('\n');
 const previewHook = fs.readFileSync(new URL('../messages/useFilePreview.ts', import.meta.url), 'utf8');
 const filesystemApi = fs.readFileSync(new URL('../../api/filesystem.ts', import.meta.url), 'utf8');
 const previewState = fs.readFileSync(new URL('file-preview-state.ts', import.meta.url), 'utf8');
+const previewAccess = fs.readFileSync(new URL('preview-file-access.ts', import.meta.url), 'utf8');
 const pdfPreview = fs.readFileSync(new URL('PdfDocumentPreview.tsx', import.meta.url), 'utf8');
 const wordPreview = fs.readFileSync(new URL('WordDocumentPreview.tsx', import.meta.url), 'utf8');
 const spreadsheetPreview = fs.readFileSync(new URL('SpreadsheetPreview.tsx', import.meta.url), 'utf8');
@@ -45,16 +47,17 @@ test('文件信息仅使用简短悬停提示并通过点击弹窗查看详情',
 test('文件正文与元数据独立加载且临时授权后会重新读取信息', () => {
   assert.match(filesystemApi, /readFileMetadata/);
   assert.match(filesystemApi, /\/api\/filesystem\/metadata/);
-  assert.match(previewHook, /buildFileMetadataUpdate/);
-  assert.match(panel, /buildFileMetadataUpdate\(sourcePath, authorization\.accessToken, request\.signal\)/);
+  assert.match(previewHook, /readOpenedPreviewFile/);
+  assert.match(panel, /readOpenedPreviewFile/);
+  assert.match(previewAccess, /buildFileMetadataUpdate\(path, accessToken, signal\)/);
   assert.match(store, /fileMetadata\?: FileMetadataResult/);
   assert.match(filesystemApi, /path: string;[\s\S]*size: number;/);
   assert.match(panel, /metadata\.path/);
 });
 
-test('移动端文件信息与临时授权说明使用不同图标', () => {
+test('移动端文件信息仍有独立图标', () => {
   assert.match(panel, /data-icon="file-metadata-info"/);
-  assert.match(panel, /data-icon="file-access-info"/);
+  assert.doesNotMatch(panel, /data-icon="file-access-info"/);
 });
 
 test('预览标签使用实际文件类型图标', () => {
@@ -87,10 +90,10 @@ test('大代码文件跳过同步高亮和行号并使用可取消的分帧纯�
   assert.match(progressivePreview, /return startProgressiveTextPreview/);
 });
 
-test('临时授权后预览失败保留下载令牌而不是重复显示强制访问', () => {
-  assert.match(panel, /let authorizedAccessToken: string \| undefined/);
-  assert.match(panel, /authorizedAccessToken = authorization\.accessToken/);
-  assert.match(panel, /buildForceAccessFailureUpdate\(err, authorizedAccessToken\)/);
+test('路径栏用黄色盾牌标识持有单文件临时授权的预览', () => {
+  assert.match(panel, /const externalPath = Boolean\(activeTab\?\.fileAccessToken\)/);
+  assert.match(panel, /\{externalPath && \([\s\S]*?aria-label="项目目录外文件"[\s\S]*?<MenuIcon type="shield"[\s\S]*?<input ref=\{pathInputRef\}/);
+  assert.doesNotMatch(panel, /强制访问|onForceAccess/);
 });
 
 test('较大图片显示压缩预览入口并按需读取图片源', () => {
@@ -114,7 +117,7 @@ test('重新打开既有文件标签时清空旧预览模式，失败后只显�
   assert.match(previewState, /EMPTY_FILE_PREVIEW_MODES[\s\S]*isImage: false[\s\S]*imageUrl: undefined[\s\S]*language: undefined[\s\S]*documentPreview: undefined[\s\S]*compressedPreviewAvailable: false/);
   assert.match(previewHook, /openRightPanel\([\s\S]*\.\.\.EMPTY_FILE_PREVIEW_MODES/);
   const resets = previewHook.match(/\.\.\.EMPTY_FILE_PREVIEW_MODES/g) ?? [];
-  assert.equal(resets.length, 3);
+  assert.equal(resets.length, 2);
 });
 
 test('PDF Blob 生命周期受标签状态管理并保留下载回退', () => {
