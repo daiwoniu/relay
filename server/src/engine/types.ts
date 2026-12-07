@@ -1,1 +1,1 @@
-export type EngineId = 'codex' | 'codebuddy' | 'opencode' | 'zcode';
+export type { EngineId } from '../contracts/dto.js';

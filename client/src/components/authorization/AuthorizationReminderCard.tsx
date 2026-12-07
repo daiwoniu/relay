@@ -8,7 +8,7 @@ import { getApprovalCardModel } from './approval-card-model';
 import type { BatchAction } from './batch-approvals';
 import { engineLabel } from '../../engine/catalog';
 import McpElicitationForm from '../messages/McpElicitationForm';
-import { buildMcpDefaults, getMcpDirectSubmission, isMcpFormComplete, isSupportedMcpForm } from '../messages/interaction-model';
+import { buildMcpDefaults, getMcpDirectSubmission, isSupportedMcpForm, resolveMcpSubmission } from '../messages/interaction-model';
 import { isDesktopHandoff } from '../../../../server/src/browser/handoff-guidance';
 
 type ResponseOptions = Pick<RespondInteractionCommand, 'formData'>;
@@ -61,18 +61,7 @@ function AuthorizationReminderItem({ approval, approvalKey, orderedIds, current,
   const desktopHandoff = isDesktopHandoff(approval.details);
   const mcpSupported = useMemo(() => isSupportedMcpForm(approval.details), [approval.details]);
   const mcpDirectSubmission = useMemo(() => getMcpDirectSubmission(approval.details), [approval.details]);
-  const manualJsonResult = useMemo(() => {
-    try {
-      const value: unknown = JSON.parse(manualJson);
-      return value && typeof value === 'object' && !Array.isArray(value)
-        ? { value: value as Record<string, unknown>, error: '' }
-        : { value: null, error: '请输入 JSON 对象' };
-    } catch {
-      return { value: null, error: 'JSON 格式不正确' };
-    }
-  }, [manualJson]);
-  const mcpCanSubmit = approval.details.mode === 'url'
-    || (mcpSupported ? isMcpFormComplete(approval.details, formData) : Boolean(manualJsonResult.value));
+  const mcpSubmission = isMcp ? resolveMcpSubmission(approval.details, mcpSupported, formData, manualJson) : null;
 
   const toggleDetails = () => {
     if (!current) {
@@ -118,16 +107,17 @@ function AuthorizationReminderItem({ approval, approvalKey, orderedIds, current,
           setManualJson={setManualJson}
           supported={mcpSupported}
         /> : <ApprovalDetails details={approval.details} summary={approval.summary} />}
-        {isMcp && !mcpSupported && manualJsonResult.error && <p className="mt-2 text-xs text-[var(--color-status-danger)]">{manualJsonResult.error}</p>}
+        {mcpSubmission?.error && <p className="mt-2 text-xs text-[var(--color-status-danger)]">{mcpSubmission.error}</p>}
       </div>}
 
       {error && <div role="alert" className="mt-2 rounded-lg border border-[var(--color-status-danger)]/25 bg-[var(--color-status-danger)]/10 px-2.5 py-1.5 text-xs text-[var(--color-status-danger)]"><FailureNotice error={error} /></div>}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {!isMcp && !isQuestion && !model.hasVisibleActions && <span role="note" className="mr-auto text-[11px] leading-relaxed text-[var(--color-text-secondary)]">该请求未提供可用的授权操作，当前无法继续。请停止本轮后重试。</span>}
+        {!isMcp && !isQuestion && model.declineOnlyNotice && <span role="note" className="mr-auto text-[11px] leading-relaxed text-[var(--color-text-secondary)]">{model.declineOnlyNotice}</span>}
         {!isMcp && model.canAccept && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('accept')} className="authorization-reminder-action authorization-reminder-action--primary">允许一次</button>}
         {!isMcp && model.showAcceptForSession && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('accept_for_session')} className="authorization-reminder-action">本会话允许</button>}
         {!isMcp && model.canDecline && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('decline')} className="authorization-reminder-action authorization-reminder-action--danger">拒绝</button>}
-        {isMcp && (expanded || mcpDirectSubmission) && <button type="button" disabled={model.responsesDisabled || !mcpCanSubmit} onClick={() => void respond('submit', { formData: mcpSupported ? formData : manualJsonResult.value || {} })} className="authorization-reminder-action authorization-reminder-action--primary">继续</button>}
+        {isMcp && (expanded || mcpDirectSubmission) && <button type="button" disabled={model.responsesDisabled || !mcpSubmission?.value} onClick={() => { if (mcpSubmission?.value) void respond('submit', { formData: mcpSubmission.value }); }} className="authorization-reminder-action authorization-reminder-action--primary">继续</button>}
         {isMcp && !expanded && !mcpDirectSubmission && <button type="button" disabled={model.responsesDisabled} onClick={toggleDetails} className="authorization-reminder-action authorization-reminder-action--primary">填写并继续</button>}
         {isMcp && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('decline')} className="authorization-reminder-action authorization-reminder-action--danger">拒绝</button>}
         {approval.kind === 'async_question' && <button type="button" disabled={model.responsesDisabled} onClick={() => void respond('cancel')} className="authorization-reminder-action authorization-reminder-action--danger">关闭问题</button>}

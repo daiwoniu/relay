@@ -1,10 +1,10 @@
-import type { SessionStatus } from '../contracts/index.js';
+import type { EngineId, SessionStatus } from '../contracts/index.js';
 import type { EngineTerminalDecision } from '../engine/turn-facts.js';
 import type { UserRole } from './user-role.js';
 
 export type { SessionStatus } from '../contracts/index.js';
 
-export type EngineId = 'codex' | 'codebuddy' | 'opencode' | 'zcode';
+export type { EngineId };
 
 export interface Project {
   id: string;

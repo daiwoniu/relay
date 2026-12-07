@@ -13,6 +13,7 @@ import { nativeQueries } from './native-queries.js';
 import { TURN_PROCESS_CHECKPOINT_SQL } from './turn-process-checkpoint.js';
 import { PREVIEW_PREFERENCES_SCHEMA_SQL } from '../contracts/preview-preferences.js';
 import { TOOLS_SCHEMA_SQL } from './tools-contract.js';
+import { PROJECT_CONVERSATION_DEFAULTS_SCHEMA_SQL } from './project-conversation-defaults.js';
 import { FEISHU_IM_BINDINGS_SQL, FEISHU_IM_GROUPS_SQL, FEISHU_IM_RECEIPTS_SQL, FEISHU_IM_REPLY_FILES_SQL, FEISHU_IM_RUNTIME_SQL, FEISHU_IM_SCHEMA_SQL, FEISHU_IM_SETTINGS_SQL, FEISHU_IM_USER_ACCESS_SQL } from './native-feishu-im.js';
 import { HOSTING_ADD_SOURCE_COLUMN_SQL, HOSTING_SCHEMA_SQL } from '../page-hosting/contract.js';
 import { ANALYTICS_SCHEMA_SQL } from '../analytics/contract.js';
@@ -23,6 +24,7 @@ import { ensureAdminAuditTable, needsAdminAuditTableUpgrade } from '../db/admin-
 import { ensureUserProfileColumns, MODEL_DEFAULT_PROFILE_COLUMNS } from '../db/user-profile.js';
 import { migrateTokenConsumptionSchema, tokenConsumptionNeedsMigration, TOKEN_CONSUMPTION_SCHEMA_SQL } from './native-token-consumption.js';
 import { CODEX_HISTORY_STAGE_SQL } from './native-codex-history.js';
+import { needsDoubaoEngineSupport, widenDoubaoEngineChecks } from '../db/doubao-engine-migration.js';
 
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const schema = fs.readFileSync(new URL('./application-schema-v1.sql', import.meta.url), 'utf8');
@@ -77,16 +79,18 @@ async function makeBackup(db: DatabaseSync, filename: string, backups: string[],
   try { fs.fsyncSync(handle); } finally { fs.closeSync(handle); }
   backups.push(target);
 }
-function transaction(db: DatabaseSync, migrate: () => void, expectedContents: string | null, ignoreModelDefaults = false, ignoreNewsSnapshots = false) {
+function transaction(db: DatabaseSync, migrate: () => void, expectedContents: string | null, ignoreModelDefaults = false, ignoreNewsSnapshots = false, rebuildTables = false) {
   assertOwner();
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=1000');
   if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') throw Error('STORAGE_WAL_REQUIRED');
-  db.exec('BEGIN IMMEDIATE');
+  if (rebuildTables) db.exec('PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON');
   try {
+    db.exec('BEGIN IMMEDIATE');
     migrate(); check(db);
     if (expectedContents !== null && contents(db, ignoreModelDefaults, ignoreNewsSnapshots) !== expectedContents) throw Error('STORAGE_MIGRATION_CONTENT_CHANGED');
     assertOwner(); db.exec('COMMIT');
   } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+  finally { if (rebuildTables) db.exec('PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON'); }
 }
 function newsBridge(db: DatabaseSync): NewsDatabase {
   return {
@@ -144,6 +148,15 @@ async function initialize() {
     }
     // Additive business schema upgrade; historical Native support migration SQL stays immutable.
     const bridge = nativeQueries(db);
+    if (needsDoubaoEngineSupport(bridge)) {
+      const before = contents(db);
+      if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, before);
+      transaction(db, () => {
+        widenDoubaoEngineChecks(bridge);
+        assertNativeMigration(db);
+      }, before, false, false, true);
+      if (action === 'current') action = 'migrated';
+    }
     if (!has(db, 'turn_process_checkpoints')) {
       if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
       transaction(db, () => db.exec(TURN_PROCESS_CHECKPOINT_SQL), null);
@@ -195,6 +208,11 @@ async function initialize() {
     if (!has(db, 'user_tools_settings')) {
       if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
       transaction(db, () => db.exec(TOOLS_SCHEMA_SQL), null);
+      if (action === 'current') action = 'migrated';
+    }
+    if (!has(db, 'user_project_conversation_defaults')) {
+      if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
+      transaction(db, () => db.exec(PROJECT_CONVERSATION_DEFAULTS_SCHEMA_SQL), null);
       if (action === 'current') action = 'migrated';
     }
     if (!has(db, 'feishu_im_inbox')) {

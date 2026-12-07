@@ -21,7 +21,7 @@ export function assertDeletionWriteFence(db:DB,command:CoreCommand,principal:Sto
   if(command.name==='trash.restoreProject')project(input.projectId,true);
   if(command.name==='trash.preparePurge'||command.name==='trash.prepareSoftDelete')input.kind==='project'?project(input.resourceId,true):session(input.resourceId);
   if(command.name==='project.update'||command.name==='project.setMember'||command.name==='project.removeMember')project(input.projectId,true);
-  if(command.name==='account.setDefaultProject')project(input.projectId);
+  if(command.name==='account.setDefaultProject'||command.name==='account.setProjectConversationDefault')project(input.projectId);
   if(command.name==='session.create'||command.name==='session.update'||command.name==='turn.enqueue'){
     project(input.projectId??input.changes?.projectId??input.draft?.projectId);
     if(command.name==='session.create'&&input.projectId===null&&principal.kind==='user')project(db.get('SELECT default_project_id FROM users WHERE id=?',[principal.userId])?.default_project_id);

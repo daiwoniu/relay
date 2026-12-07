@@ -4,6 +4,25 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { collectChangedFiles, hasIncompleteChangedFilesReport } from './changed-files.js';
+
+test('ACP shell approval flags a missing report without counting approved commands as file changes', () => {
+  const approval = {
+    id: 'approval', type: 'interaction', status: 'completed',
+    details: { method: 'session/request_permission', interactionKind: 'command_approval',
+      resolvedAction: 'accept', command: 'Copy-Item source.mp4 copy.mp4' },
+  };
+  assert.deepEqual(collectChangedFiles([approval]), []);
+  assert.equal(hasIncompleteChangedFilesReport([approval]), true);
+  assert.equal(hasIncompleteChangedFilesReport([{ ...approval, details: { ...approval.details, resolvedAction: 'decline' } }]), false);
+  assert.equal(hasIncompleteChangedFilesReport([approval, {
+    type: 'dynamicToolCall', status: 'completed', tool: 'relay_report_file_changes', namespace: null, success: true,
+    arguments: { version: 1, reportedFileChanges: [{ path: 'copy.mp4', changeType: 'added' }] },
+  }]), false);
+  assert.equal(hasIncompleteChangedFilesReport([approval, {
+    type: 'dynamicToolCall', status: 'completed', details: { tool: 'relay_report_file_changes',
+      arguments: 'compacted', fileChanges: [{ path: 'copy.mp4', changeType: 'added' }] },
+  }]), false);
+});
 import { RELAY_FILE_CHANGE_REPORT_TOOL_SPEC } from './file-change-report.js';
 
 test('Relay 文件回执工具明确要求每次非 apply_patch 写入后重新报告', () => {

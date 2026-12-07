@@ -14,7 +14,23 @@ export const SessionStatusSchema = z.enum([
   'interrupted',
 ]);
 
-export const EngineIdSchema = z.enum(['codex', 'codebuddy', 'opencode', 'zcode']);
+export const EngineIdSchema = z.enum(['codex', 'codebuddy', 'opencode', 'zcode', 'doubao']);
+
+export const ProjectConversationPreferencesDtoSchema = z.object({
+  engine: EngineIdSchema,
+  modelId: z.string().trim().min(1).max(200).nullable(),
+  reasoningEffort: z.string().trim().min(1).max(64).nullable(),
+  serviceTier: z.string().trim().min(1).max(64).nullable(),
+}).strict();
+export const ProjectConversationDefaultDtoSchema = z.object({
+  projectId: z.string().uuid(),
+  preferences: ProjectConversationPreferencesDtoSchema,
+}).strict();
+export const ProjectConversationDefaultPatchSchema = ProjectConversationDefaultDtoSchema.extend({
+  preferences: ProjectConversationPreferencesDtoSchema.nullable(),
+});
+export type ProjectConversationDefaultDto = z.infer<typeof ProjectConversationDefaultDtoSchema>;
+export type ProjectConversationDefaultPatch = z.infer<typeof ProjectConversationDefaultPatchSchema>;
 export const FEISHU_MAX_CONCURRENCY = 8;
 
 export const ReasoningOptionDtoSchema = z.object({

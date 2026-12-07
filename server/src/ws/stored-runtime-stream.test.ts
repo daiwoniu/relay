@@ -5,18 +5,18 @@ import type { EngineEventEnvelope } from '../engine/events.js';
 import type { EngineEvent } from '../engine/adapter.js';
 import { projectStoredRuntimeStream } from './stored-runtime-stream.js';
 
-function harness(){
-  const runtime=createSessionRuntimeState({sessionId:'session',projectId:'project',engine:'codex'});
+function harness(engine:'codex'|'doubao'='codex'){
+  const runtime=createSessionRuntimeState({sessionId:'session',projectId:'project',engine});
   let current=true,sequence=0;const events:unknown[]=[];
   const guard={isCurrent:()=>current,assertCurrent:()=>{assert.ok(current,'stale runtime');}};
-  const envelope=(payload:EngineEvent):EngineEventEnvelope=>({engineId:'codex',payload,meta:{source:'realtime',sequence:++sequence,observedAt:123}});
+  const envelope=(payload:EngineEvent):EngineEventEnvelope=>({engineId:engine,payload,meta:{source:'realtime',sequence:++sequence,observedAt:123}});
   const hub={broadcastSession:async(event:unknown)=>{events.push(structuredClone(event));return{sent:1,failed:0};}};
   const project=(payload:EngineEvent)=>projectStoredRuntimeStream(runtime,envelope(payload),guard,{hub});
   return{runtime,events,guard,envelope,hub,project,retire:()=>{current=false;}};
 }
 
 test('首次叙事时间仅随首包发送，后续token不重复携带时间字段',async()=>{
-  const h=harness();
+  const h=harness('doubao');
   await h.project({type:'delta',itemId:'text',phase:'commentary',content:''});
   await h.project({type:'delta',itemId:'text',phase:'commentary',content:'content'});
   assert.equal((h.events[0] as any).observedAt,123);
@@ -36,7 +36,7 @@ test('Native narrative projection preserves phases and suppresses duplicate enve
   assert.equal(h.events.length,2);assert.equal(h.runtime.processTimeline.length,2);
 });
 test('tool updates merge partial fields and publish the same completed snapshot kept for terminal',async()=>{
-  const h=harness();
+  const h=harness('doubao');
   await h.project({type:'item_start',item:{id:'tool',type:'commandExecution',status:'in_progress',details:{command:'echo test'}}});
   await h.project({type:'item_complete',item:{id:'tool',type:'commandExecution',status:'completed',details:{output:'test'}}});
   assert.equal(h.runtime.turnItems.length,1);assert.equal(h.runtime.processTimeline.length,1);

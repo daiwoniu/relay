@@ -1,6 +1,6 @@
 # Relay
 
-Relay 是一个在本地运行的多引擎 AI 工作台，统一接入 Codex、CodeBuddy、OpenCode 与 ZCode。你可以按项目管理会话，在电脑和手机上查看同一任务的进度与历史记录。
+Relay 是一个在本地运行的多引擎 AI 工作台，统一接入 Codex、CodeBuddy、OpenCode、ZCode 与豆包。你可以按项目管理会话，在电脑和手机上查看同一任务的进度与历史记录。
 
 ## 适用场景
 
@@ -25,13 +25,25 @@ Relay 服务运行在你自己的设备上，会话数据也保存在该设备�
 
 ## 快速开始
 
-先安装 Git 和 Node.js 24 或更高版本。Node 内置的 SQLite 版本须不低于 3.51.3；目前已验证 Node.js 24.18.0，初始化时会检查版本要求。
+先安装 Git 并获取源码：
 
 获取源码并启动：
 
 ```shell
 git clone https://gitee.com/daiwoniu/relay.git
 cd relay
+```
+
+Windows 可在仓库根目录执行下列命令。初始化会自动补齐缺失或不兼容的 Node.js、npm 和 Relay 项目依赖：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/relay.ps1 setup
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/relay.ps1 start
+```
+
+已能运行 npm 的 Windows 电脑也可用下列命令。macOS 和 Linux 使用这些命令前需要安装带 SQLite 3.51.3+ 的 Node.js 24+：
+
+```shell
 npm run setup
 npm run start
 ```
@@ -48,7 +60,7 @@ npm run start
 
 ### 会话管理与多端同步
 
-- **选择引擎与模型**：为会话选择引擎和模型，也可在设置中心保存新会话的默认模型、推理强度和速度。两处使用相同的推理强度滑杆和速度按钮，调整后点击应用。可选项取决于引擎和模型支持情况；Codex 按模型可用档位提供标准、快速或极速。默认设置不改变已有会话，切换默认引擎会清空模型偏好。会话交接功能可帮助你换会话继续工作。
+- **选择引擎与模型**：在「个人设置 → 新对话默认值」可保存账号默认引擎、模型、推理强度和速度，也可给每个项目单独设置。项目初始跟随账号默认，输入栏可临时调整本次新会话的选择。设置仅应用于新会话。可选项取决于引擎和模型支持情况，Codex 按可用档位提供标准、快速或极速。会话交接功能可帮助你换会话继续工作。
 - **按项目管理会话**：以本地工作目录组织项目，支持会话搜索、改名、归档和草稿。删除的会话可从回收站批量恢复。
 - **同步进度与已读状态**：同一账号可在电脑和手机上查看会话、任务及已读状态。浏览器断开后，任务仍会继续执行，但运行任务的设备、Relay 服务和相关引擎需保持运行。
 - **查看 Mermaid 图表**：助手回复里的 `mermaid` 代码块在回复结束后自动显示为图表。每张图可独立缩放，超出查看区时可用鼠标拖动或触屏滑动。拖动查看区底部拉手可调整高度，双击拉手恢复自动高度。可展开查看和复制源码，渲染失败时显示原始代码块。
@@ -175,7 +187,7 @@ Relay 后端连接浏览器与 AI 引擎，统一管理会话、同步状态并�
 
 - **后端**：Node.js + Hono + Node 内置 SQLite/WAL（专用 Worker）+ WebSocket，无额外数据库原生编译依赖。
 - **前端**：React 19 + Vite 6 + Tailwind CSS + TypeScript + Zustand。
-- **引擎协议**：Codex 通过 JSON-RPC WebSocket 连接，由 Relay 管理常驻的 app-server 进程。CodeBuddy 和 OpenCode 通过 ACP stdio 连接，子进程按会话启动、空闲时回收；ZCode 通过 stdio 连接桌面安装包中的 app-server。CodeBuddy 接入不依赖 Web Gateway 或 daemon。
+- **引擎协议**：Codex 通过 JSON-RPC WebSocket 连接，由 Relay 管理常驻的 app-server 进程。CodeBuddy、OpenCode 和豆包通过 ACP stdio 连接，子进程按会话启动、空闲时回收。ZCode 通过 stdio 连接桌面安装包中的 app-server。豆包接入步骤见 [安装说明](INSTALL.md#安装并配置豆包)。
 
 ```text
 浏览器（PC / 移动端）
@@ -189,6 +201,7 @@ Relay 后端（默认 :9181）
     │                         默认 127.0.0.1:9281
     ├── ACP stdio ───────────► CodeBuddy CLI ─────► AI 模型
     ├── ACP stdio ───────────► OpenCode CLI ──────► AI 模型
+    ├── ACP stdio ───────────► 豆包 CLI ──────────► AI 模型
     └── stdio ───────────────► ZCode app-server ──► AI 模型
 ```
 

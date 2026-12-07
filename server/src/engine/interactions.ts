@@ -102,7 +102,7 @@ function sanitizeSnapshotValue(value: unknown, depth: number, maxDepth: number):
 
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>).slice(0, MAX_OBJECT_KEYS)) {
-    if (SECRET_FIELD.test(key)) continue;
+    if (SECRET_FIELD.test(key) && !(key === 'isSecret' && typeof entry === 'boolean')) continue;
     const sanitized = sanitizeSnapshotValue(entry, depth + 1, maxDepth);
     if (sanitized !== undefined) result[key] = sanitized;
   }
@@ -114,7 +114,9 @@ export function createInteractionSnapshot(input: Record<string, unknown>): Inter
   for (const [key, value] of Object.entries(input)) {
     if (!SNAPSHOT_FIELDS.has(key) || SECRET_FIELD.test(key)) continue;
     // questions[] → question → options[] → option requires one extra object level.
-    const sanitized = sanitizeSnapshotValue(value, 0, key === 'questions' ? MAX_DEPTH + 1 : MAX_DEPTH);
+    // Labeled form choices may be nested inside an array field's items schema.
+    const depth = key === 'requestedSchema' ? MAX_DEPTH + 3 : key === 'questions' ? MAX_DEPTH + 1 : MAX_DEPTH;
+    const sanitized = sanitizeSnapshotValue(value, 0, depth);
     if (sanitized !== undefined) snapshot[key] = sanitized;
   }
   if (typeof snapshot.title !== 'string' || !snapshot.title.trim()) {

@@ -38,7 +38,9 @@ test('maintenance reads current task ownership, deduplicates sessions and retain
   const f=fixture(),store=new NativeStore(f.filename,'store',1,true);
   try{
     const read=()=>store.readMaintenanceState({principal:{kind:'system',purpose:'maintenance'}});
-    assert.deepEqual(read(),{activeTasks:1,queuedTasks:0,pendingFollowups:0,byEngine:{codex:1,codebuddy:0,opencode:0,zcode:0},projectRoots:['D:/synthetic'],fence:null});
+    assert.deepEqual(read(),{activeTasks:1,queuedTasks:0,pendingFollowups:0,byEngine:{codex:1,codebuddy:0,opencode:0,zcode:0,doubao:0},projectRoots:['D:/synthetic'],fence:null});
+    f.mutate("UPDATE sessions SET engine='doubao'; UPDATE engine_resource_leases SET engine_id='doubao',resource_key='doubao:default'");
+    assert.equal(read().activeTasks,1);assert.equal(read().byEngine.doubao,1);
     f.mutate("UPDATE sessions SET status='idle';INSERT INTO engine_resource_leases VALUES('orphan','missing','orphan-lease','claimed','codebuddy','codebuddy:default',1,NULL)");
     assert.equal(read().activeTasks,2);assert.equal(read().byEngine.codebuddy,1);
     f.mutate("DELETE FROM engine_resource_leases;UPDATE projects SET deleted_at=1");

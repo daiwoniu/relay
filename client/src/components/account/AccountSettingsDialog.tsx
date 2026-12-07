@@ -19,7 +19,9 @@ import { FormField, FormFeedback, formControlClassName, primaryFormButtonClassNa
 import DefaultEnginePicker from '../chat/DefaultEnginePicker';
 import { useEngineModelsStore } from '../../stores/engine-models';
 import AccountModelSettings from './AccountModelSettings';
-import { filterSelectableProjects } from '../layout/session-project';
+import { filterSelectableProjects, getProjectOptionLabel } from '../layout/session-project';
+import ProjectConversationDefaults from './ProjectConversationDefaults';
+import ConversationDefaultsDetails from './ConversationDefaultsDetails';
 
 function errorMessage(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
@@ -63,6 +65,7 @@ export default function AccountSettingsDialog({ open, onClose, mobile }: { open:
   useFeatureView('settings',open,mobile?'mobile_sheet':'user_menu');
   const { user, updateUser, finishPasswordChange } = useAuth();
   const projects = useChatStore((state) => state.projects);
+  const selectableProjects = filterSelectableProjects(projects, user?.id);
   const [activeSection, setActiveSection] = useState<AccountSectionId>('profile');
   const [mobileDetail, setMobileDetail] = useState(false);
   const settingsBodyRef = useRef<HTMLDivElement>(null);
@@ -346,8 +349,10 @@ export default function AccountSettingsDialog({ open, onClose, mobile }: { open:
         {selectedSection.id === 'project' && <section className="conversation-defaults">
           <div><h4>新对话默认设置</h4><p>每个账号独立保存，只影响新会话，不改变已有会话</p></div>
           <div className="conversation-defaults__project"><div className="conversation-defaults__label"><div>默认项目</div><p>新对话默认创建在这里</p></div><select aria-label="个人默认项目" disabled={defaultPending} value={user.defaultProjectId ?? ''} onChange={(event) => void changeConversationDefault(() => setDefaultProject(event.target.value), '默认项目更新失败')} className={formControlClassName}>
-            <option value="" disabled>请选择默认项目</option>{filterSelectableProjects(projects, user.id).map((project) => <option key={project.id} value={project.id}>{project.name}{project.access_role && project.access_role !== 'owner' && project.owner ? ` · ${project.owner.displayName}` : ''}</option>)}
+            <option value="" disabled>请选择默认项目</option>{selectableProjects.map(project => <option key={project.id} value={project.id}>{getProjectOptionLabel(project)}</option>)}
           </select></div>
+          <ConversationDefaultsDetails title="账号默认 · 引擎与模型" settingKey="default_engine"
+            value={{ engine: user.defaultEngine, modelId: user.defaultModelId }}>
           <div className="conversation-defaults__engine"><div className="conversation-defaults__label"><div>默认引擎</div><p>不可用时会临时使用其他可用引擎，不会修改这里的选择</p></div><DefaultEnginePicker value={user.defaultEngine} pending={defaultPending} onChange={(engine) => void changeConversationDefault(() => setDefaultEngine(engine), '默认引擎更新失败')} /></div>
           <div className="conversation-defaults__project">
             <div className="conversation-defaults__label"><div>默认模型</div><p>{defaultModelCatalog?.status === 'loading' && !defaultModelCatalog.catalog
@@ -361,7 +366,9 @@ export default function AccountSettingsDialog({ open, onClose, mobile }: { open:
               pending={defaultPending} unavailable={defaultModelCatalogUnavailable}
               onApply={preferences => void changeConversationDefault(() => setDefaultModel(preferences.modelId, preferences), '默认模型设置更新失败')} />
           </div>
+          </ConversationDefaultsDetails>
           <FormFeedback message={defaultError} error />
+          <ProjectConversationDefaults key={user.id} user={user} projects={selectableProjects} />
         </section>}
 
         {selectedSection.id === 'preview' && open && <PreviewSettings />}

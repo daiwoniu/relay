@@ -18,6 +18,24 @@ export function filterSelectableProjects<T extends SelectableProject>(
   return projects.filter((project) => canSelectProjectForNewConversation(project, userId));
 }
 
+export function getProjectOptionLabel(project: SelectableProject & { name: string }) {
+  const owner = project.access_role && project.access_role !== 'owner' ? project.owner?.displayName : undefined;
+  return owner ? `${project.name} · ${owner}` : project.name;
+}
+
+export function findOwnedProjectByDirectory<T extends SelectableProject & { path: string }>(
+  projects: T[], directory: string, userId?: string | null,
+): T | undefined {
+  if (!userId) return;
+  // Directory browsing and project creation both return the server's real path.
+  const pathKey = (value: string) => /^(?:[a-z]:[/\\]|[\\/]{2})/i.test(value)
+    ? value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+    : value.replace(/\/+$/, '') || '/';
+  const target = pathKey(directory);
+  return projects.find(project => (project.owner?.id === userId || project.access_role === 'owner')
+    && pathKey(project.path) === target);
+}
+
 export function resolveDefaultProjectId(projects: ProjectDto[], preferredProjectId?: string | null): string | null {
   if (preferredProjectId && projects.some((project) => project.id === preferredProjectId)) return preferredProjectId;
   return projects.find((project) => project.is_system === 1)?.id ?? null;

@@ -55,6 +55,7 @@ function unavailableStatus(engineId: EngineId): EngineMaintenanceStatusDto {
     codex: 'Codex',
     codebuddy: 'CodeBuddy',
     opencode: 'OpenCode',
+    doubao: '豆包',
     zcode: 'ZCode',
   };
   return {

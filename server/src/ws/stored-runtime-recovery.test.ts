@@ -11,6 +11,7 @@ import type { EngineAdapter,EngineConnectionOptions,EngineEvent } from '../engin
 import { buildEngineTurnFact } from '../engine/turn-fact-builder.js';
 import { codexInteractionAdapter } from '../codex/adapter.js';
 import { collectChangedFiles } from '../messages/changed-files.js';
+import { compactProcessItemsForStorage } from '../messages/storage.js';
 import { StorageContractError } from '../storage/command-boundary.js';
 const until=async(check:()=>boolean)=>{for(let n=0;n<400&&!check();n++)await new Promise(r=>setTimeout(r,5));assert.ok(check(),'recovery stage timed out');};
 
@@ -39,13 +40,17 @@ for(const mode of ['running','suspended','completed','lost-terminal-projection',
     const started=await fact({type:'turn_start',turnId:'turn'},1);
     const projected=await port.execute({...markRead(),principal,operationId:'started',command:{name:'turn.projectStarted',input:{sessionId,factId:started.id,externalTurnId:'turn'}}});assert.equal(projected.state,'committed');
     if(mode==='interrupt'||mode==='completed'||mode==='running'){
+      if(mode==='interrupt')writeFileSync(join(projectRoot,'saved.txt'),'completed edit before shutdown');
       const saved=await port.execute({...markRead(),principal,operationId:'process-checkpoint',command:{name:'turn.checkpointProcess',input:{
         sessionId,turnId:'turn',sequence:2,snapshot:{timeline:[
           {type:'narrative',itemId:'progress',content:'Before restart'},{type:'operation',itemId:'tool'},
           ...(mode==='running'?[{type:'narrative' as const,itemId:'saved-tail',content:'Last saved comment'}]:[]),
-          ...(mode==='interrupt'?[]:[{type:'narrative' as const,itemId:'answer',content:'Partial answer'}]),
+          ...(mode==='interrupt'?[{type:'operation' as const,itemId:'unfinished'}]:[{type:'narrative' as const,itemId:'answer',content:'Partial answer'}]),
         ],
-          items:[{id:'tool',type:'commandExecution',status:'completed',details:{command:'echo test'}}]},
+          items:mode==='interrupt'?compactProcessItemsForStorage([
+            {id:'tool',type:'dynamicToolCall',status:'completed',details:{toolName:'edit',input:{file_path:'saved.txt',new_string:'A'.repeat(16_384)}}},
+            {id:'unfinished',type:'dynamicToolCall',status:'incomplete',details:{toolName:'edit',input:{file_path:'unfinished.txt'}}},
+          ]):[{id:'tool',type:'commandExecution',status:'completed',details:{command:'echo test'}}]},
       }}});
       assert.equal(saved.state,'committed');
       const stale=await port.execute({...markRead(),principal,operationId:'older-process-checkpoint',command:{name:'turn.checkpointProcess',input:{
@@ -115,7 +120,7 @@ for(const mode of ['running','suspended','completed','lost-terminal-projection',
     }}} as unknown as EngineAdapter]);
     graph=new StoredRuntimeGraph({port,storeId:'store',generation:2,registry,assertExclusiveWriter:async()=>{},
       ...(mode==='engine-not-ready'?{readyForRecovery:async()=>++readinessChecks>1}:{}),
-      collectFileChanges:async runtime=>mode==='image-recovery'?{changedFiles:collectChangedFiles(runtime.turnItems,projectRoot)}:mode==='image-realtime'?{changedFiles:[{path:'image-0.png',changeType:'added'}]}:{},attachmentAvailability:()=>false,resolveResource:()=>({label:'Synthetic',defaultMaxActiveTurns:1}),diagnostic:code=>diagnostics.push(code)});
+      collectFileChanges:async (_runtime,items)=>mode==='image-recovery'||mode==='interrupt'?{changedFiles:collectChangedFiles([...items],projectRoot)}:mode==='image-realtime'?{changedFiles:[{path:'image-0.png',changeType:'added'}]}:{},attachmentAvailability:()=>false,resolveResource:()=>({label:'Synthetic',defaultMaxActiveTurns:1}),diagnostic:code=>diagnostics.push(code)});
     if(mode==='storage-unavailable'){
       await assert.rejects(graph.restoreStartup(),{code:'STORAGE_UNAVAILABLE'});
       assert.equal(sends,0);
@@ -170,10 +175,16 @@ for(const mode of ['running','suspended','completed','lost-terminal-projection',
     if(mode==='interrupt'||mode==='completed'||mode==='running'){
       const message=`FROM messages WHERE session_id='${sessionId}' AND role='assistant'`;
       const timeline=JSON.parse(String(f.scalar(`SELECT json_extract(metadata,'$.processTimeline') ${message}`)));
-      assert.deepEqual(timeline.map((entry:{itemId:string})=>entry.itemId),mode==='running'?['progress','tool','saved-tail','new-progress']:['progress','tool']);
+      assert.deepEqual(timeline.map((entry:{itemId:string})=>entry.itemId),mode==='running'?['progress','tool','saved-tail','new-progress']:mode==='interrupt'?['progress','tool','unfinished']:['progress','tool']);
       assert.equal(timeline[0].content,'Before restart');
       const items=JSON.parse(String(f.scalar(`SELECT items ${message}`)));
-      assert.deepEqual(items.map((item:{id:string})=>item.id),['tool']);
+      assert.deepEqual(items.map((item:{id:string})=>item.id),mode==='interrupt'?['tool','unfinished']:['tool']);
+      if(mode==='interrupt'){
+        assert.equal(typeof items[0].details.input,'string');
+        assert.equal(items[0].details.filePath,'saved.txt');
+        const changedFiles=JSON.parse(String(f.scalar(`SELECT json_extract(metadata,'$.changedFiles') ${message}`)));
+        assert.deepEqual(changedFiles.map(({path,changeType}:{path:string;changeType:string})=>({path,changeType})),[{path:'saved.txt',changeType:'modified'}]);
+      }
       if(mode==='completed')assert.equal(items[0].details.command,'echo updated');
       assert.equal(f.scalar(`SELECT count(*) FROM turn_process_checkpoints WHERE attempt_id='${attemptId}'`),0);
     }

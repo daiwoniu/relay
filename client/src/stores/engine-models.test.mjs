@@ -25,22 +25,27 @@ test('目录按引擎隔离、重复请求去重并区分 ready/stale/error', as
   assert.equal(errorStore.getState().byEngine.codex.status, 'error');
 });
 
-test('refresh 显式传给 API，切换草稿引擎清空不匹配选择', async () => {
+test('refresh 显式传给 API，临时改选引擎保留原引擎的模型草稿', async () => {
   const refreshes = [];
   const store = createEngineModelsStore(async (_engine, refresh) => { refreshes.push(refresh); return catalog(); });
   store.getState().setDraft('session-1', 'codex', { modelId: 'gpt-test', reasoningEffort: 'high' });
-  store.getState().switchDraftEngine('session-1', 'codebuddy');
-  assert.equal(store.getState().draftBySession['session-1'], undefined);
+  store.getState().setDraftEngine('session-1', 'codebuddy');
+  assert.equal(store.getState().engineByDraft['session-1'], 'codebuddy');
+  assert.equal(store.getState().draftBySession['session-1'].engineId, 'codex');
   await store.getState().load('codex', { refresh: true });
   assert.deepEqual(refreshes, [true]);
 });
 
-test('新会话发送成功后可单独清理模型草稿', () => {
+test('新会话发送成功后清理本项目手选的引擎和模型', () => {
   const store = createEngineModelsStore(async () => catalog());
   store.getState().setDraft('new:project-1', 'codex', { modelId: 'gpt-test', reasoningEffort: 'high' });
+  assert.equal(store.getState().engineByDraft['new:project-1'], 'codex');
+  store.getState().setDraftEngine('new:project-2', 'codebuddy');
   store.getState().setDraft('session-1', 'codex', { modelId: 'gpt-keep', reasoningEffort: null });
   store.getState().clearDraft('new:project-1');
   assert.equal(store.getState().draftBySession['new:project-1'], undefined);
+  assert.equal(store.getState().engineByDraft['new:project-1'], undefined);
+  assert.equal(store.getState().engineByDraft['new:project-2'], 'codebuddy');
   assert.equal(store.getState().draftBySession['session-1'].modelId, 'gpt-keep');
 });
 

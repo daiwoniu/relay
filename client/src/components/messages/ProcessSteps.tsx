@@ -142,9 +142,10 @@ function getStepInfo(step: ProcessStep): StepInfo {
       const isCommand = /execute|command|bash|shell|terminal/i.test(`${toolName} ${kind}`) || Boolean(rawInput?.command);
       const fullTitle = patchFiles.length > 0
         ? patchFiles.join('、')
-        : getToolCallTitle(rawInput, toolName || '工具调用');
+        : getToolCallTitle(rawInput, toText(details.title) || toolName || '工具调用');
       return {
-        action: isEdit ? '编辑文件' : isView ? '查看内容' : isCommand ? '执行命令' : '调用工具',
+        action: kind === 'execute' ? '执行命令' : kind === 'read' ? '查看内容'
+          : isEdit ? '编辑文件' : isView ? '查看内容' : isCommand ? '执行命令' : '调用工具',
         title: truncate(fullTitle, 180),
         fullTitle,
         command: input || undefined,
@@ -761,6 +762,7 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
           <div ref={processContentRef} className="process-timeline__content">
             {flowContext && !full && <div className="process-view-toolbar"><div className="process-view-switch" role="group" aria-label="处理过程展示方式">
               {(['list', 'time', 'category'] as const).map(mode => <button key={mode} type="button" aria-pressed={(hasSearchTarget ? 'list' : view) === mode} onClick={() => {
+                if ((hasSearchTarget ? 'list' : view) !== mode) featureAction('message','mode','message');
                 flowContext.ui.view = mode; setView(mode); if (mode !== 'list' && flowDetailsPending) onLoadFlowDetails?.();
               }}>{({ list: '普通列表', time: '时间流', category: '分类流' })[mode]}</button>)}
             </div><div className="process-view-toolbar__extras" ref={setFlowToolbarTarget} /></div>}

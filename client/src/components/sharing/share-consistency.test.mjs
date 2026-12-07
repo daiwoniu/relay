@@ -47,6 +47,44 @@ test('时间线单独叙述在分享与完整导出中均可见', () => {
   assert.equal(getShareProcessSummary(data).records, 1);
 });
 
+test('豆包普通消息过程可渲染思考、工具标题与计划，无需 Codex 流程上下文', () => {
+  const html = render(compiled.exports.Assistant, {
+    content: '最终结果',
+    full: true,
+    items: [
+      { id: 'read', type: 'dynamicToolCall', status: 'completed', details: {
+        kind: 'read', toolName: 'read', title: '读取说明文件', input: { path: 'README.md' }, output: '读取结果',
+      } },
+      { id: 'plan', type: 'plan', status: 'completed', details: { plan: [{ step: '核对说明', status: 'completed' }] } },
+      { id: 'approve', type: 'interaction', status: 'in_progress', details: {
+        title: '需要授权执行命令', interactionKind: 'command_approval', availableDecisions: ['accept', 'decline'],
+      } },
+    ],
+    processTimeline: [narrative, ...['read', 'plan', 'approve'].map(itemId => ({ type: 'operation', itemId }))],
+    onInteractionRespond: () => {},
+  });
+  assert.match(html, /核对材料后得出结果/);
+  assert.match(html, /查看内容/);
+  assert.match(html, /读取说明文件/);
+  assert.match(html, /计划 1\/1/);
+  assert.match(html, /需要授权执行命令/);
+  assert.match(html, /拒绝/);
+  assert.doesNotMatch(html, /处理过程展示方式/);
+});
+
+test('只有拒绝的会话授权展示说明和真实按钮', () => {
+  const html = render(compiled.exports.Assistant, {
+    content: '等待操作',
+    full: true,
+    items: [{ id: 'approval', type: 'interaction', status: 'in_progress',
+      details: { title: '需要授权使用工具', interactionKind: 'permissions_approval', availableDecisions: ['decline', 'decline', 'cancel'] } }],
+    onInteractionRespond: () => {},
+  });
+  assert.match(html, /此请求只提供「拒绝」操作/);
+  assert.match(html, />拒绝<\/button>/);
+  assert.doesNotMatch(html, />允许一次<\/button>|>本会话允许<\/button>/);
+});
+
 test('工具时间线存在时仍保留单独保存的过程文字', () => {
   const data = snapshot({ processContent: '独立保存的过程说明',
     processItems: [{ id: 'cmd', type: 'commandExecution', status: 'completed', details: { command: 'echo synthetic' } }],

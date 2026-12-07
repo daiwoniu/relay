@@ -17,11 +17,12 @@ function mockSessionApi(requestJson) {
   return module.exports;
 }
 
-test('会话列表加载后续 ID 页并恢复按最近活动排序', async () => {
+test('缺少 throwIfAborted 时仍加载后续 ID 页并恢复按最近活动排序', async () => {
   const first = Array.from({ length: 100 }, (_, n) => ({ id: `item-${String(n).padStart(3, '0')}`, updated_at: 1 }));
   const last = { id: 'item-100', updated_at: 2 };
   const urls = [];
   const signal = new AbortController().signal;
+  Object.defineProperty(signal, 'throwIfAborted', { value: undefined });
   const { listSessions } = mockSessionApi(async (url, options) => {
     urls.push(url);
     assert.equal(options.signal, signal);
@@ -31,6 +32,20 @@ test('会话列表加载后续 ID 页并恢复按最近活动排序', async () =
   assert.deepEqual(urls, ['/api/sessions?limit=100&afterId=', '/api/sessions?limit=100&afterId=item-099']);
   assert.equal(sessions.length, 101);
   assert.deepEqual(sessions.slice(0, 3), [last, first[99], first[98]]);
+});
+
+test('取消信号时拒绝继续请求下一页，并保留取消原因', async () => {
+  const controller = new AbortController();
+  Object.defineProperty(controller.signal, 'throwIfAborted', { value: undefined });
+  const reason = new DOMException('侧栏已关闭', 'AbortError');
+  let requests = 0;
+  const { listSessions } = mockSessionApi(async () => {
+    requests += 1;
+    controller.abort(reason);
+    return Array.from({ length: 100 }, (_, n) => ({ id: `item-${String(n).padStart(3, '0')}`, updated_at: 1 }));
+  });
+  await assert.rejects(listSessions(controller.signal), (error) => error === reason);
+  assert.equal(requests, 1);
 });
 
 test('后续页失败时不交付不完整的列表', async () => {

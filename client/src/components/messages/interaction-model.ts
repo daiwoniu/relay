@@ -1,9 +1,7 @@
 import type { ApprovalAction } from '../../generated/relay-contracts.ts';
+import { getMcpChoices } from '../../../../server/src/engine/interaction-choices.ts';
 
-export interface McpChoice {
-  value: string;
-  label: string;
-}
+export { getMcpChoices };
 
 const DEVICE_TYPE_LABELS: Record<string, string> = { desktop: '电脑', phone: '手机', tablet: '平板' };
 
@@ -86,32 +84,6 @@ export function getApprovalDecisionAvailability(details: Record<string, any>): {
   };
 }
 
-export function getMcpChoices(field: Record<string, any>): { choices: McpChoice[]; multiple: boolean } | null {
-  const source = field.type === 'array' && field.items && typeof field.items === 'object' ? field.items : field;
-  if (Array.isArray(source.enum)) {
-    return {
-      choices: source.enum.map((value: unknown, index: number) => ({
-        value: String(value),
-        label: String(source.enumNames?.[index] ?? value),
-      })),
-      multiple: field.type === 'array',
-    };
-  }
-  if (Array.isArray(source.oneOf)) {
-    const choices = source.oneOf.flatMap((option: unknown) => {
-        if (!option || typeof option !== 'object' || !('const' in option)) return [];
-        const value = String((option as Record<string, unknown>).const);
-        return [{ value, label: String((option as Record<string, unknown>).title ?? value) }];
-      });
-    if (choices.length === 0) return null;
-    return {
-      choices,
-      multiple: field.type === 'array',
-    };
-  }
-  return null;
-}
-
 export function isSupportedMcpForm(details: Record<string, any>): boolean {
   if (details.mode === 'url') return true;
   if (details.mode !== 'form') return false;
@@ -156,9 +128,29 @@ export function isMcpFormComplete(details: Record<string, any>, formData: Record
   });
 }
 
+export function resolveMcpSubmission(
+  details: Record<string, any>,
+  supported: boolean,
+  formData: Record<string, unknown>,
+  manualJson: string,
+): { value: Record<string, unknown> | null; error?: string } {
+  if (details.mode === 'url') return { value: {} };
+  if (supported) return { value: isMcpFormComplete(details, formData) ? formData : null };
+  try {
+    const value: unknown = JSON.parse(manualJson);
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? { value: value as Record<string, unknown> }
+      : { value: null, error: '请输入 JSON 对象' };
+  } catch {
+    return { value: null, error: 'JSON 格式不正确' };
+  }
+}
+
 export function getMcpDirectSubmission(details: Record<string, any>): { formData: Record<string, unknown> } | null {
   if (details.mode === 'url') return { formData: {} };
   if (!isSupportedMcpForm(details)) return null;
   const formData = buildMcpDefaults(details);
+  const fields = Object.entries<Record<string, unknown>>(details.requestedSchema.properties ?? {});
+  if (fields.some(([name, field]) => getMcpChoices(field) && !Object.prototype.hasOwnProperty.call(formData, name))) return null;
   return isMcpFormComplete(details, formData) ? { formData } : null;
 }

@@ -34,9 +34,9 @@ export const ANALYTICS_ATTRIBUTE_VALUES = {
   fileKind: ['text','code','markdown','html','image','pdf','word','spreadsheet','archive','audio','video','other'],
   sizeBucket: ['empty','under_1mb','1_5mb','5_20mb','over_20mb'],
   countBucket: ['0','1','2_5','6_20','over_20'],
-  engine: ['codex','codebuddy','opencode','zcode','other'],
+  engine: ['codex','codebuddy','opencode','zcode','doubao','other'],
   settingKey: [
-    'profile','avatar','username','password','default_project','default_engine','default_model',
+    'profile','avatar','username','password','default_project','default_engine','default_model','project_conversation_default',
     'theme','background','notification','sound','volume','preview_capacity','preview_image','concurrency',
   ],
   mode: [
@@ -232,7 +232,7 @@ view('notes'); action('notes',['create','edit_commit','activate','insert','delet
 local('notes',['copy']);
 action('message',[
   'source','rendered','select','cancel_selection','search','search_result','load_history',
-  'scroll_bottom','expand_process','expand_files','expand_report','expand_details','close',
+  'scroll_bottom','expand_process','expand_files','expand_report','expand_details','close','mode',
 ],['countBucket']);
 local('message',['copy','refresh']);
 view('interaction'); action('interaction',['expand','collapse','cancel'],['countBucket']);
@@ -253,7 +253,7 @@ local('share',['copy_link','open_external','export_html']);
 register('share','operation_result',['load_public'],'client','required',['durationMs','reasonCode'],true);
 view('trash'); action('trash',['mode','search','filter','load_more','preview','cancel'],['mode','countBucket']);
 remote('trash',['restore','delete','delete_permanently'],['mode','countBucket']);
-view('settings',['section']); action('settings',['section','minimize','restore','preview_theme','discard','cancel'],['section','settingKey','mode']);
+view('settings',['section']); action('settings',['section','minimize','restore','preview_theme','discard','cancel','expand','collapse','select_project','retry'],['section','settingKey','mode']);
 local('settings',['sound_preview']);
 remote('settings',['save','upload_asset','delete_asset'],['section','settingKey','mode','sizeBucket']);
 view('workbench'); action('workbench',['filter','search','details','load_more','open_session','mode'],['mode','countBucket']);

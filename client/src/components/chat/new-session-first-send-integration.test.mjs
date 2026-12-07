@@ -28,3 +28,13 @@ test('仅在消息权威缺失时删除首次发送创建的空会话', () => {
   assert.match(handleSend, /error instanceof ApiError && error\.status === 404[\s\S]*?'missing'/);
   assert.match(handleSend, /discard:[\s\S]*?await deleteSession\(targetSessionId\)[\s\S]*?removeSession\(targetSessionId\)/);
 });
+
+test('工作目录草稿在发送确认前保留，确认后才切换到实际项目', () => {
+  const ensureProject = source.slice(
+    source.indexOf('const ensureProjectForInput = async'),
+    source.indexOf('const currentSession =', source.indexOf('const ensureProjectForInput = async')),
+  );
+  const onAccepted = source.slice(source.indexOf('onAccepted: () =>'), source.indexOf('discard: async () =>'));
+  assert.doesNotMatch(ensureProject, /setCurrentProject|setPendingProject/);
+  assert.match(onAccepted, /location\.pendingProjectPath === pendingProjectPath[\s\S]*?setCurrentProject\(targetProjectId\)/);
+});

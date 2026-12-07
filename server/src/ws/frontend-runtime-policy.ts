@@ -1,10 +1,6 @@
 import type { SessionStatus, SessionDto } from '../contracts/index.js';
 import type { SessionRuntime } from '../engine/runtime.js';
-import { getRuntimeExecutionStage } from './frontend-protocol.js';
-
-function getEngineDisplayName(engine: SessionRuntime['engine']): 'Codex' | 'CodeBuddy' | 'OpenCode' {
-  return engine === 'codex' ? 'Codex' : engine === 'codebuddy' ? 'CodeBuddy' : 'OpenCode';
-}
+import { getEngineDisplayName, getRuntimeExecutionStage } from './frontend-protocol.js';
 
 export function getServiceRecoverySendError(isRecoveryInProgress: boolean) {
   return isRecoveryInProgress

@@ -1,7 +1,7 @@
 {
   "name": "relay",
   "private": true,
-  "version": "0.62.0",
+  "version": "0.63.0",
   "license": "AGPL-3.0-only",
   "type": "module",
   "engines": {
@@ -9,12 +9,12 @@
   },
   "scripts": {
     "help": "node scripts/help.mjs",
-    "setup": "node scripts/setup.mjs",
-    "start": "node scripts/launcher-host.mjs",
-    "dev": "node scripts/launcher-host.mjs --dev",
-    "stop": "node scripts/start.mjs --stop",
-    "restart": "node scripts/launcher-host.mjs --restart",
-    "check": "node scripts/start.mjs --check-only",
+    "setup": "node scripts/relay-command.mjs setup",
+    "start": "node scripts/relay-command.mjs start",
+    "dev": "node scripts/relay-command.mjs dev",
+    "stop": "node scripts/relay-command.mjs stop",
+    "restart": "node scripts/relay-command.mjs restart",
+    "check": "node scripts/relay-command.mjs check",
     "version:assess": "node scripts/version-assessment.mjs",
     "performance:engines": "node scripts/engine-performance-report.mjs",
     "acceptance:auth": "node scripts/acceptance/auth.mjs",

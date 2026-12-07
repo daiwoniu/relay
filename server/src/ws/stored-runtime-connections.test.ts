@@ -494,6 +494,38 @@ test('idle reconnection preserves the external ID and refuses a provider-created
     await assert.rejects(h.pool.closeSession('draft'),{code:'CONFLICT'});
   }finally{await h.cleanup();}
 });
+test('idle transport retirement during preparation reconnects the same conversation before sending',async()=>{
+  const h=await setup(),release=gate();
+  try{
+    await h.enqueue(1);await h.scheduler.drain(key);await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-1');await h.finish(1);
+    h.models(release);await h.enqueue(2);const dispatch=h.scheduler.drain(key);
+    await until(()=>h.modelCalls()===2);
+    h.raw[0]!.close();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    release.resolve();await dispatch;
+    assert.deepEqual(h.failedDispatches,[]);
+    await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-2');await h.finish(2);
+    assert.equal(h.raw.length,2);
+    assert.equal(h.raw[1]!.options.externalSessionId,'external');
+    assert.deepEqual(h.raw[0]!.inputs,['input-1']);
+    assert.deepEqual(h.raw[1]!.inputs,['input-2']);
+    assert.deepEqual(h.failures,[]);
+  }finally{release.resolve();await h.cleanup();}
+});
+test('discarding an unsubmitted continuation cannot restore the retired idle runtime',async()=>{
+  const h=await setup(),release=gate();
+  try{
+    await h.enqueue(1);await h.scheduler.drain(key);await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-1');await h.finish(1);
+    h.raw[0]!.close();h.models(release);await h.enqueue(2);const dispatch=h.scheduler.drain(key);
+    await until(()=>h.modelCalls()===2);
+    h.f.mutate("UPDATE messages SET content='changed input' WHERE id='user-2'");
+    release.resolve();await dispatch;
+    assert.deepEqual(h.failedDispatches,[false]);
+    assert.equal(h.runtimes.has('draft'),false);
+    assert.equal(h.raw.length,1);
+    assert.deepEqual(h.raw[0]!.inputs,['input-1']);
+  }finally{release.resolve();await h.cleanup();}
+});
 test('transport close between preparation and dispatch settles a real local failure without sending',async()=>{
   const h=await setup();try{await h.enqueue(1);await h.scheduler.drain(key);await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-1');await h.finish(1);
     await h.enqueue(2);const selected=await h.prepare();h.raw[0]!.close();await selected.prepared.invoke();await selected.prepared.release({invoked:true});

@@ -919,3 +919,34 @@
 .conversation-defaults__label { margin-bottom: .5rem; }
 .conversation-defaults__label > div { color: var(--color-text); font-size: .75rem; font-weight: 500; }
 .conversation-defaults > [role="alert"] { margin-top: .75rem; }
+.conversation-defaults__details, .conversation-defaults__project-group {
+  margin-top: 1rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--color-border-light);
+}
+.conversation-defaults__details > summary {
+  color: var(--color-text);
+  font-size: .75rem;
+  font-weight: 600;
+  padding-block: .5rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.conversation-defaults__summary-value {
+  margin-inline-start: .5rem;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.conversation-defaults__details .conversation-defaults__engine {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: .5rem;
+}
+.conversation-defaults__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-top: .75rem;
+}

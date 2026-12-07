@@ -29,7 +29,7 @@ import { loadSearchHistoryUntilCurrentTarget, type SearchHistoryTarget } from '.
 import { moveSearchMatchIndex } from './session-search-navigation';
 import { retainExpandedViewportHeight, shouldKeepComposerBehindSearchKeyboard } from './mobile-search-keyboard';
 import { LATEST_MESSAGE_LOADING_DELAY_MS, MESSAGE_INITIAL_REQUEST_TIMEOUT_MS, getLatestMessageBubbleStatus, isLatestMessageReplyMissing, shouldRefreshOnPageShow, shouldReconnectAfterResume, type LatestMessageRefreshStatus } from './latest-message-refresh';
-import type { EngineId, EnginePreferencesDto, SendAttachmentDto } from '../../generated/relay-contracts';
+import type { EnginePreferencesDto, SendAttachmentDto } from '../../generated/relay-contracts';
 import { buildOptimisticUserMessage } from './send-message-presentation';
 import { engineLabel } from '../../engine/catalog';
 import TrashProjectRecoveryDialog, { useTrashProjectRecovery } from '../trash/TrashProjectRecoveryDialog';
@@ -51,6 +51,11 @@ import type { ComposerFocusOutletContext } from './composer-focus';
 import { publishResourceDeletionNotice } from '../../stores/resource-deletion-notice';
 import { useEngineStatuses } from './use-engine-statuses';
 import { resolveDefaultEngine } from './default-engine';
+import { getChatDraftKey } from './chat-drafts';
+import { useProjectConversationDefaults } from '../../stores/project-conversation-defaults';
+import { useEngineModelsStore } from '../../stores/engine-models';
+import { reconcileProjectModelPreferences, resolveComposerModelPreferences } from './composer-model-preferences';
+import { findOwnedProjectByDirectory } from '../layout/session-project';
 import { ChatViewComposerRegion, ChatViewDialogs, ChatViewHeaderRegion, ChatViewMessageRegion, type ChatViewDeleteTarget } from './ChatViewPresentation';
 function getScreenOrientationKey(): string {
   if (typeof window === 'undefined') return 'unknown';
@@ -91,7 +96,6 @@ export default function ChatView() {
     addProject,
     setCurrentProject,
     pendingProjectPath,
-    setPendingProject,
     updateSessionPinned,
     updateSessionTitle,
     updateSession,
@@ -127,8 +131,8 @@ export default function ChatView() {
   const [shareSelectionMode, setShareSelectionMode] = useState(false);
   const [selectedShareMessageIds, setSelectedShareMessageIds] = useState<Set<string>>(new Set());
   const { engineStatuses, engineStatusState, applyEngineStatusSnapshot } = useEngineStatuses();
-  const [newSessionEngine, setNewSessionEngine] = useState<EngineId | null>(null);
-  const [engineFallbackNotice, setEngineFallbackNotice] = useState<string | null>(null);
+  const projectDefaults = useProjectConversationDefaults(state => state.userId === user?.id ? state.defaults : null);
+  const projectDefaultsError = useProjectConversationDefaults(state => state.userId === user?.id ? state.error : '');
   const [cancellingQueuedSessionId, setCancellingQueuedSessionId] = useState<string | null>(null);
   const [forkingTarget, setForkingTarget] = useState<'tail' | string | null>(null);
   const [createSessionTarget, setCreateSessionTarget] = useState<{
@@ -660,28 +664,31 @@ export default function ChatView() {
     startSearchHistoryLoad();
   }, [ensureMessageDetails, startSearchHistoryLoad]);
 
-  const ensureProjectForInput = async (commitLocation = true): Promise<string> => {
-    let targetProjectId = currentProjectId;
+  const ensureProjectForInput = async (): Promise<string> => {
     if (pendingProjectPath) {
       const project = await trashProjectRecovery.createOrPrompt(pendingProjectPath);
       addProject(project);
-      if (commitLocation) {
-        setCurrentProject(project.id);
-        setPendingProject(null);
-      }
-      targetProjectId = project.id;
+      return project.id;
     }
-    if (!targetProjectId) throw new Error('请先选择项目');
-    return targetProjectId;
+    if (!currentProjectId) throw new Error('请先选择项目');
+    return currentProjectId;
   };
 
-  useEffect(() => {
-    if (activeSessionId || engineStatuses.length === 0 || !currentProjectId) return;
-    const preferred = user?.defaultEngine ?? 'codex';
-    const resolved = resolveDefaultEngine(preferred, engineStatuses);
-    setNewSessionEngine(resolved.engine);
-    setEngineFallbackNotice(resolved.fallback ? `默认 ${engineLabel(preferred)} 当前不可用，本次已临时回退` : null);
-  }, [activeSessionId, currentProjectId, engineStatuses, user?.defaultEngine]);
+  const currentSession = sessions.find((session) => session.id === activeSessionId);
+  const engineDraftKey = activeSessionId || getChatDraftKey({ sessionId: null, pendingProjectPath, currentProjectId });
+  const explicitEngine = useEngineModelsStore(state => state.engineByDraft[engineDraftKey]);
+  const draftTargetProjectId = pendingProjectPath
+    ? findOwnedProjectByDirectory(projects, pendingProjectPath, user?.id)?.id : currentProjectId;
+  const projectPreferences = !currentSession?.engine && draftTargetProjectId
+    ? projectDefaults?.find(entry => entry.projectId === draftTargetProjectId)?.preferences : undefined;
+  const accountEngine = user?.defaultEngine ?? 'codex';
+  const preferredEngine = projectPreferences?.engine ?? accountEngine;
+  const resolvedEngine = resolveDefaultEngine(preferredEngine, engineStatuses, accountEngine);
+  const hasDraftProject = Boolean(currentProjectId || pendingProjectPath);
+  const selectedEngine = currentSession?.engine ?? explicitEngine ?? (hasDraftProject ? resolvedEngine.engine : null);
+  const engineFallbackNotice = hasDraftProject && !currentSession?.engine && !explicitEngine && resolvedEngine.fallback && resolvedEngine.engine
+    ? `${projectPreferences ? '项目' : '账号'}默认引擎 ${engineLabel(preferredEngine)} 暂不可用，本次使用 ${engineLabel(resolvedEngine.engine)}` : null;
+  const waitingForProjectDefaults = Boolean(user && hasDraftProject && !projectDefaults && !projectDefaultsError && !explicitEngine);
 
   const handleSend = async (content: string, attachments: SendAttachmentDto[], messageId: string, onConfirmationState?: (state: 'verifying') => void, enginePreferences?: EnginePreferencesDto, replyToAsyncQuestionId?: string): Promise<boolean> => {
     if (managementBrowseEmpty) return false;
@@ -695,10 +702,24 @@ export default function ChatView() {
     let workspaceId: string | undefined;
     let workspaceTaskTitle: string | undefined;
     let hasWorkspaceTaskLaunch = false;
+    let sendEngine = selectedEngine;
+    let sendPreferences = enginePreferences;
     const creatingSession = !targetSessionId;
     const navigationVersionAtSend = activeSessionOpenVersion;
     try {
       targetProjectId = await ensureProjectForInput();
+      // Registration can resolve an existing project even when the local list had not loaded it.
+      if (creatingSession && pendingProjectPath && !explicitEngine && targetProjectId !== draftTargetProjectId) {
+        const targetPreferences = projectDefaults?.find(entry => entry.projectId === targetProjectId)?.preferences;
+        if (targetPreferences) {
+          sendEngine = resolveDefaultEngine(targetPreferences.engine, engineStatuses, accountEngine).engine;
+          const catalog = sendEngine === targetPreferences.engine && (targetPreferences.modelId || targetPreferences.serviceTier)
+            ? await useEngineModelsStore.getState().load(sendEngine, { refresh: true }).catch(() => undefined) : undefined;
+          const resolved = reconcileProjectModelPreferences(targetPreferences, catalog?.stale ? undefined : catalog?.models);
+          sendPreferences = { ...resolveComposerModelPreferences(sendEngine, user, undefined, undefined, resolved.preferences), revision: 0 };
+        }
+      }
+      if (!sendEngine) throw new Error('请选择一个可用的 AI 引擎');
       if (creatingSession && typeof sessionStorage !== 'undefined') {
         const taskLaunch = readWorkspaceTaskLaunch(sessionStorage, targetProjectId, Date.now());
         hasWorkspaceTaskLaunch = Boolean(taskLaunch);
@@ -722,10 +743,8 @@ export default function ChatView() {
       || ['processing', 'recovering', 'awaiting_action', 'stopping'].includes(currentSession?.status || ''));
     if (!isRunningFollowup) addMessage(targetSessionId, buildOptimisticUserMessage({ sessionId: targetSessionId, messageId, content, attachments, replyToAsyncQuestionId }));
     try {
-      const selectedEngine = currentSession?.engine ?? newSessionEngine;
       const sendMessage = async () => {
-        if (!selectedEngine) throw new Error('请选择一个可用的 AI 引擎');
-        await send(targetSessionId, content, messageId, attachments, onConfirmationState, selectedEngine, enginePreferences, workspaceTaskId, replyToAsyncQuestionId, workspaceId);
+        await send(targetSessionId, content, messageId, attachments, onConfirmationState, sendEngine, sendPreferences, workspaceTaskId, replyToAsyncQuestionId, workspaceId);
       };
       if (creatingSession) {
         await settleCreatedSessionFirstSend({
@@ -743,6 +762,11 @@ export default function ChatView() {
             if (hasWorkspaceTaskLaunch && typeof sessionStorage !== 'undefined') {
               clearWorkspaceTaskLaunch(sessionStorage);
               if (user?.id) invalidateWorkspaceDashboard(user.id);
+            }
+            const location = useChatStore.getState();
+            if (pendingProjectPath && location.pendingProjectPath === pendingProjectPath
+              && !location.activeSessionId && location.activeSessionOpenVersion === navigationVersionAtSend) {
+              setCurrentProject(targetProjectId);
             }
             const current = useChatStore.getState();
             if (shouldAutoActivateCreatedSession({
@@ -837,13 +861,11 @@ export default function ChatView() {
       throw error;
     }
   }, [activeSessionId, prependMessages, updateMessageRegion]);
-  const currentSession = sessions.find((s) => s.id === activeSessionId);
   const queuedTurn = useEngineConcurrencyStore((state) => activeSessionId ? state.queueBySessionId[activeSessionId] || null : null);
   const queuedResourceConcurrency = useEngineConcurrencyStore((state) => queuedTurn
     ? state.concurrencyByResourceKey[queuedTurn.resourceKey]
     : undefined);
   const draftSession = Boolean(currentSession && !currentSession.engine);
-  const selectedEngine = currentSession?.engine ?? newSessionEngine;
   engineSelectionContextRef.current = `${activeSessionId}\0${activeSessionOpenVersion}\0${currentProjectId}\0${pendingProjectPath}`;
   const currentEngineStatus = selectedEngine
     ? engineStatuses.find((status) => status.id === selectedEngine)
@@ -855,6 +877,8 @@ export default function ChatView() {
       : null
     : engineStatusState === 'loading'
       ? { message: '正在检查可用引擎…', tone: 'processing' as const, reason: '新会话正在获取各引擎的可用状态。', nextStep: '等待检查完成后选择可用引擎。' }
+      : waitingForProjectDefaults
+        ? { message: '正在读取项目默认设置…', tone: 'processing' as const, reason: '新对话正在确认该项目的引擎和模型设置。' }
       : engineStatusState === 'error'
         ? { message: '无法获取引擎状态，请稍后重试', tone: 'danger' as const, reason: '引擎状态查询失败，暂时无法确认可发送的引擎。', nextStep: '稍后重新检查引擎状态。' }
         : selectedEngine && !currentEngineStatus?.available
@@ -862,7 +886,9 @@ export default function ChatView() {
           : !engineStatuses.some((status) => status.available)
           ? { message: '当前没有可用的 AI 引擎', tone: 'danger' as const, reason: '本次状态检查没有发现可发送消息的引擎。', nextStep: '检查引擎维护状态，待至少一个引擎恢复后重试。' }
           : engineFallbackNotice
-            ? { message: engineFallbackNotice, tone: 'warning' as const, reason: '账号默认引擎暂时不可用，新会话已临时选用其他可用引擎。', nextStep: '可以继续使用当前引擎，或在引擎选择器中重新选择。' }
+             ? { message: engineFallbackNotice, tone: 'warning' as const, reason: '默认引擎暂时不可用，新对话临时选用了其他可用引擎。', nextStep: '可以继续使用当前引擎，或在引擎选择器中重新选择。' }
+             : hasDraftProject && !projectDefaults && projectDefaultsError && !explicitEngine
+               ? { message: '项目默认设置读取失败，本次使用账号默认', tone: 'warning' as const, reason: projectDefaultsError, nextStep: '可以手动选择引擎和模型，或到个人设置重新读取项目默认值。' }
             : null;
   const searchNavigationVisible = Boolean(
     activeSessionId
@@ -1328,7 +1354,7 @@ export default function ChatView() {
         keepComposerBehindSearchKeyboard={keepComposerBehindSearchKeyboard}
         chatInputProps={{
           onSend: handleSend,
-          onEnsureProject: () => ensureProjectForInput(false),
+          onEnsureProject: ensureProjectForInput,
           onCancelQueued: () => { void handleCancelQueuedTurn(); },
           sessionId: activeSessionId,
           isStreaming: isCurrentSessionRunning,
@@ -1339,6 +1365,7 @@ export default function ChatView() {
           isCancellingQueued: isCancellingQueuedTurn,
           projectName: currentProject?.name,
           selectedEngine,
+          projectPreferences,
           engineStatuses,
           engineLocked: !draftSession && Boolean(currentSession?.engine),
           engineFallbackNotice,
@@ -1347,8 +1374,7 @@ export default function ChatView() {
             return () => {
               if (intent !== engineSelectionContextRef.current) return;
               engineSelectionContextRef.current = '';
-              setNewSessionEngine(engine);
-              setEngineFallbackNotice(null);
+              useEngineModelsStore.getState().setDraftEngine(engineDraftKey, engine);
             };
           },
           onEngineStatusesChange: applyEngineStatusSnapshot,

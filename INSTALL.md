@@ -9,11 +9,11 @@
 ## 前置条件
 
 - Git：用于获取和更新源码。
-- Node.js 24 或更高版本，内置 SQLite 不低于 3.51.3。目前已验证 Node.js 24.18.0，初始化时会检查版本要求。
+- Relay 运行时要求 Node.js 24+、内置 SQLite 3.51.3+ 和 npm。Windows 初始化入口可以自动补齐；macOS 和 Linux 需先准备合格的 Node.js 和 npm。
 
 不必安装全部四个引擎，但发送消息前至少需要安装并配置好一个。暂时没有可用引擎时，Relay 仍可初始化和启动，也可浏览历史、查看分享和创建草稿会话。
 
-### 安装 Node.js
+### 在 macOS 和 Linux 上安装 Node.js
 
 Relay 的初始化器、后端和前端都依赖 Node.js。请从 [Node.js 官网](https://nodejs.org/) 下载并安装 **24 或更高版本的 LTS 版本**，安装时保留将 Node.js 添加到 `PATH` 的默认选项。Node.js 安装包会同时安装 npm，无需单独安装。
 
@@ -24,7 +24,7 @@ node --version
 npm --version
 ```
 
-`node --version` 应显示 `v24.x.x` 或更高版本。初始化器会检查内置 SQLite 版本；当前已验证 Node.js 24.18.0。如果终端提示找不到 `node` 或 `npm`，请先重新打开终端；仍无法识别时，检查 Node.js 安装目录是否已加入系统 `PATH`。Windows 默认安装目录通常为 `C:\Program Files\nodejs\`。
+`node --version` 应显示 `v24.x.x` 或更高版本。初始化器会检查内置 SQLite 版本，已验证的版本包括 Node.js 24.18.0。如果终端提示找不到 `node` 或 `npm`，请先重新打开终端，再检查 Node.js 安装目录是否已加入 `PATH`。
 
 ### 安装并配置 Codex
 
@@ -71,6 +71,13 @@ codex login status
 
 - **OpenCode**：当前适配器识别 `opencode` CLI，通过 ACP stdio 接入；维护面板的安装与升级使用固定的 `opencode-ai` npm 包。也可自行安装 CLI，在终端完成 Provider 配置后到维护面板重新检测。登录、密钥与 Provider 配置由用户管理。
 - **ZCode**：安装并配置 ZCode 桌面应用，Relay 使用其安装目录内 `resources/glm/zcode.cjs` 的 app-server stdio 入口；有自定义安装位置时可通过 `RELAY_ZCODE_EXECUTABLE` 指定入口。它不依赖独立 npm 全局 CLI。升级在 ZCode 的“帮助 → 检查更新”或托盘菜单中完成，Relay 面板提供重新检测和打开当前设备 ZCode 的入口。
+### 安装并配置豆包
+
+1. 在 Relay 主机上运行 `npm install -g @bytedance/doubao-cli --foreground-scripts`。
+2. 运行 `doubao login` 并完成登录。
+3. 在 Relay 新建对话，打开引擎选择器并选择「豆包」。
+
+Relay 使用官方 CLI 的 ACP 入口，按会话启动。引擎面板显示安装、登录和协议状态。
 
 这两个引擎均由后端按会话管理 stdio 子进程，不需要额外固定监听端口。CLI/桌面应用已安装不等于协议和 Provider 已可用，以引擎维护面板的检测结果为准。
 
@@ -108,7 +115,15 @@ cd relay
 
 ## 首次初始化
 
-安装 Relay 依赖并检查运行环境：
+Windows x64 和 ARM64 可在仓库根目录直接初始化，包括尚未安装 Node.js 的电脑：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/relay.ps1 setup
+```
+
+初始化会优先使用仓库里已有的合格运行时，其次使用系统里兼容的 Node.js 和 npm。需要补装时，从 `nodejs.org` 下载固定的 Node.js 24.18.0 LTS 压缩包，按随代码固定的官方 SHA-256 校验后安装到 `.relay-setup/runtime/`。后续 Relay 启动和维护命令会复用它，系统 Node.js、全局 PATH 和 npm 配置保持原样。命令里的执行策略只影响本次 PowerShell 进程。
+
+已能运行 npm 时，Windows 也可使用 `npm run setup` 自动补装兼容运行时。macOS 和 Linux 在准备好 Node.js 和 npm 后使用同一命令：
 
 ```shell
 npm run setup
@@ -124,6 +139,8 @@ npm run setup
 
 Windows PowerShell 若因执行策略阻止 `npm.ps1` 而无法运行命令，可改用 `npm.cmd`，例如 `npm.cmd run setup`，无需为此修改全局执行策略。
 
+PowerShell 入口的选项可直接追加，例如 `scripts/relay.ps1 setup --registry=china`；`--check-only` 只做检查，不下载 Node.js 或安装项目依赖。npm 镜像选项用于前后端 npm 包，Node.js 压缩包仍需访问 `nodejs.org`。
+
 ```shell
 # 只检查，不安装
 npm run setup -- --check-only
@@ -137,6 +154,8 @@ npm run setup -- --registry=current
 ```
 
 ## 启动、停止与重启
+
+Windows 如果没有系统 npm，可使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/relay.ps1 start` 启动；同一个入口支持 `dev`、`stop`、`restart` 和 `check`，参数直接追加在命令名后。
 
 ```shell
 npm run start
@@ -266,7 +285,7 @@ npm run restart -- --dev --lan
 
 ### 引擎维护
 
-在对话的引擎选择器中打开「查看引擎状态」，可查看 Codex、CodeBuddy、OpenCode 和 ZCode 的安装版本、可用状态及更新信息。所有登录用户均可查看。管理员也可从左下角头像菜单进入「管理中心 → 引擎维护」，执行维护操作或保存最大并发设置。
+在对话的引擎选择器中打开「查看引擎状态」，可查看各引擎的安装版本、可用状态及更新信息。所有登录用户均可查看。管理员也可从左下角头像菜单进入「管理中心 → 引擎维护」，执行各引擎支持的维护操作或保存最大并发设置。
 
 | 引擎 | 维护能力与限制 |
 | --- | --- |
@@ -274,6 +293,7 @@ npm run restart -- --dev --lan
 | CodeBuddy | 安装、重新检测、无活动实例时升级；升级后检查可用性，失败时尝试回退 |
 | OpenCode | 使用固定 npm 包安装、无活动实例时升级及重新检测 |
 | ZCode | 重新检测、打开当前设备的 ZCode；更新由桌面应用完成 |
+| 豆包 | 查看安装与登录状态、检查 CLI 更新 |
 
 CodeBuddy 回退也失败时，会继续阻止新会话并提示终端修复；官方 npm 安装及来源验证成功后遇到额度 429 的处理方式见[CodeBuddy 安装说明](#安装并登录-codebuddy)。
 

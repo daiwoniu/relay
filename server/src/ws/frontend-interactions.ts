@@ -10,6 +10,7 @@ import {
 } from '../engine/interactions.js';
 import type { RuntimeTurnItem } from '../engine/runtime.js';
 import { DESKTOP_BROWSER_HANDOFF } from '../browser/handoff-guidance.js';
+import { ACP_FORM_ELICITATION_METHOD } from '../engine/acp/interactions.js';
 
 const APPROVAL_INTERACTION_METHODS = new Set([
   'session/request_permission',
@@ -30,17 +31,21 @@ function presentationKind(kind: NormalizedInteractionKind): string {
   return 'unsupported_request';
 }
 
-function toStandardCommand(
+export function toStandardCommand(
   method: string,
   command: RespondInteractionCommand,
 ): InteractionResponseCommand {
   return {
     action: command.action === 'accept'
-      ? method === 'mcpServer/elicitation/request' ? 'submit' : 'accept_once'
+      ? isElicitationMethod(method) ? 'submit' : 'accept_once'
       : command.action,
     ...(command.answers ? { answers: command.answers } : {}),
     ...(command.formData ? { formData: command.formData } : {}),
   };
+}
+
+function isElicitationMethod(method: string): boolean {
+  return method === 'mcpServer/elicitation/request' || method === ACP_FORM_ELICITATION_METHOD;
 }
 
 function safeFallbackRequestId(requestId: string | number): string | number {
@@ -65,7 +70,7 @@ export function getPendingApprovalResolution(
     || method === 'interaction/requestUserInput' || method === DESKTOP_BROWSER_HANDOFF) {
     return action === 'submit' ? 'submitted' : action === 'cancel' ? 'cancel' : null;
   }
-  if (method === 'mcpServer/elicitation/request') {
+  if (isElicitationMethod(method)) {
     if (action === 'submit' || action === 'accept') return 'submitted';
     if (action === 'decline' || action === 'cancel') return action;
     return null;

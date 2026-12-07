@@ -178,20 +178,30 @@ async function main() {
   console.log();
   reportManagedPhase('checking');
 
+  const runtimeSuggestion = process.platform === 'win32'
+    ? '在仓库根目录执行 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/relay.ps1 setup 自动补齐运行时。'
+    : '请安装已验证的 Node.js 24 LTS 补丁版本；当前验证版本为 24.18.0。';
   const nodeMajor = parseNodeMajor(process.version);
   if (!Number.isFinite(nodeMajor) || nodeMajor < MIN_NODE_MAJOR) {
-    fail(`Node.js 版本过低：${process.version}，需要 v${MIN_NODE_MAJOR} 或更高版本`, ['请访问 https://nodejs.org/ 安装当前 LTS 版本。']);
+    fail(`Node.js 版本过低：${process.version}，需要 v${MIN_NODE_MAJOR} 或更高版本`, [runtimeSuggestion]);
   }
   console.log(`✓ Node.js：${process.version}`);
   try {
     const { assertStorageRuntime } = await import('./lib/storage-runtime.mjs');
     assertStorageRuntime();
   } catch {
-    fail('Node.js 内置 SQLite 不满足存储要求（需要 SQLite 3.51.3 或更高版本）', ['请安装已验证的 Node.js 24 LTS 补丁版本；当前验证版本为 24.18.0。']);
+    fail('Node.js 内置 SQLite 不满足存储要求（需要 SQLite 3.51.3 或更高版本）', [runtimeSuggestion]);
   }
 
   const npmVersion = requireSuccess(run('npm', ['--version']), 'npm 不可用', ['重新安装 Node.js，并确保 npm 已加入 PATH。']);
   console.log(`✓ npm：${npmVersion}`);
+
+  if (fs.existsSync(path.join(ROOT, '.git'))) {
+    const conflicts = run('git', ['diff', '--name-only', '--diff-filter=U']);
+    if (!conflicts.error && conflicts.status === 0 && String(conflicts.stdout).trim()) {
+      fail('存在未解决的 Git 冲突', ['请先解决冲突并暂存解决结果，再执行 setup。']);
+    }
+  }
 
   const savedState = readSetupState(STATE_PATH);
   const areaStates = {};

@@ -17,7 +17,7 @@ export interface EngineDefinition {
     executableCandidates: readonly string[];
   };
   acp?: {
-    launchMode: 'codebuddy' | 'opencode';
+    launchMode: 'codebuddy' | 'opencode' | 'doubao';
     loginRequired: boolean;
     modelOptionKey: string;
   };
@@ -106,6 +106,27 @@ export const ENGINE_DEFINITIONS: Record<EngineId, EngineDefinition> = {
     install: {
       packageName: '',
       executableCandidates: ['resources/glm/zcode.cjs'],
+    },
+  },
+  doubao: {
+    id: 'doubao',
+    label: '豆包',
+    shortName: 'DB',
+    vendor: '字节跳动',
+    position: '通过豆包 CLI 使用豆包工作',
+    badgeColor: '#5362e8',
+    docsUrl: 'https://www.npmjs.com/package/@bytedance/doubao-cli',
+    transport: 'acp-stdio',
+    adapterKind: 'acp',
+    capabilities: { ...SHARED_AGENT_CAPABILITIES, tokenUsage: false },
+    install: {
+      packageName: '@bytedance/doubao-cli',
+      executableCandidates: ['doubao'],
+    },
+    acp: {
+      launchMode: 'doubao',
+      loginRequired: true,
+      modelOptionKey: 'model',
     },
   },
 };

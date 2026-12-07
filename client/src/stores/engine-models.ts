@@ -18,11 +18,12 @@ export interface EngineModelDraft {
 export interface EngineModelsState {
   byEngine: Partial<Record<EngineId, EngineModelsEntry>>;
   draftBySession: Record<string, EngineModelDraft>;
+  engineByDraft: Partial<Record<string, EngineId>>;
   load(engineId: EngineId, options?: { refresh?: boolean }): Promise<EngineModelCatalogDto>;
   invalidate(engineId: EngineId): void;
   setDraft(sessionId: string, engineId: EngineId, preferences: Omit<EngineModelDraft, 'engineId'>): void;
+  setDraftEngine(draftKey: string, engineId: EngineId): void;
   clearDraft(sessionId: string): void;
-  switchDraftEngine(sessionId: string, engineId: EngineId): void;
 }
 
 type FetchCatalog = (engineId: EngineId, refresh: boolean) => Promise<EngineModelCatalogDto>;
@@ -36,6 +37,7 @@ function stateCreator(
   return {
     byEngine: {},
     draftBySession: {},
+    engineByDraft: {},
     load: (engineId, options = {}) => {
       const currentRequest = inFlight.get(engineId);
       if (currentRequest) return currentRequest;
@@ -89,19 +91,18 @@ function stateCreator(
     }),
     setDraft: (sessionId, engineId, preferences) => set((state) => ({
       draftBySession: { ...state.draftBySession, [sessionId]: { engineId, ...preferences } },
+      engineByDraft: { ...state.engineByDraft, [sessionId]: engineId },
+    })),
+    setDraftEngine: (draftKey, engineId) => set(state => ({
+      engineByDraft: { ...state.engineByDraft, [draftKey]: engineId },
     })),
     clearDraft: (sessionId) => set((state) => {
-      if (!state.draftBySession[sessionId]) return state;
+      if (!state.draftBySession[sessionId] && !state.engineByDraft[sessionId]) return state;
       const draftBySession = { ...state.draftBySession };
+      const engineByDraft = { ...state.engineByDraft };
       delete draftBySession[sessionId];
-      return { draftBySession };
-    }),
-    switchDraftEngine: (sessionId, engineId) => set((state) => {
-      const current = state.draftBySession[sessionId];
-      if (!current || current.engineId === engineId) return state;
-      const next = { ...state.draftBySession };
-      delete next[sessionId];
-      return { draftBySession: next };
+      delete engineByDraft[sessionId];
+      return { draftBySession, engineByDraft };
     }),
   };
 }

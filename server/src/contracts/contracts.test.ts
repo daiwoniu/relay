@@ -463,7 +463,7 @@ test('共享契约校验 sync_state item 和 message_saved 服务端事件', () 
 });
 
 test('共享契约校验完整服务端事件和协议版本', () => {
-  assert.equal(RELAY_PROTOCOL_VERSION, 35);
+  assert.equal(RELAY_PROTOCOL_VERSION, 36);
   const approval = {
     id: 'approval-1',
     sessionId,

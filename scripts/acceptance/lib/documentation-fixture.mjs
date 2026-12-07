@@ -71,7 +71,7 @@ export function installDocumentationFixture() {
   class DocumentationSocket extends EventTarget {
     static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
     readyState = 0; bufferedAmount = 0; protocol = ''; extensions = ''; binaryType = 'blob';
-    constructor(url) { super(); this.url = String(url); setTimeout(() => { this.readyState = 1; const event = new Event('open'); this.dispatchEvent(event); this.onopen?.(event); setTimeout(() => { const event = new MessageEvent('message', { data: JSON.stringify({ type: 'protocol_info', protocolVersion: 35 }) }); this.dispatchEvent(event); this.onmessage?.(event); }, 10); }, 20); }
+    constructor(url) { super(); this.url = String(url); setTimeout(() => { this.readyState = 1; const event = new Event('open'); this.dispatchEvent(event); this.onopen?.(event); setTimeout(() => { const event = new MessageEvent('message', { data: JSON.stringify({ type: 'protocol_info', protocolVersion: 36 }) }); this.dispatchEvent(event); this.onmessage?.(event); }, 10); }, 20); }
     send() {}
     close() { this.readyState = 3; const event = new CloseEvent('close', { code: 1000, wasClean: true }); this.dispatchEvent(event); this.onclose?.(event); }
   }

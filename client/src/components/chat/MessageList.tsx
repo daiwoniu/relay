@@ -34,6 +34,7 @@ import HistoricalOperationRecord from '../messages/HistoricalOperationRecord';
 import { buildCompletedFlows, captureProcessFlow, getFlowCompletionMessage } from '../messages/process-flow-session';
 import type { ProcessFlowContext } from '../messages/process-flow-model';
 import type { EngineId, SessionDto, SessionFollowupDto } from '../../generated/relay-contracts';
+import { supportsProcessFlow } from '../../../../server/src/engine/process-flow-capability';
 
 const EMPTY_FOLLOWUPS: SessionFollowupDto[] = [];
 
@@ -110,21 +111,25 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
     waitingStage,
   });
   const [flowContext, setFlowContext] = useState<ProcessFlowContext | null>(null);
+  const flowEnabled = supportsProcessFlow(engine);
   useEffect(() => {
-    if (engine !== 'codex' || !sessionId) { setFlowContext(null); return; }
+    if (!flowEnabled || !sessionId) { setFlowContext(null); return; }
     if (!runningMessage.show) { setFlowContext(previous => previous?.sessionId === sessionId ? previous : null); return; }
     setFlowContext(previous => captureProcessFlow(previous, {
       sessionId, messages, followups, steps: streamingSteps || [], timeline: streamingProcessTimeline || [], projectName, projectPath, knownProjects, allowMissingRoot: true,
     }) || (getFlowCompletionMessage(previous, messages) ? previous : null));
-  }, [engine, sessionId, runningMessage.show, messages, followups, streamingSteps, streamingProcessTimeline, projectName, projectPath, knownProjects]);
-  const currentFlowContext = engine === 'codex' && flowContext && flowContext.sessionId === sessionId ? flowContext : undefined;
-  const flowCompletion = !runningMessage.show ? getFlowCompletionMessage(currentFlowContext || null, messages) : undefined;
+  }, [flowEnabled, sessionId, runningMessage.show, messages, followups, streamingSteps, streamingProcessTimeline, projectName, projectPath, knownProjects]);
+  const currentFlowContext = flowEnabled && flowContext && flowContext.sessionId === sessionId ? flowContext : undefined;
+  const completedFlowId = getFlowCompletionMessage(currentFlowContext ?? null, messages)?.id;
+  const liveFlowContext = completedFlowId ? undefined : currentFlowContext;
+  const completedFlowContext = completedFlowId ? currentFlowContext : undefined;
   const completedFlows = useRef(new Map<string, ProcessFlowContext>());
   const historicalFlows = useMemo(() => {
-    const flows = engine === 'codex' && !shareSelectionMode ? buildCompletedFlows(messages, completedFlows.current, { projectName, projectPath, knownProjects }) : new Map<string, ProcessFlowContext>();
+    const handoff = completedFlowId && completedFlowContext ? { messageId: completedFlowId, context: completedFlowContext } : undefined;
+    const flows = flowEnabled && !shareSelectionMode ? buildCompletedFlows(messages, completedFlows.current, { projectName, projectPath, knownProjects }, handoff) : new Map<string, ProcessFlowContext>();
     completedFlows.current = flows;
     return flows;
-  }, [engine, shareSelectionMode, messages, projectName, projectPath, knownProjects]);
+  }, [flowEnabled, shareSelectionMode, messages, projectName, projectPath, knownProjects, completedFlowId, completedFlowContext]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const autoScrollFrameRef = useRef<number | null>(null);
@@ -472,7 +477,7 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
               </div>
             }>
               <AssistantMessage
-                flowContext={!shareSelectionMode ? msg.id === flowCompletion?.id ? currentFlowContext : historicalFlows.get(msg.id) : undefined}
+                flowContext={historicalFlows.get(msg.id)}
                 historicalRecords={historical.byReply.has(msg.id) ? historical.byReply.get(msg.id)!.map((record) => (
                   <HistoricalOperationRecord key={record.id} message={record} onLoadDetails={onLoadMessageDetails} />
                 )) : undefined}
@@ -534,7 +539,7 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
           </div>}
           {errorMessage && (
           <AssistantMessage
-            flowContext={!shareSelectionMode && !flowCompletion ? currentFlowContext : undefined}
+            flowContext={!shareSelectionMode ? liveFlowContext : undefined}
             projectPath={projectPath}
             content=""
             outcome="failed"
@@ -547,7 +552,7 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
           {runningMessage.show && (
           <AssistantMessage
             sessionId={sessionId}
-            flowContext={!shareSelectionMode ? currentFlowContext : undefined}
+            flowContext={!shareSelectionMode ? liveFlowContext : undefined}
             projectPath={projectPath}
             content={streamingContent}
             processContent={streamingProcessContent}

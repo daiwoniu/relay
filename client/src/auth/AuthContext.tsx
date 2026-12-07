@@ -1,4 +1,5 @@
 import { usePreviewPreferences } from '../stores/preview-preferences';
+import { useProjectConversationDefaults } from '../stores/project-conversation-defaults';
 import { tracker } from '../analytics/tracker';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, AUTH_REQUIRED_EVENT } from '../api/client';
@@ -36,6 +37,18 @@ export function AuthProvider({ children, skipInitialCheck = false }: { children:
     if (user) void usePreviewPreferences.getState().load();
     return () => usePreviewPreferences.getState().configure(null);
   }, [user?.id, user?.role]);
+  useEffect(() => {
+    if (!user?.id || user.mustChangePassword) return;
+    const preferences = useProjectConversationDefaults.getState();
+    preferences.configure(user.id);
+    const refresh = () => { void preferences.load(); };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      preferences.configure(null);
+    };
+  }, [user?.id, user?.mustChangePassword]);
   const userSyncRef = useRef<ReturnType<typeof createAuthUserSync> | null>(null);
 
   useEffect(() => {

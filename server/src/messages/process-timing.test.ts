@@ -31,7 +31,7 @@ test('时间元数据经展示白名单与文件压缩后仍可读回，非法�
   assert.equal(invalid!.details.firstObservedAt, undefined); assert.equal(invalid!.details.completedObservedAt, undefined);
 });
 
-test('非Codex与非法观察时间不扩展事件，也不读取客户端当前时间', () => {
+test('未启用过程流的引擎和非法观察时间不添加时间字段', () => {
   const item = { id: 'x', type: 'plan', status: 'completed' };
   assert.equal(recordProcessTiming({ engine: 'codebuddy', turnItems: [] }, item, 100, 'instant'), item);
   assert.equal(recordProcessTiming({ engine: 'codex', turnItems: [] }, item, NaN, 'instant'), item);

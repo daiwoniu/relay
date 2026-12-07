@@ -8,6 +8,12 @@ type ApprovalPresentationInput = {
   details: Record<string, unknown>;
 };
 
+export function getDeclineOnlyApprovalNotice(actions: { accept: boolean; acceptForSession: boolean; decline: boolean }): string | null {
+  return actions.decline && !actions.accept && !actions.acceptForSession
+    ? '此请求只提供「拒绝」操作，无法通过这张卡片继续。'
+    : null;
+}
+
 const CHINESE_TEXT_PATTERN = /[\u3400-\u9fff]/;
 
 const FALLBACK_PURPOSES = {

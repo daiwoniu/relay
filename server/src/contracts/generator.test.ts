@@ -11,7 +11,7 @@ test('共享契约生成器稳定输出基础 DTO 和浏览器命令类型', () 
   const first = renderClientContracts();
   const second = renderClientContracts();
   assert.equal(first, second);
-  assert.match(first, /export const RELAY_PROTOCOL_VERSION = 35 as const;/);
+  assert.match(first, /export const RELAY_PROTOCOL_VERSION = 36 as const;/);
   assert.match(first, /export interface EnginePreferencesDto \{/);
   assert.match(first, /export interface EngineModelCatalogDto \{/);
   assert.match(first, /inputModalities: \('text' \| 'image'\)\[\];/);
@@ -29,7 +29,7 @@ test('共享契约生成器稳定输出基础 DTO 和浏览器命令类型', () 
   assert.match(first, /export interface SessionSearchResultDto \{[\s\S]*session: SessionDto;[\s\S]*messageMatchCount: number;/);
   assert.match(first, /export interface SessionSearchResponseDto \{/);
   assert.match(first, /export interface SessionMessageMatchesResponseDto \{/);
-  assert.match(first, /export interface PublicUserDto \{[\s\S]*displayName: string;[\s\S]*role: 'admin' \| 'member';[\s\S]*avatarUpdatedAt: number \| null;[\s\S]*defaultEngine: 'codex' \| 'codebuddy' \| 'opencode' \| 'zcode';[\s\S]*defaultModelId: string \| null;[\s\S]*\}/);
+  assert.match(first, /export interface PublicUserDto \{[\s\S]*displayName: string;[\s\S]*role: 'admin' \| 'member';[\s\S]*avatarUpdatedAt: number \| null;[\s\S]*defaultEngine: 'codex' \| 'codebuddy' \| 'opencode' \| 'zcode' \| 'doubao';[\s\S]*defaultModelId: string \| null;[\s\S]*\}/);
   assert.match(first, /export interface ProcessItemDto \{/);
   assert.match(first, /details: Record<string, unknown>;/);
   assert.doesNotMatch(first, /raw: Record<string, unknown>;/);
@@ -47,7 +47,7 @@ test('共享契约生成器稳定输出基础 DTO 和浏览器命令类型', () 
   assert.match(first, /export interface ProjectUpdatedEvent \{/);
   assert.match(first, /export interface ProjectDeletedEvent \{/);
   assert.match(first, /export interface SessionDeletedEvent \{/);
-  assert.match(first, /protocolVersion: 35;/);
+  assert.match(first, /protocolVersion: 36;/);
   assert.match(first, /export interface HostFileAttachmentDto \{/);
   assert.match(first, /export interface AuthorizedHostFileAttachmentDto \{/);
   assert.match(first, /export interface HostFileAttachmentSummaryDto \{/);

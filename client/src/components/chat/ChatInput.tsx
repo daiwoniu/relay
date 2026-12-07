@@ -8,7 +8,7 @@ import { useChatInputHistory } from './use-chat-input-history';
 import { clearChatDraft, getChatDraftKey, readChatDraft, writeChatDraft } from './chat-drafts';
 import type { EngineId, EnginePreferencesDto, EngineStatusDto, SendAttachmentDto } from '../../generated/relay-contracts';
 import { useEngineModelsStore } from '../../stores/engine-models';
-import { resolveComposerModelPreferences } from './composer-model-preferences';
+import { reconcileProjectModelPreferences, resolveComposerModelPreferences } from './composer-model-preferences';
 import { updateSessionEnginePreferences } from '../../api/sessions';
 import { authorizeHostFiles } from '../../api/filesystem';
 import AttachmentDraftList from './AttachmentDraftList';
@@ -77,7 +77,7 @@ import { getComposerStatusNotices, isEngineStatusBlocking, prioritizeComposerSta
 import ModelSettingsControl from './ModelSettingsControl';
 import { TRANSIENT_NOTICE_DELAY_MS, useDelayedComposerStatusNotices } from './delayed-composer-status-notice';
 import { useAuth } from '../../auth/AuthContext';
-import { filterSelectableProjects } from '../layout/session-project';
+import { filterSelectableProjects, findOwnedProjectByDirectory } from '../layout/session-project';
 import { extractTransferredFiles, hasTransferredFiles } from './composer-file-transfer';
 import { createAttachmentTransferQueue, createAttachmentUploadQueue } from './attachment-upload-queue';
 import { readWorkspaceTaskLaunch } from '../workspace-console/workspace-task-launch';
@@ -95,6 +95,7 @@ interface Props {
   sessionId?: string | null;
   projectName?: string;
   selectedEngine: EngineId | null;
+  projectPreferences?: import('../../generated/relay-contracts').ProjectConversationPreferencesDto;
   engineStatuses: EngineStatusDto[];
   engineLocked: boolean;
   engineFallbackNotice?: string | null;
@@ -110,7 +111,7 @@ interface Props {
   registerComposerFocusHandler: (handler: ComposerFocusHandler) => () => void;
 }
 
-export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isStreaming, isAwaitingAction = false, canRespondToInteraction = true, isQueued = false, isQueueWaiting = false, isCancellingQueued = false, sessionId, projectName, selectedEngine, engineStatuses, engineLocked, engineFallbackNotice, onEngineChange, onEngineStatusesChange, engineStatusNotice = null, tokenUsageAvailable, wideLayout = false, expanded, onExpandedChange, suggestedReply = null, focusRequest = null, registerComposerFocusHandler }: Props) {
+export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isStreaming, isAwaitingAction = false, canRespondToInteraction = true, isQueued = false, isQueueWaiting = false, isCancellingQueued = false, sessionId, projectName, selectedEngine, projectPreferences, engineStatuses, engineLocked, engineFallbackNotice, onEngineChange, onEngineStatusesChange, engineStatusNotice = null, tokenUsageAvailable, wideLayout = false, expanded, onExpandedChange, suggestedReply = null, focusRequest = null, registerComposerFocusHandler }: Props) {
   useFeatureView('composer',true,'composer');
   const { user } = useAuth();
   const [projectMenuAnchor, setProjectMenuAnchor] = useState<DOMRect | null>(null);
@@ -180,7 +181,6 @@ export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isS
   const deletingCurrentDraftAttachment = deletingAttachmentDraftKeys.has(attachmentDraftKey);
   const submissionPhase = getSubmissionPhase(submissionState, attachmentDraftKey);
   const isSubmitting = submissionPhase !== 'idle';
-  const engineUnavailable = isEngineStatusBlocking(engineStatusNotice);
   const modelDraftKey = activeSessionId || draftKey;
   const modelCatalogEntry = useEngineModelsStore((state) => selectedEngine ? state.byEngine[selectedEngine] : undefined);
   const modelDraft = useEngineModelsStore((state) => state.draftBySession[modelDraftKey]);
@@ -189,13 +189,25 @@ export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isS
   const clearModelDraft = useEngineModelsStore((state) => state.clearDraft);
   const authorityPreferences = currentSession?.engine ? currentSession.engine_preferences : undefined;
   const applicableDraft = modelDraft?.engineId === selectedEngine ? modelDraft : undefined;
-  const selectedPreferences = resolveComposerModelPreferences(selectedEngine,user,authorityPreferences,applicableDraft);
+  const matchingProjectPreferences = !authorityPreferences && !applicableDraft && projectPreferences?.engine === selectedEngine
+    ? projectPreferences : undefined;
+  const needsProjectModelCatalog = Boolean(matchingProjectPreferences?.modelId
+    || matchingProjectPreferences?.reasoningEffort || matchingProjectPreferences?.serviceTier);
+  const projectModelResolution = reconcileProjectModelPreferences(matchingProjectPreferences,
+    modelCatalogEntry?.status === 'ready' ? modelCatalogEntry.catalog?.models : undefined);
+  const selectedPreferences = resolveComposerModelPreferences(selectedEngine, user, authorityPreferences, applicableDraft, projectModelResolution.preferences);
+  const modelStatusNotice: ComposerNoticePayload | null = projectModelResolution.missingModel
+    ? { message: '项目默认模型已不可用，本次跟随引擎默认', tone: 'warning', reason: '该模型已从当前引擎的模型目录移除。', nextStep: '可在输入栏临时选择模型，或在个人设置中更新项目默认模型。' }
+    : needsProjectModelCatalog && (!modelCatalogEntry || modelCatalogEntry.status === 'loading' && !modelCatalogEntry.catalog)
+      ? { message: '正在确认项目默认模型…', tone: 'processing', reason: '新对话正在读取当前引擎的模型目录。' } : null;
+  const composerEngineNotice = engineStatusNotice ?? modelStatusNotice;
+  const engineUnavailable = isEngineStatusBlocking(composerEngineNotice);
   const selectedModelId = selectedPreferences.modelId;
   const selectedReasoningEffort = selectedPreferences.reasoningEffort;
   useEffect(() => {
     if (!selectedEngine) return;
-    void loadModels(selectedEngine).catch(() => undefined);
-  }, [loadModels, selectedEngine]);
+    void loadModels(selectedEngine, { refresh: needsProjectModelCatalog }).catch(() => undefined);
+  }, [loadModels, needsProjectModelCatalog, matchingProjectPreferences?.modelId, selectedEngine]);
 
   const tryFocusInput = useCallback((reason: ComposerFocusReason, sourceElement?: HTMLElement | null) => {
     if (!shouldFocusComposerOnDevice(reason, isMobile)) return true;
@@ -260,7 +272,7 @@ export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isS
     canRespondToInteraction,
     attachmentNotice,
     isAwaitingAction,
-    engineStatusNotice,
+    engineStatusNotice: composerEngineNotice,
     isQueued: isQueueWaiting,
     submissionPhase,
   });
@@ -554,7 +566,9 @@ export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isS
     featureAction('composer','select_directory','composer');
     const sourceElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusedSynchronously = tryFocusInput('project-selected', sourceElement);
-    setPendingProject(dirPath);
+    const existingProject = findOwnedProjectByDirectory(projects, dirPath, user?.id);
+    if (existingProject) setCurrentProject(existingProject.id);
+    else setPendingProject(dirPath);
     setShowDirPicker(false);
     setProjectMenuAnchor(null);
     if (!focusedSynchronously) requestInputFocus('project-selected', sourceElement);

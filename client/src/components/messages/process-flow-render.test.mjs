@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { buildSync, build } from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { captureProcessFlow } from './process-flow-session.ts';
+import { buildCompletedFlows, captureProcessFlow } from './process-flow-session.ts';
 import { buildFlowNodes, groupFlowNodes, getFlowCategoryGroups, groupFlowCapabilities, describeFlowCapability } from './process-flow-model.ts';
 
 const require = createRequire(import.meta.url);
@@ -72,6 +72,20 @@ test('原始输入未加载时处理面板仍提供三种展示方式，并显�
   for (const text of ['普通列表', '时间流', '分类流', 'food_sample', '发生交互']) assert(html.includes(text));
   assert(!html.includes('process-group--subtask'));
   assert(!html.includes('process-step-status--success'));
+});
+
+test('豆包历史回合提供三种视图，按明确回合关联显示输入和工具记录', () => {
+  const steps = [{ id: 'doubao-read', type: 'dynamicToolCall', status: 'completed', details: { kind: 'read', title: 'Read', toolName: 'read', input: { file_path: 'README.md' } } }];
+  const timeline = [{ type: 'operation', itemId: steps[0].id }];
+  const reply = { id: 'done', role: 'assistant', turn_id: 'doubao-turn', requestTurnId: root.turn_id, session_id: 's',
+    content: '读取完成', outcome: 'completed', modelInfo: { engineId: 'doubao' }, items: steps, processTimeline: timeline };
+  const context = buildCompletedFlows([root, reply], new Map(), {}).get(reply.id);
+  assert.equal(context.root.id, 'input:root');
+  const list = renderToStaticMarkup(React.createElement(ProcessSteps, { steps, flowContext: context, defaultCollapsed: false }));
+  for (const view of ['普通列表', '时间流', '分类流']) assert(list.includes(view));
+  const nodes = buildFlowNodes(context, steps, timeline, { streaming: false });
+  assert.equal(nodes.filter(node => node.id === steps[0].id).length, 1);
+  assert.equal(nodes.find(node => node.id === steps[0].id).recordedAt, undefined);
 });
 const render = (context, extra = {}) => {
   const { expandOccurrences = true, ...props } = extra;

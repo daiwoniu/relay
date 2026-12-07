@@ -825,6 +825,34 @@ test('完成流程用明确请求回合恢复输入，保留同引擎回合补�
   assert.equal(getFlowCompletionMessage({...flow,turnId:'relay-request'},messages).id,'done');
 });
 
+test('豆包队列续发紧接终态时，旧轮保留视图，新轮只使用自己的输入', () => {
+  const root = message('root', 'user', 'attempt-1');
+  const queued = followup('queued', 'queued');
+  const active = captureProcessFlow(null, input({ messages: [root], followups: [queued], steps: [step('running')] }));
+  active.ui.view = 'time';
+  active.ui.panelExpanded = true;
+  const done = message('done', 'assistant', 'doubao-turn-1', { requestTurnId: 'attempt-1', modelInfo: { engineId: 'doubao' }, items: [step('saved')] });
+  const nextInput = message('queued', 'user', 'attempt-2');
+  const messages = [root, done, nextInput];
+  const completion = getFlowCompletionMessage(active, messages);
+  assert.equal(completion.id, done.id);
+
+  const handoff = { messageId: completion.id, context: active };
+  const summaries = buildCompletedFlows([root, { ...done, items: undefined }, nextInput], new Map(), project, handoff);
+  assert.equal(summaries.get(done.id).steps[0].id, 'running');
+  const history = buildCompletedFlows(messages, summaries, project);
+  const finished = history.get(done.id);
+  assert.strictEqual(finished.ui, active.ui);
+  assert.equal(finished.ui.view, 'time');
+  assert.deepEqual(finished.inputs, []);
+  assert.deepEqual(finished.steps.map(item => item.id), ['saved']);
+
+  const next = captureProcessFlow(active, input({ messages, followups: [{ ...queued, state: 'delivered' }] }));
+  assert.equal(next.root.id, 'input:queued');
+  assert.notStrictEqual(next.ui, finished.ui);
+  assert.strictEqual(buildCompletedFlows(messages, history, project).get(done.id).ui, finished.ui);
+});
+
 test('框选卡片文字不触发展开，外部选区和折叠光标不阻止普通点击', () => {
   const inside={},outside={},container={contains:node=>node===inside};
   assert(hasFlowTextSelection({isCollapsed:false,anchorNode:inside,focusNode:outside},container));

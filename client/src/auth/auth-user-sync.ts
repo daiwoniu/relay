@@ -12,7 +12,7 @@ function isAuthUser(value: unknown): value is AuthUser {
     && typeof user.displayName === 'string'
     && (user.avatarUpdatedAt === null || typeof user.avatarUpdatedAt === 'number')
     && (user.defaultProjectId === null || typeof user.defaultProjectId === 'string')
-    && (user.defaultEngine === 'codex' || user.defaultEngine === 'codebuddy' || user.defaultEngine === 'opencode' || user.defaultEngine === 'zcode')
+    && (user.defaultEngine === 'codex' || user.defaultEngine === 'codebuddy' || user.defaultEngine === 'opencode' || user.defaultEngine === 'zcode' || user.defaultEngine === 'doubao')
     && (user.defaultModelId === null || typeof user.defaultModelId === 'string')
     && (user.defaultReasoningEffort === undefined || user.defaultReasoningEffort === null || typeof user.defaultReasoningEffort === 'string')
     && (user.defaultServiceTier === undefined || user.defaultServiceTier === null || typeof user.defaultServiceTier === 'string')

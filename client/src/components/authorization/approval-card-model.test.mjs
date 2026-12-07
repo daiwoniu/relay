@@ -37,6 +37,15 @@ test('断线或提交中禁用响应但保留详情与跳转', () => {
   assert.equal(submitting.responsesDisabled, true);
 });
 
+test('只有拒绝的工具请求提示无法通过卡片继续', () => {
+  const input = { approvalKey, orderedIds: [approvalKey], connected: true, submitting: false, detailsExpanded: false };
+  const model = getApprovalCardModel({ ...input, approval: { ...approval, availableActions: ['decline', 'cancel'] } });
+  assert.equal(model.canDecline, true);
+  assert.equal(model.canAccept, false);
+  assert.match(model.declineOnlyNotice, /只提供「拒绝」/);
+  assert.equal(getApprovalCardModel({ ...input, approval }).declineOnlyNotice, null);
+});
+
 test('MCP 提醒保留独立展示并由通知卡提供响应操作', () => {
   const mcpApproval = {
     ...approval,

@@ -27,7 +27,8 @@ test('设置中心仅覆盖当前账号的个人、安全、新对话、外观�
 
 test('新对话设置使用默认项目、联动引擎与模型选择', () => {
   assert.match(component, /aria-label="个人默认项目"/);
-  assert.match(component, /filterSelectableProjects\(projects, user.id\)/);
+  assert.match(component, /filterSelectableProjects\(projects, user\?\.id\)/);
+  assert.match(component, /<ProjectConversationDefaults[^\n]+projects=\{selectableProjects\}/);
   assert.match(component, /<DefaultEnginePicker value=\{user\.defaultEngine\}/);
   assert.match(component, /不可用时会临时使用其他可用引擎，不会修改这里的选择/);
   assert.match(component, /setDefaultEngine\(engine\)/);

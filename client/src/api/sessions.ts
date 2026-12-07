@@ -37,7 +37,10 @@ export async function listSessions(signal?: AbortSignal, timeoutMs = 8_000): Pro
   const sessions: SessionDto[] = [];
   let afterId = '';
   for (;;) {
-    signal?.throwIfAborted();
+    if (signal?.aborted) {
+      const { reason = new DOMException('The operation was aborted.', 'AbortError') } = signal;
+      throw reason;
+    }
     const query = new URLSearchParams({ limit: String(limit), afterId });
     const page = await requestJson<SessionDto[]>(`/api/sessions?${query}`, { signal, timeoutMs });
     sessions.push(...page);

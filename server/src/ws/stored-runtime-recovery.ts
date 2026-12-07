@@ -7,6 +7,7 @@ import { StorageContractError } from '../storage/command-boundary.js';
 import { toAsyncQuestionItem } from '../codex/async-questions.js';
 import { presentProcessItem } from '../messages/presenter.js';
 import { preserveProcessTiming } from '../messages/process-timing.js';
+import { supportsProcessFlow } from '../engine/process-flow-capability.js';
 
 type Context=Parameters<Parameters<RuntimeStorage['process']>[1]>[1];
 /** Only a provider's recovery observation can turn a recovering lease back into running. */
@@ -36,7 +37,7 @@ export async function projectStoredRecoverySnapshot(runtime:SessionRuntime,snaps
   const previousNarratives=new Map(previousTimeline.filter(entry=>entry.type==='narrative').map(entry=>[entry.itemId,entry]));
   const restoredTimeline=snapshot.processTimeline?.length?structuredClone(snapshot.processTimeline).map(entry=>{
     const old=previousNarratives.get(entry.itemId);
-    return runtime.engine==='codex'&&entry.type==='narrative'&&old?.firstObservedAt!==undefined?{...entry,firstObservedAt:old.firstObservedAt}:entry;
+    return supportsProcessFlow(runtime.engine)&&entry.type==='narrative'&&old?.firstObservedAt!==undefined?{...entry,firstObservedAt:old.firstObservedAt}:entry;
   }):restored.reduce((timeline,item)=>VISIBLE_ITEM_TYPES.has(item.type)?insertOperationReference(timeline,item.id):timeline,[] as SessionRuntime['processTimeline']);
   runtime.processTimeline=restoreOperationReferences(restoredTimeline,localInteractions.map(item=>item.id),previousTimeline);
   if(state){runtime.turnStartTime=state.value.startedAt;runtime.isRecovering=false;runtime.isStopping=state.value.status==='stopping';}

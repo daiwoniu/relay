@@ -34,6 +34,7 @@ import { discoverCodeBuddyModels, parseCodeBuddyModelCatalog } from './model-cat
 import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
 import { createAcpInteractionAdapter } from '../engine/acp/interactions.js';
+import { readAcpText } from '../engine/acp/content.js';
 
 const DEFAULT_CANCEL_CONFIRMATION_TIMEOUT_MS = 10_000;
 export const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 20 * 60_000;
@@ -59,15 +60,6 @@ interface ActiveCodeBuddyPrompt {
   promise: Promise<void>;
 }
 
-function textContent(value: unknown): string {
-  if (!value || typeof value !== 'object') return '';
-  const record = value as RecordValue;
-  if (record.type === 'text' && typeof record.text === 'string') return record.text;
-  if (Array.isArray(record.content)) return record.content.map(textContent).join('');
-  if (record.content && typeof record.content === 'object') return textContent(record.content);
-  return '';
-}
-
 function stableId(sessionId: string, kind: string, sequence: number): string {
   return `codebuddy:${createHash('sha256').update(`${sessionId}:${kind}:${sequence}`).digest('hex').slice(0, 20)}`;
 }
@@ -86,7 +78,7 @@ function toolItem(update: RecordValue, fallbackId: string): EngineTurnItem {
       toolName: typeof update._meta?.['codebuddy.ai/toolName'] === 'string'
         ? update._meta['codebuddy.ai/toolName'] : undefined,
       input: update.rawInput && typeof update.rawInput === 'object' ? update.rawInput : undefined,
-      output: textContent(update.content) || undefined,
+      output: readAcpText(update.content) || undefined,
     },
   };
 }
@@ -266,7 +258,7 @@ export class CodeBuddyAdapter implements EngineAdapter {
         ? update.messageId
         : stableId(options.sessionId, kind, ++sequence);
       if (kind === 'agent_message_chunk') {
-        const content = textContent(update.content);
+        const content = readAcpText(update.content);
         if (activePrompt) {
           activePrompt.finalContent += content;
           activePrompt.finalItemId = itemId;
@@ -275,7 +267,7 @@ export class CodeBuddyAdapter implements EngineAdapter {
         return;
       }
       if (kind === 'agent_thought_chunk') {
-        const content = textContent(update.content);
+        const content = readAcpText(update.content);
         if (activePrompt) activePrompt.processContent += content;
         emit({ type: 'delta', itemId: `${itemId}:commentary`, content, phase: 'commentary' });
         return;

@@ -3,6 +3,7 @@ import {
   type UsageDto,
 } from '../contracts/index.js';
 import type { RuntimeTurnItem, SessionRuntime } from '../engine/runtime.js';
+import { ENGINE_CATALOG } from '../engine/catalog.js';
 
 export const VISIBLE_ITEM_TYPES = new Set([
   'commandExecution', 'webSearch', 'fileChange', 'reasoning',
@@ -37,12 +38,12 @@ export function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export function getEngineDisplayName(engine: SessionRuntime['engine']): 'Codex' | 'CodeBuddy' | 'OpenCode' | 'ZCode' {
-  return engine === 'codebuddy' ? 'CodeBuddy' : engine === 'opencode' ? 'OpenCode' : engine === 'zcode' ? 'ZCode' : 'Codex';
+export function getEngineDisplayName(engine: SessionRuntime['engine']): string {
+  return ENGINE_CATALOG[engine].label;
 }
 
-export function getEngineErrorPrefix(engine: SessionRuntime['engine']): 'CODEX' | 'CODEBUDDY' | 'OPENCODE' | 'ZCODE' {
-  return engine === 'codebuddy' ? 'CODEBUDDY' : engine === 'opencode' ? 'OPENCODE' : engine === 'zcode' ? 'ZCODE' : 'CODEX';
+export function getEngineErrorPrefix(engine: SessionRuntime['engine']): 'CODEX' | 'CODEBUDDY' | 'OPENCODE' | 'ZCODE' | 'DOUBAO' {
+  return engine === 'codebuddy' ? 'CODEBUDDY' : engine === 'opencode' ? 'OPENCODE' : engine === 'zcode' ? 'ZCODE' : engine === 'doubao' ? 'DOUBAO' : 'CODEX';
 }
 
 export function presentUsage(usage: unknown): UsageDto | null {

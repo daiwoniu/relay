@@ -7,7 +7,8 @@ import type {
   EngineTurnItem,
 } from './adapter.js';
 import type { EngineEventEnvelope } from './events.js';
-import type { EngineInteractionRequest, NormalizedInteraction } from './interactions.js';
+import type { EngineInteractionRequest, InteractionResponseCommand, NormalizedInteraction } from './interactions.js';
+import { summarizeSubmittedChoices } from './interaction-choices.js';
 import type { EngineId } from './types.js';
 import type { EngineTurnFactSink } from './turn-fact-sink.js';
 import type { EnginePerformanceObserver } from './performance-observability.js';
@@ -233,6 +234,7 @@ export type RuntimeInteractionDecision =
       decidedAt: number;
       decidedByDeviceId?: string | null;
       decidedByDeviceType?: string | null;
+      response?: Pick<InteractionResponseCommand, 'answers' | 'formData'>;
     }
   | { resolvedAction: 'resolved_elsewhere'; source: 'resolved_elsewhere'; decidedAt: number }
   | { resolvedAction: 'accept'; source: 'session_trust' | 'project_trust'; expiresAt: number | null; decidedAt: number };
@@ -261,11 +263,15 @@ export function completeRuntimeInteraction(
   if (existing.status === 'completed' && !(reconcileConfirmedResponse && decision.source === 'user'
     && isProviderResolvedInteraction(existing))) return existing;
   const trustSource = decision.source === 'session_trust' || decision.source === 'project_trust';
+  const details: Record<string, unknown> = (existing.details as Record<string, unknown> | undefined) ?? {};
+  const submittedChoices = decision.source === 'user' && decision.response
+    && (decision.resolvedAction === 'submit' || decision.resolvedAction === 'accept')
+    ? summarizeSubmittedChoices(details, decision.response) : [];
   const completed: RuntimeTurnItem = {
     ...existing,
     status: 'completed',
     details: {
-      ...(existing.details as Record<string, unknown> || {}),
+      ...details,
       resolvedAction: decision.resolvedAction,
       decisionSource: decision.source,
       effectiveScope: decision.source === 'session_trust' ? 'session' : decision.source === 'project_trust' ? 'project' : null,
@@ -273,6 +279,7 @@ export function completeRuntimeInteraction(
       decidedAt: decision.decidedAt,
       decidedByDeviceId: 'decidedByDeviceId' in decision ? decision.decidedByDeviceId ?? null : null,
       decidedByDeviceType: 'decidedByDeviceType' in decision ? decision.decidedByDeviceType ?? null : null,
+      ...(submittedChoices.length ? { submittedChoices } : {}),
     },
   };
   runtime.turnItems[index] = completed;

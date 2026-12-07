@@ -102,8 +102,8 @@ test('Codex 健康检查忽略认证和网络失败并异步检查去重后的�
     platform: 'win32',
     cwd: 'G:\\AI\\relay',
     workspaceRoots: ['G:\\AI\\relay', 'G:\\AI\\Codex\\xinshu', 'g:\\ai\\codex\\xinshu'],
-    runCommand: async (command, args) => {
-      calls.push([command, args]);
+    runCommand: async (command, args, { timeoutMs }) => {
+      calls.push([command, args, timeoutMs]);
       if (args[0] === 'doctor') return {
         status: 1,
         stdout: doctorReport({
@@ -119,6 +119,7 @@ test('Codex 健康检查忽略认证和网络失败并异步检查去重后的�
   assert.deepEqual(calls[0][1], ['doctor', '--json', '--summary']);
   assert.deepEqual(calls[1][1].slice(0, 5), ['sandbox', '--permission-profile', ':workspace', '--cd', 'G:\\AI\\relay']);
   assert.deepEqual(calls[2][1].slice(0, 5), ['sandbox', '--permission-profile', ':workspace', '--cd', 'G:\\AI\\Codex\\xinshu']);
+  assert.deepEqual(calls.map(([, , timeoutMs]) => timeoutMs), [120_000, 15_000, 15_000]);
   assert.match(calls[1][1].join(' '), /Get-Location/);
 });
 

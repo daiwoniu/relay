@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 const [panel, form, approval, blank, assistant, refresh, styles, assistantStyles] = await Promise.all([
   readFile(new URL('./InteractionPanel.tsx', import.meta.url), 'utf8'),
@@ -19,6 +24,25 @@ test('待处理与已处理交互共享标题、正文、操作和结果摘要�
   assert.match(panel, /interaction-card__body/);
   assert.match(panel, /interaction-card__actions/);
   assert.match(panel, /interaction-card__result/);
+});
+
+test('已提交的问题只回显选项，旧记录也不渲染输入框', () => {
+  const bundle = buildSync({ entryPoints: [fileURLToPath(new URL('./InteractionPanel.tsx', import.meta.url))],
+    bundle: true, platform: 'node', format: 'cjs', jsx: 'automatic', write: false,
+    external: ['react', 'react/jsx-runtime', 'react-dom'] });
+  const module = { exports: {} };
+  new Function('require', 'module', 'exports', bundle.outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
+  const Panel = module.exports.default;
+  const details = { interactionKind: 'mcp_elicitation', mode: 'form', resolvedAction: 'submit',
+    requestedSchema: { type: 'object', properties: { animal: { type: 'string', enum: ['猫', '狗'] } } } };
+  const render = (step) => renderToStaticMarkup(React.createElement(Panel, { full: true, step: { id: 'test', type: 'interaction', ...step } }));
+  const submitted = render({ status: 'completed', details: { ...details, submittedChoices: [{ question: '选哪个物种？', labels: ['狗'] }] } });
+  assert.match(submitted, /<dd[^>]*>狗<\/dd>/);
+  assert.doesNotMatch(submitted, /<(?:input|select|textarea)\b/);
+  const old = render({ status: 'completed', details });
+  assert.match(old, /这条记录没有可显示的选项/);
+  assert.doesNotMatch(old, /<(?:input|select|textarea)\b/);
+  assert.match(render({ status: 'in_progress', details: { ...details, resolvedAction: undefined } }), /<select\b/);
 });
 
 test('用户提问、MCP 与授权详情复用表单和长内容语义', () => {

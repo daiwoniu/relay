@@ -19,7 +19,8 @@ export function createStoredInteractionProjection(port:CoreStoragePort,options:S
       // must not fail the authoritative runtime queue.
       if(!responseGuard.isCurrent())return settled();
       const view={...runtime,turnItems:structuredClone(runtime.turnItems),settledInteractionIds:new Set(runtime.settledInteractionIds)};
-      const completed=completeRuntimeInteraction(view,command.interactionId,{resolvedAction:command.action,source:'user',decidedAt:0},true);
+      const decision={resolvedAction:command.action,source:'user' as const,decidedAt:0,response:command};
+      const completed=completeRuntimeInteraction(view,command.interactionId,decision,true);
       const item=completed&&presentProcessItem(completed,'completed');if(!item)throw new StorageContractError('CONFLICT');
       const request={protocolVersion:1 as const,storeId:options.storeId,workerGeneration:options.generation,requestId:randomUUID(),
         operationId:`interaction-project:${job.jobId}`,principal:{kind:'system' as const,purpose:'maintenance' as const},
@@ -33,7 +34,7 @@ export function createStoredInteractionProjection(port:CoreStoragePort,options:S
         if(record.state!=='committed'||record.commandName!=='interaction.projectSubmitted')throw new StorageContractError('STORAGE_UNAVAILABLE');value=record.value;
       }else throw new StorageContractError(result.code);
       guard.assertCurrent();if(!responseGuard.isCurrent())return settled();
-      completeRuntimeInteraction(runtime,command.interactionId,{resolvedAction:command.action,source:'user',decidedAt:Number(value.item.details?.decidedAt??0)},true);
+      completeRuntimeInteraction(runtime,command.interactionId,{...decision,decidedAt:Number(value.item.details?.decidedAt??0)},true);
       if(pending&&runtime.pendingInteractions.get(command.interactionId)===pending)runtime.pendingInteractions.delete(command.interactionId);
       await publishStoredRuntimeEvent({type:'item_complete',sessionId:runtime.sessionId,item:value.item},guard,options);
       try{await options.changed?.(runtime.sessionId,value.messageId);}catch{/* Committed item stays recoverable by revision. */}

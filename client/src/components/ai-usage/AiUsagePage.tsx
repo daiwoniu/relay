@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
-import type { AiUsageDays, AiUsageReport, AiUsageRow } from '../../../../server/src/analytics/ai-usage-contract';
+import { AI_USAGE_ENGINES, type AiUsageDays, type AiUsageReport, type AiUsageRow } from '../../../../server/src/analytics/ai-usage-contract';
 import { featureAction } from '../../analytics/features';
 import { requestJson } from '../../api/client';
-import { ENGINE_PRESENTATION_LIST, getEnginePresentation } from '../../engine/catalog';
+import { getEnginePresentation } from '../../engine/catalog';
 import type { EngineId } from '../../generated/relay-contracts';
 import RelayLogo from '../brand/RelayLogo';
 import Tooltip from '../ui/Tooltip';
@@ -11,6 +11,7 @@ import './ai-usage.css';
 
 const engineColor = (id: EngineId) => getEnginePresentation(id).badgeColor;
 const engineName = (id: EngineId) => getEnginePresentation(id).label;
+const usageEngines = AI_USAGE_ENGINES.map(getEnginePresentation);
 const track = (action: string) => featureAction('ai_usage', action, 'admin');
 const ioColors = { input: '#2357ad', output: '#789ecf' };
 
@@ -99,7 +100,7 @@ export default function AiUsagePage() {
   const remembered = buckets.findIndex(bucket => selected && bucket.days.includes(selected.day));
   const activeIndex = remembered < 0 ? peak : remembered;
   const active = buckets[activeIndex];
-  const chartEngines = ENGINE_PRESENTATION_LIST.filter(engine => !filters.engine || engine.id === filters.engine);
+  const chartEngines = usageEngines.filter(engine => !filters.engine || engine.id === filters.engine);
   const rememberedEngine = selected?.engine;
   const selectedEngine = remembered >= 0 && rememberedEngine && chartEngines.some(engine => engine.id === rememberedEngine) ? rememberedEngine : '';
   const scopeEngine = selectedEngine || filters.engine;
@@ -114,7 +115,7 @@ export default function AiUsagePage() {
 
   function filter(key: keyof Filters, value: string) {
     if (key === 'engine') {
-      const engine = ENGINE_PRESENTATION_LIST.find(item => item.id === value)?.id ?? '';
+      const engine = usageEngines.find(item => item.id === value)?.id ?? '';
       if (engine === filters.engine) return;
       setFilters(previous => ({ ...previous, engine }));
     } else {
@@ -175,7 +176,7 @@ export default function AiUsagePage() {
         <div className="usage-filters">
           <Choice label="时间范围" value={String(range)} change={value => { track('range'); setRange(value === '7' ? 7 : 30); setDetailLimit(PAGE); setRankLimit(PAGE); }}><option value="30">近 30 天</option><option value="7">近 7 天</option></Choice>
           <Choice label="项目" value={project} change={value => filter('project', value)}><option value="">全部项目</option>{[...projects].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Choice>
-          <Choice label="引擎" value={filters.engine} change={value => filter('engine', value)}><option value="">全部引擎</option>{ENGINE_PRESENTATION_LIST.map(engine => <option key={engine.id} value={engine.id}>{engine.label}</option>)}</Choice>
+          <Choice label="引擎" value={filters.engine} change={value => filter('engine', value)}><option value="">全部引擎</option>{usageEngines.map(engine => <option key={engine.id} value={engine.id}>{engine.label}</option>)}</Choice>
           <Choice label="模型" value={model} change={value => filter('model', value)}><option value="">全部模型</option>{[...models].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Choice>
         </div>
         {!current && <p role="status" className="usage-muted">正在读取用量记录…</p>}
@@ -211,13 +212,13 @@ export default function AiUsagePage() {
         </div>
         <div className="usage-ranking">{ranking.slice(0, rankLimit).map(entry => {
           const grouped = group(entry.items, row => row.engine);
-          const parts = ENGINE_PRESENTATION_LIST.flatMap(engine => { const found = grouped.find(part => part.id === engine.id); return found ? [{ id: engine.id, color: engine.badgeColor, value: found.total }] : []; });
+          const parts = usageEngines.flatMap(engine => { const found = grouped.find(part => part.id === engine.id); return found ? [{ id: engine.id, color: engine.badgeColor, value: found.total }] : []; });
           return <button key={entry.id} type="button" className="usage-rank" aria-label={`筛选 ${rankingName(entry.id)}，${exact(entry.total)} Tokens，占 ${percent(entry.total, total)}。${parts.map(part => `${engineName(part.id)} ${exact(part.value)}`).join('，')}`} onClick={() => filter(dimension, entry.id)}>
             <strong>{rankingName(entry.id)}</strong><Composition parts={parts} scale={ranking[0].total} /><span>{compact(entry.total)} <small>{percent(entry.total, total)}</small></span>
           </button>;
         })}</div>
         {ranking.length > rankLimit && <button type="button" className="usage-more" onClick={() => { track('paginate'); setRankLimit(limit => limit + PAGE); }}>显示更多排行</button>}
-        <div className="usage-key">{ENGINE_PRESENTATION_LIST.filter(engine => rows.some(row => row.engine === engine.id)).map(engine => <span key={engine.id}><i style={{ backgroundColor: engine.badgeColor }} />{engine.label}</span>)}</div>
+        <div className="usage-key">{usageEngines.filter(engine => rows.some(row => row.engine === engine.id)).map(engine => <span key={engine.id}><i style={{ backgroundColor: engine.badgeColor }} />{engine.label}</span>)}</div>
       </section>}
     </main>
   </div>;

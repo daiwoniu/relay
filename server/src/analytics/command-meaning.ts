@@ -34,6 +34,7 @@ export function commandMeaning(request:StorageCommandEnvelope,result:ObservedCom
     case 'account.setDefaultProject':return settings('default_project');
     case 'account.setDefaultEngine':return settings('default_engine');
     case 'account.setDefaultModel':return settings('default_model');
+    case 'account.setProjectConversationDefault':return settings('project_conversation_default');
     case 'account.setNotifications':return settings('notification');
     case 'account.setPreviewPreferences':return settings('preview_capacity');
     case 'account.setTheme':return settings('theme');

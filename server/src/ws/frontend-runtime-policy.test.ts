@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getPendingActionKind, resolveInteractionSessionStatus } from './frontend-runtime-policy.js';
+import { getEngineMaintenanceSendError, getPendingActionKind, resolveInteractionSessionStatus } from './frontend-runtime-policy.js';
 import type { SessionRuntime } from '../engine/runtime.js';
 import { DESKTOP_BROWSER_HANDOFF } from '../browser/handoff-guidance.js';
+
+test('维护提示使用会话实际引擎的显示名称', () => {
+  assert.equal(getEngineMaintenanceSendError('maintenance', 'doubao')?.message, '豆包 正在维护，请稍后再发送消息');
+});
 
 test('处理单个交互后依据剩余请求汇总状态，停止状态优先', () => {
   const runtime = { isStopping: false, isRecovering: false, pendingInteractions: new Map() } as unknown as SessionRuntime;

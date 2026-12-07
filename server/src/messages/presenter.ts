@@ -39,7 +39,7 @@ const PROCESS_ITEM_DETAIL_KEYS = [
   'proposedNetworkPolicyAmendments', 'fileChanges',
 ] as const;
 
-function presentProcessItemDetails(source: Record<string, unknown>): Record<string, unknown> {
+function presentProcessItemDetails(source: Record<string, unknown>, completedInteraction: boolean): Record<string, unknown> {
   const details: Record<string, unknown> = {};
   for (const key of PROCESS_ITEM_DETAIL_KEYS) {
     if (source[key] !== undefined) details[key] = source[key];
@@ -57,6 +57,14 @@ function presentProcessItemDetails(source: Record<string, unknown>): Record<stri
   }
   const resolvedAction = InteractionResolvedActionSchema.safeParse(source.resolvedAction);
   if (resolvedAction.success) details.resolvedAction = resolvedAction.data;
+  if (completedInteraction && source.decisionSource === 'user' && (resolvedAction.data === 'submit' || resolvedAction.data === 'accept')
+    && Array.isArray(source.submittedChoices)) {
+    details.submittedChoices = source.submittedChoices.slice(0, 20).flatMap(entry => {
+      if (!isRecord(entry) || typeof entry.question !== 'string' || !Array.isArray(entry.labels)) return [];
+      const labels = entry.labels.slice(0, 10).filter((label): label is string => typeof label === 'string').map(label => label.slice(0, 200));
+      return labels.length ? [{ question: entry.question.slice(0, 200), labels }] : [];
+    });
+  }
   const decisionSource = ApprovalDecisionSourceSchema.safeParse(source.decisionSource);
   const decidedAt = typeof source.decidedAt === 'number' ? source.decidedAt : Number.NaN;
   const trustExpiresAt = source.trustExpiresAt === null
@@ -142,7 +150,7 @@ export function presentProcessItem(
       : PROCESS_ITEM_STATUSES.has(source.status as ProcessItemStatus)
         ? source.status
         : fallbackStatus;
-  const details = presentProcessItemDetails(source);
+  const details = presentProcessItemDetails(source, type === 'interaction' && statusCandidate === 'completed');
   if (type === 'dynamicToolCall' && source.tool === 'relay_report_file_changes' && source.success === true
     && statusCandidate === 'completed' && !source.server && !source.serverName) {
     // Keep the bounded file metadata separately: long arguments are compacted for history.

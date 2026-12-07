@@ -4,6 +4,7 @@ import { makeFlowFollowup, makeFlowInput } from './process-flow-input.ts';
 import type { ProcessFlowContext } from './process-flow-model';
 import { isHistoricalOperationRecord } from '../chat/historical-operation-records.ts';
 import { hasVisibleProcessStep } from '../../stores/process-step-visibility.ts';
+import { supportsProcessFlow } from '../../../../server/src/engine/process-flow-capability.ts';
 
 function isFlowReply(message: Message): boolean {
   return message.role === 'assistant' && !isHistoricalOperationRecord(message)
@@ -79,24 +80,35 @@ export function getFlowCompletionMessage(context: ProcessFlowContext | null, mes
   return [...messages].reverse().find(message => message.session_id === context.sessionId && (message.turn_id === context.turnId || message.requestTurnId === context.turnId) && isFlowReply(message));
 }
 
-export function buildCompletedFlows(messages: Message[], previous: Map<string, ProcessFlowContext>, resource: Pick<ProcessFlowContext, 'projectPath' | 'projectName' | 'knownProjects'>): Map<string, ProcessFlowContext> {
+export function buildCompletedFlows(
+  messages: Message[],
+  previous: Map<string, ProcessFlowContext>,
+  resource: Pick<ProcessFlowContext, 'projectPath' | 'projectName' | 'knownProjects'>,
+  handoff?: { messageId: string; context: ProcessFlowContext },
+): Map<string, ProcessFlowContext> {
   const inputs = new Map<string, Message[]>();
   const key = (message: Message) => JSON.stringify([message.session_id, message.turn_id]);
   for (const message of messages) if (message.role === 'user' && message.turn_id) {
     const group = inputs.get(key(message)) || []; group.push(message); inputs.set(key(message), group);
   }
   const flows = new Map<string, ProcessFlowContext>();
-  for (const message of messages) if (isFlowReply(message) && (!message.modelInfo || message.modelInfo.engineId === 'codex')) {
+  for (const message of messages) if (isFlowReply(message) && (!message.modelInfo || supportsProcessFlow(message.modelInfo.engineId))) {
     const requestTurn = message.requestTurnId || message.turn_id;
     const users = requestTurn ? inputs.get(JSON.stringify([message.session_id, requestTurn])) || [] : [];
     const supplements = message.requestTurnId && message.requestTurnId !== message.turn_id ? inputs.get(key(message)) || [] : [];
-    const old = previous.get(message.id);
+    const candidate = handoff?.messageId === message.id ? handoff.context : previous.get(message.id);
+    const old = candidate?.sessionId === message.session_id ? candidate : undefined;
+    const observedInputs = old?.inputs.length ? new Map(old.inputs.map(input => [input.id, input])) : undefined;
     flows.set(message.id, {
       ...resource, id: message.id, sessionId: message.session_id, turnId: message.turn_id,
-      root: users[0] ? makeFlowInput(users[0], true) : { id: `missing:${message.id}`, content: '', delivery: '历史窗口未包含原始输入', state: 'unknown', positionKnown: false },
-      inputs: [...users.slice(1), ...supplements].map(user => makeFlowInput(user)),
-      ui: old?.sessionId === message.session_id ? old.ui : { expanded: {}, details: {} },
-      steps: message.items || [], timeline: message.processTimeline || [],
+      root: users[0] ? makeFlowInput(users[0], true) : old?.root ?? { id: `missing:${message.id}`, content: '', delivery: '历史窗口未包含原始输入', state: 'unknown', positionKnown: false },
+      inputs: [...users.slice(1), ...supplements].map(user => {
+        const input = makeFlowInput(user);
+        const observed = observedInputs?.get(input.id);
+        return observed ? { ...input, positionKnown: observed.positionKnown, afterItemId: observed.afterItemId } : input;
+      }),
+      ui: old?.ui ?? { expanded: {}, details: {} },
+      steps: message.items ?? old?.steps ?? [], timeline: message.processTimeline ?? old?.timeline ?? [],
     });
   }
   return flows;

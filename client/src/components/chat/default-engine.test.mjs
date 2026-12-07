@@ -18,3 +18,9 @@ test('账号默认引擎不可用时临时回退但不改写偏好', () => {
     engine: null, fallback: false,
   });
 });
+
+test('项目引擎不可用时，优先尝试可用的账号默认引擎', () => {
+  assert.deepEqual(resolveDefaultEngine('codebuddy',
+    [status('codex', true), status('codebuddy', false), status('opencode', true)], 'opencode'),
+  { engine: 'opencode', fallback: true });
+});

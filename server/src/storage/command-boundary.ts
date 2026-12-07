@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { TurnProcessSnapshotSchema } from './turn-process-snapshot.js';
 import { MoveSidebarOrderRequestSchema } from '../contracts/index.js';
+import { EngineIdSchema, ProjectConversationDefaultPatchSchema } from '../contracts/dto.js';
 import { CreateShareRequestSchema,ThemeSettingsInputSchema,WorkspaceConsoleDashboardDtoSchema,WorkspaceConsoleResponsibilityDtoSchema,CodexAccountSnapshotDtoSchema,ProcessItemDtoSchema,MessageAttachmentDtoSchema,MessageOriginDtoSchema } from '../contracts/index.js';
 import { isSafeEngineDiagnosticCode } from '../engine/diagnostics.js';
 import { tokenConsumptionObservationSchema } from '../engine/token-consumption.js';
@@ -73,7 +74,7 @@ export function canonicalJson(value: unknown, maxBytes = 8 * 1024 * 1024): strin
 
 const id = z.string().min(1).max(256);
 const nonnegative = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const engine = z.enum(['codex', 'codebuddy', 'opencode', 'zcode']);
+const engine = EngineIdSchema;
 const resourceKey = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,119}$/);
 const json: z.ZodType<JsonValue> = z.lazy(() => z.union([z.null(), z.boolean(), z.number().finite(), z.string(), z.array(json), z.record(json)]));
 const object = z.record(json);
@@ -234,6 +235,7 @@ const inputs = {
     z.object({source:z.literal('responsibility'),identityKey:z.string().min(1).max(512),version:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),value:WorkspaceConsoleResponsibilityDtoSchema}).strict(),
     z.object({source:z.literal('codex_official'),identityKey:z.string().min(1).max(512),version:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),value:CodexAccountSnapshotDtoSchema}).strict()]),
   'account.setDefaultProject': z.object({ projectId: id }).strict(),
+  'account.setProjectConversationDefault': ProjectConversationDefaultPatchSchema,
   'project.setMember': z.object({ projectId: id, userId: id, role: z.enum(['viewer', 'collaborator', 'manager']), canViewSessions: z.boolean().optional() }).strict(),
   'project.removeMember': z.object({ projectId: id, userId: id }).strict(),
   'approvalTrust.set': z.object({ scope: z.enum(['project', 'session']), scopeId: id, mode: z.enum(['trusted', 'manual']),
@@ -368,6 +370,7 @@ export const CORE_COMMAND_POLICIES = {
   'cache.beginSnapshot':{callers:['user'],confirmation:'commit',afterCommit:'none'},
   'cache.saveSnapshot':{callers:['user'],confirmation:'commit',afterCommit:'none'},
   'account.setDefaultProject': { callers: ['user'], confirmation: 'commit', afterCommit: 'publish' },
+  'account.setProjectConversationDefault': { callers: ['user'], confirmation: 'commit', afterCommit: 'publish' },
   'project.setMember': { callers: ['user'], confirmation: 'commit', afterCommit: 'publish' },
   'project.removeMember': { callers: ['user'], confirmation: 'commit', afterCommit: 'revoke-and-publish' },
   'approvalTrust.set': { callers: ['user'], confirmation: 'commit', afterCommit: 'publish' },

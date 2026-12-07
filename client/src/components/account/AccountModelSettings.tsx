@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AuthUser } from '../../api/auth';
 import type { EngineModelDto } from '../../generated/relay-contracts';
 import ModelSettingsPanel from '../chat/ModelSettingsPanel';
-import { reconcileReasoningEffort, reconcileServiceTier } from '../chat/model-settings-presentation';
+import { normalizeModelPreferences } from '../chat/model-settings-presentation';
 
 type Preferences = { modelId: string | null; reasoningEffort: string | null; serviceTier: string | null };
 interface Props {
@@ -19,17 +19,10 @@ export default function AccountModelSettings({ user, models, pending, unavailabl
   useEffect(() => {
     setDraft({ modelId: user.defaultModelId, reasoningEffort: user.defaultReasoningEffort ?? null, serviceTier: user.defaultServiceTier ?? null });
   }, [user.id, user.defaultEngine, user.defaultModelId, user.defaultReasoningEffort, user.defaultServiceTier]);
-  const model = models.find(item => item.id === draft.modelId) ?? (!draft.modelId ? models.find(item => item.isDefault) : undefined);
-  const normalized = {
-    ...draft,
-    reasoningEffort: draft.modelId ? reconcileReasoningEffort(model, draft.reasoningEffort).value : null,
-    serviceTier: reconcileServiceTier(model, draft.serviceTier).value,
-  };
+  const normalized = normalizeModelPreferences(models, draft);
   const invalidSelection = normalized.reasoningEffort !== draft.reasoningEffort || normalized.serviceTier !== draft.serviceTier;
   const changeModel = (modelId: string | null) => {
-    const nextModel = models.find(item => item.id === modelId) ?? (!modelId ? models.find(item => item.isDefault) : undefined);
-    setDraft({ modelId, reasoningEffort: modelId ? reconcileReasoningEffort(nextModel, draft.reasoningEffort).value : null,
-      serviceTier: reconcileServiceTier(nextModel, draft.serviceTier).value });
+    setDraft(normalizeModelPreferences(models, { ...draft, modelId }));
   };
 
   return <fieldset disabled={pending || unavailable} className="account-model-settings">

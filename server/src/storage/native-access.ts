@@ -10,25 +10,29 @@ import { StorageContractError } from './command-boundary.js';
 import type { CoreCommand, CoreCommandName } from './contracts.js';
 import { saveNativeTheme } from './native-theme.js';
 import { changeNativeTools } from './native-tools.js';
+import { saveProjectConversationDefault } from './project-conversation-defaults.js';
 import { MAX_AVATAR_BYTES,validateAvatarUpload } from '../auth/avatar.js';
 
 type DB = Pick<SQLiteDB, 'get' | 'all' | 'run' | 'exec' | 'saveToFile'>;
 export type AccessActor = { id: string; role: string };
 export type AccessScope = { scope: 'project' | 'session'; scopeId: string };
-const names = ['account.setProjectCreation', 'account.setDisplayName', 'account.setAvatar', 'account.setDefaultEngine', 'account.setDefaultModel', 'account.setNotifications', 'account.setTheme', 'account.setPreviewPreferences', 'account.changeTools', 'account.setDefaultProject', 'project.setMember', 'project.removeMember', 'approvalTrust.set', 'approvalTrust.clear'] as const;
+const names = ['account.setProjectCreation', 'account.setDisplayName', 'account.setAvatar', 'account.setDefaultEngine', 'account.setDefaultModel', 'account.setNotifications', 'account.setTheme', 'account.setPreviewPreferences', 'account.changeTools', 'account.setDefaultProject', 'account.setProjectConversationDefault', 'project.setMember', 'project.removeMember', 'approvalTrust.set', 'approvalTrust.clear'] as const;
 type Name = typeof names[number];
 type Command = Extract<CoreCommand, { name: Name }>;
 export function isAccessCommand(name: string): name is Name { return (names as readonly string[]).includes(name); }
 function deny(code: ConstructorParameters<typeof StorageContractError>[0]): never { throw new StorageContractError(code); }
 export function accessScope(command: Command): AccessScope | null {
-  if (command.name.startsWith('account.') && command.name !== 'account.setDefaultProject') return null;
+  if (command.name.startsWith('account.') && !isProjectAccountPreference(command.name)) return null;
   if ('projectId' in command.input) return { scope: 'project', scopeId: command.input.projectId };
   if ('scope' in command.input) return { scope: command.input.scope, scopeId: command.input.scopeId };
   return null;
 }
 export function receiptAccessScope(name: CoreCommandName, value: any): AccessScope | null {
-  if (name.startsWith('account.') && name !== 'account.setDefaultProject') return null;
+  if (name.startsWith('account.') && !isProjectAccountPreference(name)) return null;
   return name.startsWith('approvalTrust.') ? { scope: value.scope, scopeId: value.scopeId } : { scope: 'project', scopeId: value.projectId };
+}
+function isProjectAccountPreference(name: CoreCommandName) {
+  return name === 'account.setDefaultProject' || name === 'account.setProjectConversationDefault';
 }
 export function authorizeAccess(db: DB, actor: AccessActor, name: Name, scope: AccessScope | null) {
   if (['account.setProjectCreation', 'project.setMember', 'project.removeMember'].includes(name) && actor.role !== 'admin') deny('FORBIDDEN');
@@ -43,7 +47,7 @@ export function authorizeAccess(db: DB, actor: AccessActor, name: Name, scope: A
   const project = db.get('SELECT owner_user_id FROM projects WHERE id=? AND deleted_at IS NULL', [scope.scopeId]);
   if (!project?.owner_user_id) deny('FORBIDDEN');
   const member = db.get('SELECT role FROM project_members WHERE project_id=? AND user_id=?', [scope.scopeId, actor.id]);
-  if (name === 'account.setDefaultProject') {
+  if (isProjectAccountPreference(name)) {
     if (project.owner_user_id !== actor.id && !['collaborator', 'manager'].includes(member?.role)) deny('FORBIDDEN');
   } else if (project.owner_user_id !== actor.id && actor.role !== 'admin' && !['viewer', 'collaborator', 'manager'].includes(member?.role)) deny('FORBIDDEN');
 }
@@ -102,6 +106,8 @@ export function executeAccess(db: DB, actor: AccessActor, command: Command) {
       setUserDefaultProjectInDatabase(db, actor.id, command.input.projectId, now);
       return { user: publicUser(db, actor.id), projectId: command.input.projectId };
     }
+    case 'account.setProjectConversationDefault':
+      return saveProjectConversationDefault(db, actor.id, command.input);
     case 'project.setMember':
     case 'project.removeMember': {
       const { projectId, userId } = command.input;

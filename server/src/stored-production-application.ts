@@ -55,10 +55,10 @@ export async function prepareStoredProductionApplication(options: StoredProducti
           }
           return null;
         },
-        collectFileChanges: async runtime => {
+        collectFileChanges: async (runtime, items) => {
           const binding = scope?.graph.connections.getBinding(runtime.sessionId);
           if (!binding || binding.runtime !== runtime) return { changedFilesIncomplete: true };
-          try { return await files.collect(runtime.turnItems, binding.session.projectPath); }
+          try { return await files.collect(items, binding.session.projectPath); }
           catch { options.diagnostic('RUNTIME_FILE_PROJECTION_UNAVAILABLE'); return { changedFilesIncomplete: true }; }
         }, diagnostic: (code,detail)=>{if(detail&&options.runtimeDiagnostic)options.runtimeDiagnostic(code,detail);else options.diagnostic(code);},
       }, dependencies: async context => {

@@ -1,4 +1,6 @@
 import { applyInitialNativeMigration,assertNativeMigration } from './native-migrations.js';
+import { EngineIdSchema } from '../contracts/dto.js';
+import type { EngineId } from '../engine/types.js';
 import { writeTurnProcessCheckpoint } from './turn-process-checkpoint.js';
 import { readHostedSites,saveHostedSite,deleteHostedSite } from './native-hosting.js';
 import { acceptFeishuInbound, authorizeFeishuRelayAdmission, feishuAutoApproval, feishuRelayAttachmentMetadata, runFeishuAdmin, runFeishuWork } from './native-feishu-im.js';
@@ -68,6 +70,7 @@ import { assertDeletionWriteFence } from './native-deletion-fence.js';
 import { getNotificationPreferencesFromDatabase } from '../db/queries-account.js';
 import { NotificationPreferencesDtoSchema } from '../contracts/index.js';
 import { readNativePreviewPreferences } from './native-preview-preferences.js';
+import { listProjectConversationDefaults } from './project-conversation-defaults.js';
 import { readNativeTheme } from './native-theme.js';
 import { readNativeTools } from './native-tools.js';
 import { readThemeAssetJob,authorizeThemeAssetJob,isThemeAssetCommand,executeThemeAsset } from './native-theme-assets.js';
@@ -149,7 +152,7 @@ export class NativeStore {
       const rows=this.all(`SELECT engine,COUNT(*) AS n FROM (
         SELECT id AS session_id,engine FROM sessions WHERE deleted_at IS NULL AND status IN ('pending','processing','recovering','awaiting_action','stopping')
         UNION SELECT session_id,engine_id FROM engine_resource_leases WHERE state IN ('claimed','running')) GROUP BY engine`);
-      const byEngine={codex:0,codebuddy:0,opencode:0,zcode:0};let activeTasks=0;
+      const byEngine=Object.fromEntries(EngineIdSchema.options.map(engine=>[engine,0])) as Record<EngineId,number>;let activeTasks=0;
       for(const row of rows){if(!Object.hasOwn(byEngine,row.engine))deny('NOT_SUPPORTED');byEngine[row.engine as keyof typeof byEngine]=Number(row.n);activeTasks+=Number(row.n);}
       const resetCount=Number(this.get("SELECT COUNT(*) AS n FROM _relay_credit_resets WHERE phase='dispatched'")!.n);byEngine.codex+=resetCount;activeTasks+=resetCount;
       const effects=this.all(`SELECT COALESCE(s.engine,CASE WHEN e.kind='unarchive' THEN 'codex' END) AS engine,COUNT(*) AS n
@@ -507,6 +510,10 @@ export class NativeStore {
       if(actor.role!=='admin')return{...preferences,capacityPreset:preferences.capacityPreset==='custom'?'default' as const:preferences.capacityPreset,imagePreset:preferences.imagePreset==='custom'?'default' as const:preferences.imagePreset};
       return preferences;
     });
+  }
+  readProjectConversationDefaults(request: Parameters<CoreStoragePort['readProjectConversationDefaults']>[0]) {
+    const actor = this.resourceActor(request, ['principal']);
+    return this.readOnly(() => listProjectConversationDefaults(nativeQueries(this.db), actor.id));
   }
   readThemeSettings(request:Parameters<CoreStoragePort['readThemeSettings']>[0]){
     const actor=this.resourceActor(request,['principal']);return this.readOnly(()=>readNativeTheme(nativeQueries(this.db),actor.id));

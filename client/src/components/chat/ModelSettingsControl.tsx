@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import type { EngineId, EngineModelDto } from '../../generated/relay-contracts';
 import Popover from '../ui/Popover';
 import ModelSettingsPanel from './ModelSettingsPanel';
-import { getModelPreferenceLabel, isAcceleratedServiceTier, serviceTierLabel, reconcileReasoningEffort, reconcileServiceTier } from './model-settings-presentation';
+import { getModelPreferenceLabel, isAcceleratedServiceTier, serviceTierLabel, normalizeModelPreferences } from './model-settings-presentation';
 import ServiceTierIcon from './ServiceTierIcon';
 
 interface Props {
@@ -43,20 +43,13 @@ export default function ModelSettingsControl({ models, modelId, reasoningEffort,
     setAnchor(buttonRef.current?.getBoundingClientRect() ?? null); setOpen(true); onOpen();
   };
   const changeModel = (nextModelId: string | null) => {
-    if (nextModelId === null) {
-      setDraftModelId(null); setDraftReasoning(null);
-      const defaultModel = models.find((item) => item.isDefault);
-      setDraftServiceTier(reconcileServiceTier(defaultModel, draftServiceTier).value);
-      setNotice(null);
-      return;
-    }
-    const model = models.find((item) => item.id === nextModelId) ?? models.find((item) => item.isDefault);
-    const next = reconcileReasoningEffort(model, draftReasoning);
-    const nextTier = reconcileServiceTier(model, draftServiceTier);
-    setDraftModelId(nextModelId); setDraftReasoning(next.value);
-    setDraftServiceTier(nextTier.value);
-    setNotice(next.changed ? '该模型不支持原推理强度，已恢复为模型默认值。'
-      : nextTier.changed ? '该模型不支持原速度，已恢复为模型默认值。' : null);
+    const next = normalizeModelPreferences(models, { modelId: nextModelId, reasoningEffort: draftReasoning, serviceTier: draftServiceTier });
+    setDraftModelId(next.modelId);
+    setDraftReasoning(next.reasoningEffort);
+    setDraftServiceTier(next.serviceTier);
+    setNotice(nextModelId === null ? null
+      : next.reasoningEffort !== draftReasoning ? '该模型不支持原推理强度，已恢复为模型默认值。'
+      : next.serviceTier !== draftServiceTier ? '该模型不支持原速度，已恢复为模型默认值。' : null);
   };
   const apply = async () => {
     setSubmitting(true); setError(null);

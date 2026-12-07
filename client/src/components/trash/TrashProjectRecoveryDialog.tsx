@@ -5,7 +5,7 @@ import { useChatStore } from '../../stores/chat';
 import ConfirmDialog from '../ui/ConfirmDialog';
 import { getTrashRestoreNotice, hasTrashRestoreWarning } from './trash-restore-presentation';
 
-type Conflict = { project: NonNullable<ApiErrorDto['projectInTrash']>; path: string; restoreCommitted: boolean };
+type Conflict = { project: NonNullable<ApiErrorDto['projectInTrash']>; restoreCommitted: boolean };
 
 export function useTrashProjectRecovery() {
   const [conflict, setConflict] = useState<Conflict | null>(null);
@@ -16,7 +16,7 @@ export function useTrashProjectRecovery() {
     catch (error) {
       const project = getProjectInTrashConflict(error);
       if (!project) throw error;
-      setConflict({ project, path: projectPath, restoreCommitted: false });
+      setConflict({ project, restoreCommitted: false });
       throw new Error('该项目仍在回收站，请确认是否完整恢复');
     }
   };
@@ -36,10 +36,6 @@ export function useTrashProjectRecovery() {
         ?? (await listProjects()).find((project) => project.id === conflict.project.id);
       if (!restored) throw new Error('项目已恢复，但暂时无法刷新项目列表');
       store.addProject(restored);
-      if (store.pendingProjectPath === conflict.path) {
-        store.setCurrentProject(restored.id);
-        store.setPendingProject(null);
-      }
       setConflict(null);
       setWarning(restoreWarning);
     } catch (error) {

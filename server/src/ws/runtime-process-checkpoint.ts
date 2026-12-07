@@ -1,4 +1,4 @@
-import type { SessionRuntime } from '../engine/runtime.js';
+import type { RuntimeTurnItem, SessionRuntime } from '../engine/runtime.js';
 import { compactProcessItemsForStorage } from '../messages/storage.js';
 import { TURN_PROCESS_CHECKPOINT_BYTES, TURN_PROCESS_CHECKPOINT_ENTRIES,
   type TurnProcessSnapshot } from '../storage/turn-process-snapshot.js';
@@ -24,13 +24,18 @@ function joinRecoveredEntries<T>(saved: T[], current: T[], key: (entry: T) => st
   return lastAnchor === undefined ? [...pending, ...merged] : merged;
 }
 
+export function collectRuntimeItems(runtime: SessionRuntime, current: RuntimeTurnItem[] = runtime.turnItems): RuntimeTurnItem[] {
+  const saved = runtime.recoveredProcess?.items;
+  return saved ? joinRecoveredEntries(saved, current, item => item.id) : current;
+}
+
 /** Used by both checkpoints and terminal messages. Recovered entries stay out of the live stream. */
 export function collectRuntimeProcess(runtime: SessionRuntime) {
-  const items = runtime.turnItems.filter(item => VISIBLE_ITEM_TYPES.has(item.type));
+  const items = collectRuntimeItems(runtime, runtime.turnItems.filter(item => VISIBLE_ITEM_TYPES.has(item.type)));
   if (!runtime.recoveredProcess) return { timeline: runtime.processTimeline, items };
   return {
     timeline: joinRecoveredEntries(runtime.recoveredProcess.timeline, runtime.processTimeline, entry => `${entry.type}:${entry.itemId}`),
-    items: joinRecoveredEntries(runtime.recoveredProcess.items, items, item => item.id),
+    items,
   };
 }
 

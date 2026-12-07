@@ -80,6 +80,7 @@ parentPort!.on('message', (request: { protocolVersion: number; requestId: string
         case 'readSessionReadReceipt': value = store.readSessionReadReceipt(request.input); break;
         case 'readNotificationPreferences': value = store.readNotificationPreferences(request.input); break;
         case 'readPreviewPreferences': value = store.readPreviewPreferences(request.input); break;
+        case 'readProjectConversationDefaults': value = store.readProjectConversationDefaults(request.input); break;
         case 'readThemeSettings': value = store.readThemeSettings(request.input); break;
         case 'readToolsSettings': value = store.readToolsSettings(request.input); break;
         case 'readThemeAssetJob': value = store.readThemeAssetJob(request.input); break;

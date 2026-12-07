@@ -1,5 +1,5 @@
 import type { PendingApprovalDto } from '../../generated/relay-contracts.ts';
-import { getApprovalPresentation } from './approval-presentation.ts';
+import { getApprovalPresentation, getDeclineOnlyApprovalNotice } from './approval-presentation.ts';
 
 export function getApprovalCardModel(input: {
   approval: PendingApprovalDto;
@@ -11,7 +11,9 @@ export function getApprovalCardModel(input: {
 }) {
   const index = Math.max(0, input.orderedIds.indexOf(input.approvalKey));
   const actions = new Set(input.approval.availableActions);
-  const hasVisibleActions = actions.has('accept') || actions.has('accept_for_session') || actions.has('decline');
+  const accept = actions.has('accept');
+  const acceptForSession = actions.has('accept_for_session');
+  const decline = actions.has('decline');
   const presentation = getApprovalPresentation({
     kind: input.approval.kind,
     fallbackTitle: input.approval.title,
@@ -23,11 +25,12 @@ export function getApprovalCardModel(input: {
     summary: input.approval.summary,
     positionLabel: `${index + 1} / ${Math.max(input.orderedIds.length, 1)}`,
     responsesDisabled: !input.connected || input.submitting,
-    canAccept: actions.has('accept'),
-    canAcceptForSession: actions.has('accept_for_session'),
-    showAcceptForSession: actions.has('accept_for_session'),
-    canDecline: actions.has('decline'),
-    hasVisibleActions,
+    canAccept: accept,
+    canAcceptForSession: acceptForSession,
+    showAcceptForSession: acceptForSession,
+    canDecline: decline,
+    hasVisibleActions: accept || acceptForSession || decline,
+    declineOnlyNotice: getDeclineOnlyApprovalNotice({ accept, acceptForSession, decline }),
     canViewDetails: true,
     canNavigate: true,
   };

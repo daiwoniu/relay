@@ -8,7 +8,7 @@ const COMMANDS = {
     usage: 'npm run setup [help] [-- <参数>]',
     options: [
       ['help', '查看 setup 命令帮助'],
-      ['--check-only', '只检查环境，不安装依赖'],
+      ['--check-only', '只检查环境，不安装运行时或项目依赖'],
       ['--force', '强制重新安装前后端依赖'],
       ['--registry=current', '本次使用当前 npm registry'],
       ['--registry=china', '本次使用腾讯云 npm 镜像'],
@@ -20,6 +20,10 @@ const COMMANDS = {
       ['npm run setup -- --check-only', '只检查环境'],
       ['npm run setup -- --force', '强制重新安装依赖'],
       ['npm run setup -- --registry=china', '使用腾讯云镜像初始化'],
+    ],
+    context: [
+      'Windows 无 npm 时可运行 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/relay.ps1 setup。',
+      'Windows 初始化缺少合格运行时时可自动安装项目内 Node.js 和 npm。',
     ],
   },
   start: {

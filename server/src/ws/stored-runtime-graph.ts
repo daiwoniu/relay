@@ -1,7 +1,7 @@
 import { randomUUID,createHash } from 'node:crypto';
 import type { CoreStoragePort } from '../storage/contracts.js';
 import type { EngineRegistry } from '../engine/registry.js';
-import type { SessionRuntime } from '../engine/runtime.js';
+import type { RuntimeTurnItem, SessionRuntime } from '../engine/runtime.js';
 import { StoredProviderTurnScheduler } from '../engine/concurrency/stored-scheduler.js';
 import { StoredUnstartedTurnFailure } from '../services/stored-unstarted-turn.js';
 import { StoredRuntimeStop } from '../services/stored-runtime-stop.js';
@@ -20,6 +20,7 @@ import { presentRuntimeSession } from './frontend-runtime-policy.js';
 import { StoredFollowups } from '../services/stored-followups.js';
 import { executeStoredCommand } from '../storage/command-outcome.js';
 import { projectStoredRecoverySnapshot } from './stored-runtime-recovery.js';
+import { collectRuntimeItems } from './runtime-process-checkpoint.js';
 import { recoverStoredStandalone } from '../services/stored-standalone-recovery.js';
 import type { RuntimeFailureDiagnostic } from '../storage/runtime-storage.js';
 
@@ -28,7 +29,7 @@ type TerminalContext=Pick<EventContext,'guard'|'finishTerminal'>;
 export interface StoredRuntimeGraphOptions {
   port:CoreStoragePort;storeId:string;generation:number;registry:EngineRegistry;
   assertExclusiveWriter:()=>Promise<void>;
-  collectFileChanges:(runtime:SessionRuntime)=>Promise<TerminalFileChanges>;
+  collectFileChanges:(runtime:SessionRuntime,items:readonly RuntimeTurnItem[])=>Promise<TerminalFileChanges>;
   attachmentAvailability:AttachmentAvailability;
   loadAttachmentAvailability?:(paths:readonly string[])=>Promise<AttachmentAvailability>;
   resolveResource:(key:string)=>{label:string;defaultMaxActiveTurns:number}|null;
@@ -154,7 +155,9 @@ export class StoredRuntimeGraph {
     this.restoring=false;return{restored,deferred,standalone};
   }
   private async finish(runtime:SessionRuntime,turnId:string,content:string,context:TerminalContext,event?:{processContent?:string;finalAnswerItemId?:string}){
-    context.guard.assertCurrent();const fileChanges=await this.options.collectFileChanges(runtime);context.guard.assertCurrent();
+    context.guard.assertCurrent();
+    const fileChanges=await this.options.collectFileChanges(runtime,collectRuntimeItems(runtime));
+    context.guard.assertCurrent();
     await finishStoredAssistant(runtime,{type:'message_complete',turnId,content,...event},context,{messageId:randomUUID(),now:Date.now(),fileChanges});
   }
   private async refreshFollowups(sessionId:string){

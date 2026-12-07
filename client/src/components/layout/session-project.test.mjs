@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterSelectableProjects, resolveDefaultProjectId, resolveSessionProjectId, readShowAllProjectsPreference, storeShowAllProjectsPreference } from './session-project.ts';
+import { filterSelectableProjects, findOwnedProjectByDirectory, resolveDefaultProjectId, resolveSessionProjectId, readShowAllProjectsPreference, storeShowAllProjectsPreference } from './session-project.ts';
+
+test('工作目录选择复用本人现有项目，并保留共享项目与本地路径的边界', () => {
+  const shared = { id: 'shared', path: 'D:/Projects/Relay', owner: { id: 'other' }, access_role: 'collaborator' };
+  const owned = { id: 'owned', path: 'D:\\Projects\\Relay', owner: { id: 'me' }, access_role: 'owner' };
+  assert.equal(findOwnedProjectByDirectory([shared, owned], 'd:/projects/relay/', 'me'), owned);
+  assert.equal(findOwnedProjectByDirectory([shared], 'D:/Projects/Relay', 'me'), undefined);
+  assert.equal(findOwnedProjectByDirectory([{ ...owned, path: '/repo/Relay' }], '/repo/relay', 'me'), undefined);
+});
 
 const projects = [
   { id: 'default-project', is_system: 1 },

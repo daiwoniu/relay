@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { ACCEPTANCE_SESSION_TTL_MS, SESSION_TTL_MS } from './session.js';
+import { EngineIdSchema } from '../contracts/dto.js';
 
 const newPassword = z.string().min(6).max(50);
 const currentPassword = z.string().min(1).max(256);
@@ -16,7 +17,7 @@ export const createMemberSchema = z.object({ username, initialPassword: newPassw
 export const userDisabledPatchSchema = z.object({ disabled: z.boolean() }).strict();
 export const userProjectPermissionPatchSchema = z.object({ canCreateProject: z.boolean() }).strict();
 export const defaultProjectPatchSchema = z.object({ projectId: z.string().uuid() }).strict();
-export const defaultEnginePatchSchema = z.object({ engine: z.enum(['codex', 'codebuddy', 'opencode', 'zcode']) }).strict();
+export const defaultEnginePatchSchema = z.object({ engine: EngineIdSchema }).strict();
 export const defaultModelPatchSchema = z.object({ modelId: z.string().trim().min(1).max(200).nullable(),
   reasoningEffort: z.string().trim().min(1).max(64).nullable().optional(),
   serviceTier: z.string().trim().min(1).max(64).nullable().optional(),

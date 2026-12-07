@@ -1,4 +1,5 @@
 import type { RuntimeTurnItem, SessionRuntime } from '../engine/runtime.js';
+import { supportsProcessFlow } from '../engine/process-flow-capability.js';
 
 const detailsOf = (item: RuntimeTurnItem) => {
   const source = item.details ?? item.raw;
@@ -8,7 +9,7 @@ const timestamp = (value: unknown): value is number => typeof value === 'number'
 
 /** Recovery may update content/status, but cannot erase already observed server timing. */
 export function preserveProcessTiming(runtime: Pick<SessionRuntime, 'engine' | 'turnItems'>, item: RuntimeTurnItem): RuntimeTurnItem {
-  if (runtime.engine !== 'codex') return item;
+  if (!supportsProcessFlow(runtime.engine)) return item;
   const previous = runtime.turnItems.find(value => value.id === item.id);
   if (!previous) return item;
   const old = detailsOf(previous);
@@ -18,7 +19,7 @@ export function preserveProcessTiming(runtime: Pick<SessionRuntime, 'engine' | '
 
 /** Server observation times, never inferred engine execution times or replay arrival times. */
 export function recordProcessTiming(runtime: Pick<SessionRuntime, 'engine' | 'turnItems'>, item: RuntimeTurnItem, observedAt: number, phase: 'start' | 'complete' | 'instant'): RuntimeTurnItem {
-  if (runtime.engine !== 'codex' || !timestamp(observedAt)) return item;
+  if (!supportsProcessFlow(runtime.engine) || !timestamp(observedAt)) return item;
   const previous = runtime.turnItems.find(value => value.id === item.id);
   const old = previous ? detailsOf(previous) : {};
   const details = { ...detailsOf(item) };

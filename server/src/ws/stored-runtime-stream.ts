@@ -3,6 +3,7 @@ import type { SessionRuntime } from '../engine/runtime.js';
 import { appendNarrativeDelta, insertOperationReference } from '../process-timeline.js';
 import { presentProcessItem } from '../messages/presenter.js';
 import { recordProcessTiming } from '../messages/process-timing.js';
+import { supportsProcessFlow } from '../engine/process-flow-capability.js';
 import { upsertTurnItem, VISIBLE_ITEM_TYPES } from './frontend-protocol.js';
 import type { StoredFrontendHub } from './stored-frontend-hub.js';
 
@@ -31,10 +32,11 @@ export async function projectStoredRuntimeStream(runtime:SessionRuntime,envelope
   let publication:PublishEvent|undefined;
   if(event.type==='delta'){
     const timelineLength=runtime.processTimeline.length;
+    const observedAt=supportsProcessFlow(runtime.engine)?envelope.meta.observedAt:undefined;
     runtime.currentContent+=event.content;
     if(event.phase==='commentary'||event.phase==='final_answer'){
       const id=event.itemId||event.phase;
-      runtime.processTimeline=appendNarrativeDelta(runtime.processTimeline,id,event.content,runtime.engine==='codex'?envelope.meta.observedAt:undefined);
+      runtime.processTimeline=appendNarrativeDelta(runtime.processTimeline,id,event.content,observedAt);
       if(event.phase==='final_answer'){
         runtime.lastFinalAnswerItemId=id;
         runtime.finalAnswerItemIds.add(id);
@@ -42,7 +44,7 @@ export async function projectStoredRuntimeStream(runtime:SessionRuntime,envelope
       }
       else runtime.commentaryContent+=event.content;
     }
-    publication={...event,sessionId:runtime.sessionId,...(runtime.engine==='codex'&&runtime.processTimeline.length>timelineLength?{observedAt:envelope.meta.observedAt}:{})};
+    publication={...event,sessionId:runtime.sessionId,...(observedAt!==undefined&&runtime.processTimeline.length>timelineLength?{observedAt}:{})};
   }else if(tool&&(event.type==='item_start'||event.type==='item_complete')){
     runtime.turnItems=upsertTurnItem(runtime.turnItems,recordProcessTiming(runtime,{...event.item,status:event.item.status??(event.type==='item_start'?'in_progress':'completed')},envelope.meta.observedAt,event.type==='item_start'?'start':'complete'));
     if(event.item.id&&VISIBLE_ITEM_TYPES.has(event.item.type))runtime.processTimeline=insertOperationReference(runtime.processTimeline,event.item.id);

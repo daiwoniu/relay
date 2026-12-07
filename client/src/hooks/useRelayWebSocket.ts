@@ -12,6 +12,7 @@ import { disposeWebSocket } from './websocket-dispose';
 import { shouldFlushDeltaBatch } from './delta-batching';
 import { useAuth } from '../auth/AuthContext';
 import { usePendingApprovalStore } from '../stores/pending-approvals';
+import { useProjectConversationDefaults } from '../stores/project-conversation-defaults';
 import { generateUUID } from '../utils/uuid';
 import { getDeviceId } from '../utils/device-id';
 import { createInteractionResponseManager } from './interaction-response';
@@ -313,7 +314,10 @@ export function useRelayWebSocket() {
         if(state.account!==(user?.id??'')){state.account=user?.id??'';state.connected=false;state.outage=false;}
         if(!state.connected||state.outage)tracker.result({feature:'connection',action:state.outage?'recover':'initialize',surface:'system',operationId:generateUUID(),result:'success',trigger:'automatic'});
         state.connected=true;state.outage=false;
-        if (hasCompletedProtocolHandshakeRef.current) void refreshSessionsAfterReconnect();
+        if (hasCompletedProtocolHandshakeRef.current) {
+          void refreshSessionsAfterReconnect();
+          void useProjectConversationDefaults.getState().load();
+        }
         hasCompletedProtocolHandshakeRef.current = true;
         usePendingApprovalStore.getState().setConnectionAvailable(true);
         return;
@@ -352,6 +356,7 @@ export function useRelayWebSocket() {
       }
       if (msg.type === 'conversation_defaults_updated') {
         updateUser(msg.user);
+        if (msg.user.id === user?.id) void useProjectConversationDefaults.getState().load();
         return;
       }
       if (msg.type === 'approval_trust_updated') {

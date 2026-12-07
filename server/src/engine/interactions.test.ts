@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EngineInteractionAdapter } from './facets.js';
+import { summarizeSubmittedChoices } from './interaction-choices.js';
 import {
   createInteractionId,
   createInteractionSnapshot,
@@ -14,6 +15,16 @@ test('标准 interaction ID 对字符串和数字请求保持稳定', () => {
   assert.equal(createInteractionId(42), 'interaction:42');
   assert.throws(() => createInteractionId(''), /请求 ID/);
   assert.throws(() => createInteractionId(Number.NaN), /请求 ID/);
+});
+
+test('问题回执只保留普通预设选项，忽略手填内容和敏感问题', () => {
+  const snapshot = createInteractionSnapshot({ title: '确认', questions: [
+    { id: 'pet', header: '物种', options: [{ value: 'dog', label: '狗' }] },
+    { id: 'private', header: '敏感信息', isSecret: true, options: [{ value: 'private-value', label: '敏感选项' }] },
+  ] });
+  const details = { ...snapshot, interactionKind: 'user_input', method: 'interaction/requestUserInput' };
+  assert.deepEqual(summarizeSubmittedChoices(details, { answers: { pet: ['dog', '手填内容'], private: ['private-value'] } }),
+    [{ question: '物种', labels: ['狗'] }]);
 });
 
 test('只有普通授权且支持 accept_once 时可进入信任候选', () => {

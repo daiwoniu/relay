@@ -100,7 +100,7 @@ export async function inspectCodexSandboxHealth(options = {}) {
   const run = options.runCommand || runCommand;
   const now = options.now || Date.now;
   const startedAt = now();
-  const doctor = await run('codex', ['doctor', '--json', '--summary'], { env, cwd, timeoutMs: 30_000 });
+  const doctor = await run('codex', ['doctor', '--json', '--summary'], { env, cwd, timeoutMs: 120_000 });
   // Do not copy raw doctor output/errors: they can contain auth and provider data.
   const code = ['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'E2BIG', 'ENOMEM', 'ENOBUFS', 'ETIMEDOUT', 'ABORT_ERR'].includes(doctor.error?.code)
     ? doctor.error.code : doctor.error ? 'UNCLASSIFIED' : 'none';

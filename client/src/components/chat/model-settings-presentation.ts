@@ -58,6 +58,20 @@ export function reconcileServiceTier(model: EngineModelDto | undefined, value: s
   return { value: null, changed: true };
 }
 
+export function normalizeModelPreferences(models: readonly EngineModelDto[], preferences: {
+  modelId: string | null;
+  reasoningEffort: string | null;
+  serviceTier?: string | null;
+}) {
+  const { modelId, reasoningEffort, serviceTier } = preferences;
+  const model = modelId === null ? models.find(item => item.isDefault) : models.find(item => item.id === modelId);
+  return {
+    modelId,
+    reasoningEffort: modelId === null ? null : reconcileReasoningEffort(model, reasoningEffort).value,
+    serviceTier: reconcileServiceTier(model, serviceTier ?? null).value,
+  };
+}
+
 export function getModelPreferenceLabel(modelId: string | null, reasoningEffort: string | null, models: EngineModelDto[]) {
   const model = modelId ? models.find((item) => item.id === modelId) : undefined;
   const defaultModel = models.find((item) => item.isDefault);

@@ -3,17 +3,26 @@ import { Worker } from 'node:worker_threads';
 import { canonicalJson, StorageContractError } from './command-boundary.js';
 import type { TerminalFileChanges } from '../ws/frontend-terminal-snapshot.js';
 
+function fileProjectionRecord(value: unknown, omitImageOutput: boolean, item = false): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  for (const [key, field] of Object.entries(descriptors)) {
+    if (key === '__proto__' || !field.enumerable || !Object.hasOwn(field, 'value')) continue;
+    if (field.value === undefined || (omitImageOutput && ['result', 'output', 'aggregatedOutput'].includes(key))) {
+      delete descriptors[key];
+    } else if (item && (key === 'details' || key === 'raw')) {
+      field.value = fileProjectionRecord(field.value, omitImageOutput);
+    }
+  }
+  return Object.create(Object.getPrototypeOf(value), descriptors);
+}
+
 function fileProjectionItem(item: unknown): unknown {
-  if (!item || typeof item !== 'object' || Array.isArray(item)
-    || (item as Record<string, unknown>).type !== 'imageGeneration') return item;
-  const omitBinary = (value: unknown): unknown => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.entries(value).filter(([key]) => !['result', 'output', 'aggregatedOutput'].includes(key)));
-  };
-  const value = omitBinary(item) as Record<string, unknown>;
-  // Timing/presenter wrappers may also hold the original image fields.
-  for (const key of ['details', 'raw']) if (value[key] !== undefined) value[key] = omitBinary(value[key]);
-  return value;
+  const image = item !== null && typeof item === 'object'
+    && Object.getOwnPropertyDescriptor(item, 'type')?.value === 'imageGeneration';
+  // Live tool records can contain absent optional fields. Preserve their other
+  // property descriptors so the strict Worker envelope still rejects invalid data.
+  return fileProjectionRecord(item, image, true);
 }
 
 /** Read-only filesystem projection; accepted engine facts never wait on synchronous main-thread stat calls. */

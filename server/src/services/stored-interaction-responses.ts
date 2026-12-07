@@ -4,7 +4,7 @@ import type { CoreStoragePort,StoragePrincipal,InteractionResponseJob } from '..
 import { canonicalJson,parseStoragePrincipal,StorageContractError } from '../storage/command-boundary.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
 import { isProviderResolvedInteraction,type SessionRuntime } from '../engine/runtime.js';
-import { buildInteractionResponse } from '../ws/frontend-interactions.js';
+import { toStandardCommand } from '../ws/frontend-interactions.js';
 import type { StoredStopBinding } from './stored-runtime-stop.js';
 
 type Actor=Extract<StoragePrincipal,{kind:'user'}>;
@@ -124,9 +124,9 @@ export class StoredInteractionResponses {
       }
       const captured=this.capture(command);if(!captured)return{state:'rejected',code:'CONFLICT'};
       if('unsupported'in captured)return{state:'rejected',code:'NOT_SUPPORTED'};
-      const standardAction=command.action==='accept'?(captured.pending.request.method==='mcpServer/elicitation/request'?'submit':'accept_once'):command.action;
-      if(!captured.pending.interaction.availableActions.includes(standardAction))return{state:'rejected',code:'INVALID_ARGUMENT'};
-      const response=freeze(JSON.parse(canonicalJson(buildInteractionResponse(captured.adapter,structuredClone(captured.pending.request),command),512*1024)));
+      const standardCommand=toStandardCommand(captured.pending.request.method,command);
+      if(!captured.pending.interaction.availableActions.includes(standardCommand.action))return{state:'rejected',code:'INVALID_ARGUMENT'};
+      const response=freeze(JSON.parse(canonicalJson(captured.adapter.buildResponse(structuredClone(captured.pending.request),standardCommand),512*1024)));
       await this.options.assertExclusiveWriter();this.current();if(!captured.isCurrent())return{state:'rejected',code:'CONFLICT'};
       const input={sessionId:command.sessionId,attemptId:captured.attemptId,connectionId:captured.connectionId,runtimeVersion:captured.version,
         interactionId:command.interactionId,requestDigest:captured.requestDigest,responseDigest:digest,claimToken:randomUUID(),...(captured.pending.standalone?{standalone:true as const}:{})};

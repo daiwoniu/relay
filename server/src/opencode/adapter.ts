@@ -11,7 +11,7 @@ import type {
 import { ENGINE_CATALOG } from '../engine/catalog.js';
 import { createEngineEventEmitter, type EngineEventSource } from '../engine/events.js';
 import { createUncheckedEngineHealth, type EngineLocalHealth } from '../engine/health.js';
-import { JsonRpcCore } from '../engine/json-rpc/core.js';
+import { JsonRpcCore, JsonRpcRemoteError } from '../engine/json-rpc/core.js';
 import { sanitizeEngineErrorMessage } from '../engine/diagnostics.js';
 import { OPENCODE_CLIENT_CAPABILITIES } from './capabilities.js';
 import { openCodeProcessManager, type OpenCodeProcessManager } from './process-manager.js';
@@ -26,7 +26,10 @@ import { validateEngineConcurrencyResource, type EngineConcurrencyContext } from
 import { discoverOpenCodeModels, parseOpenCodeModelCatalog } from './model-catalog.js';
 import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
-import { createAcpInteractionAdapter } from '../engine/acp/interactions.js';
+import { ACP_FORM_ELICITATION_METHOD, createAcpInteractionAdapter } from '../engine/acp/interactions.js';
+import { readAcpText } from '../engine/acp/content.js';
+import { AcpFileChangeReport } from '../engine/acp/file-changes.js';
+import { RELAY_FILE_CHANGE_REPORT_TOOL } from '../messages/file-change-report.js';
 import { captureOpenCodePromptCursor, defaultOpenCodeHistoryDatabase, readOpenCodePromptSteps } from '../storage/opencode-token-history.js';
 import { normalizeOpenCodeStep, type OpenCodeHistoryRequest } from '../storage/codex-history-contract.js';
 
@@ -45,21 +48,14 @@ interface ActiveOpenCodePrompt {
   finalContent: string;
   finalItemId: string | null;
   processContent: string;
+  thoughtItemId: string | null;
+  fileChangeReport?: AcpFileChangeReport;
   contextWindow: number | null;
   cancelRequested: boolean;
   started: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
   rejectStall: (error: Error) => void;
   promise: Promise<void>;
-}
-
-function textContent(value: unknown): string {
-  if (!value || typeof value !== 'object') return '';
-  const record = value as RecordValue;
-  if (record.type === 'text' && typeof record.text === 'string') return record.text;
-  if (Array.isArray(record.content)) return record.content.map(textContent).join('');
-  if (record.content && typeof record.content === 'object') return textContent(record.content);
-  return '';
 }
 
 function stableId(sessionId: string, kind: string, sequence: number): string {
@@ -85,13 +81,30 @@ function toolItem(update: RecordValue, fallbackId: string): EngineTurnItem {
       kind: typeof update.kind === 'string' ? update.kind : undefined,
       input: rawInput,
       arguments: rawInput,
-      output: textContent(update.content) || undefined,
+      output: readAcpText(update.content) || undefined,
       ...(status === 'completed' ? { success: update.status !== 'failed' } : {}),
     },
   };
 }
 
+function planItem(id: string, entries: unknown[]): EngineTurnItem {
+  const plan = entries.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const { content, status } = entry as { content?: unknown; status?: unknown };
+    if (typeof content !== 'string' || !content.trim()) return [];
+    if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') return [];
+    return [{ step: content, status: status === 'in_progress' ? 'inProgress' : status }];
+  });
+  return {
+    id,
+    type: 'plan',
+    status: plan.every(entry => entry.status === 'completed') ? 'completed' : 'in_progress',
+    details: { plan },
+  };
+}
+
 export interface OpenCodeAdapterOptions {
+  acpEngine?: 'opencode' | 'doubao';
   manager?: OpenCodeProcessManager;
   getAvailability?: () => EngineAvailability;
   requestTimeoutMs?: number;
@@ -106,8 +119,8 @@ export interface OpenCodeAdapterOptions {
 }
 
 export class OpenCodeAdapter implements EngineAdapter {
-  readonly id = 'opencode' as const;
-  readonly descriptor = ENGINE_CATALOG.opencode;
+  readonly id: 'opencode' | 'doubao';
+  readonly descriptor;
   private readonly manager: OpenCodeProcessManager;
   private readonly getCurrentAvailability: () => EngineAvailability;
   private readonly requestTimeoutMs: number;
@@ -116,12 +129,12 @@ export class OpenCodeAdapter implements EngineAdapter {
   private readonly diagnostic: (message: string) => void;
   private readonly listModelsImpl: () => Promise<EngineModelCatalog>;
   private readonly onModelCatalog: (catalog: EngineModelCatalog) => void;
-  private readonly usageDatabase: string;
+  private readonly usageDatabase: string | null;
   private defaultModelId: string | null = null;
   readonly health;
   readonly concurrency = {
     resolveResource: (_context: EngineConcurrencyContext) => validateEngineConcurrencyResource({
-      resourceKey: 'opencode:default',
+      resourceKey: `${this.id}:default`,
       providerKey: null,
       label: this.descriptor.label,
       defaultMaxActiveTurns: 4,
@@ -131,6 +144,8 @@ export class OpenCodeAdapter implements EngineAdapter {
   readonly recovery = { restartMode: 'interrupt' as const };
 
   constructor(options: OpenCodeAdapterOptions = {}) {
+    this.id = options.acpEngine ?? 'opencode';
+    this.descriptor = ENGINE_CATALOG[this.id];
     this.manager = options.manager ?? openCodeProcessManager;
     this.getCurrentAvailability = options.getAvailability ?? (() => ({
       available: false,
@@ -142,9 +157,9 @@ export class OpenCodeAdapter implements EngineAdapter {
     this.promptIdleTimeoutMs = options.promptIdleTimeoutMs ?? DEFAULT_PROMPT_IDLE_TIMEOUT_MS;
     this.diagnostic = options.diagnostic ?? (() => undefined);
     this.listModelsImpl = options.listModels
-      ?? (() => discoverOpenCodeModels(this.manager, options.modelDiscoveryCwd ?? process.cwd()));
+      ?? (() => discoverOpenCodeModels(this.manager, options.modelDiscoveryCwd ?? process.cwd(), { engineId: this.id }));
     this.onModelCatalog = options.onModelCatalog ?? (() => undefined);
-    this.usageDatabase = options.usageDatabase ?? defaultOpenCodeHistoryDatabase();
+    this.usageDatabase = this.id === 'opencode' ? options.usageDatabase ?? defaultOpenCodeHistoryDatabase() : null;
     this.health = {
       inspectLocal: options.inspectLocalHealth ?? (async () => {
         const availability = this.getCurrentAvailability();
@@ -161,7 +176,7 @@ export class OpenCodeAdapter implements EngineAdapter {
 
   readonly availability = { getCurrent: () => this.getCurrentAvailability() };
   readonly diagnostics = {
-    classify: mapOpenCodeError,
+    classify: (error: unknown, context: Parameters<typeof mapOpenCodeError>[1]) => this.mapAcpError(error, context),
   };
   readonly runtime = { connect: (options: EngineConnectionOptions) => this.connect(options) };
   readonly models = { listModels: async () => {
@@ -175,8 +190,20 @@ export class OpenCodeAdapter implements EngineAdapter {
     this.defaultModelId = defaultModel?.id ?? this.defaultModelId;
   }
 
+  private mapAcpError(error: unknown, context?: Parameters<typeof mapOpenCodeError>[1]) {
+    const diagnostic = mapOpenCodeError(error, context);
+    if (this.id === 'opencode') return diagnostic;
+    return {
+      ...diagnostic,
+      ...(diagnostic.code ? { code: diagnostic.code.replace(/^OPENCODE_/, 'DOUBAO_') } : {}),
+      userMessage: diagnostic.userMessage.replaceAll('OpenCode', this.descriptor.label),
+    };
+  }
+
   private connect(options: EngineConnectionOptions): EngineConnection {
-    if (!options.cwd) throw new Error('OpenCode 会话缺少项目目录');
+    const label = this.descriptor.label;
+    const usageDatabase = this.usageDatabase;
+    if (!options.cwd) throw new Error(`${label} 会话缺少项目目录`);
     const transport = this.manager.getOrCreate(options.sessionId, options.cwd);
     const rpc = new JsonRpcCore(transport, { defaultTimeoutMs: this.requestTimeoutMs });
     let externalSessionId = options.externalSessionId;
@@ -187,6 +214,7 @@ export class OpenCodeAdapter implements EngineAdapter {
     let forceShutdownRequested = false;
     let baselineModelId: string | null = null;
     let currentModelId: string | null = null;
+    let modelConfigId: string | null = null;
 
     const emitEnvelope = createEngineEventEmitter({ engineId: this.id, emit: options.onEvent });
     const emit = (event: EngineEvent, source: EngineEventSource = 'realtime') => {
@@ -197,7 +225,7 @@ export class OpenCodeAdapter implements EngineAdapter {
       });
     };
     const emitError = (error: unknown, source: EngineEventSource = 'realtime') => {
-      const mapped = mapOpenCodeError(error);
+      const mapped = this.mapAcpError(error);
       emit({ type: 'error', diagnostic: mapped }, source);
     };
     const refreshPromptActivity = () => {
@@ -236,26 +264,41 @@ export class OpenCodeAdapter implements EngineAdapter {
       refreshPromptActivity();
       if (replaying) return;
       const kind = update.sessionUpdate;
-      const itemId = typeof update.messageId === 'string'
-        ? update.messageId
-        : stableId(options.sessionId, kind, ++sequence);
+      if (kind !== 'agent_thought_chunk' && activePrompt && (kind === 'agent_message_chunk'
+        || kind === 'tool_call' || kind === 'tool_call_update' || kind === 'plan')) {
+        activePrompt.thoughtItemId = null;
+      }
       if (kind === 'agent_message_chunk') {
-        const content = textContent(update.content);
-        if (activePrompt) {
-          activePrompt.finalContent += content;
-          activePrompt.finalItemId = itemId;
-        }
+        if (!activePrompt?.started) return;
+        const chunk = readAcpText(update.content);
+        const content = activePrompt.fileChangeReport?.push(chunk) ?? chunk;
+        if (!content) return;
+        const itemId = typeof update.messageId === 'string' ? update.messageId : `${activePrompt.turnId}:answer`;
+        activePrompt.finalContent += content;
+        activePrompt.finalItemId = itemId;
         emit({ type: 'delta', itemId, content, phase: 'final_answer' });
         return;
       }
       if (kind === 'agent_thought_chunk') {
-        const content = textContent(update.content);
-        if (activePrompt) activePrompt.processContent += content;
-        emit({ type: 'delta', itemId: `${itemId}:commentary`, content, phase: 'commentary' });
+        if (!activePrompt?.started) return;
+        const content = readAcpText(update.content);
+        if (!content) return;
+        const itemId = typeof update.messageId === 'string'
+          ? `${update.messageId}:commentary`
+          : activePrompt.thoughtItemId ?? `${activePrompt.turnId}:commentary:${++sequence}`;
+        activePrompt.thoughtItemId = itemId;
+        activePrompt.processContent += content;
+        emit({ type: 'delta', itemId, content, phase: 'commentary' });
         return;
       }
       if (kind === 'tool_call' || kind === 'tool_call_update') {
+        if (!activePrompt?.started) return;
         const item = toolItem(update, stableId(options.sessionId, kind, ++sequence));
+        emit(item.status === 'completed' ? { type: 'item_complete', item } : { type: 'item_start', item });
+        return;
+      }
+      if (kind === 'plan' && activePrompt?.started && Array.isArray(update.entries)) {
+        const item = planItem(`${activePrompt.turnId}:plan`, update.entries);
         emit(item.status === 'completed' ? { type: 'item_complete', item } : { type: 'item_start', item });
         return;
       }
@@ -268,9 +311,10 @@ export class OpenCodeAdapter implements EngineAdapter {
         const optionsList = Array.isArray(update.configOptions) ? update.configOptions : [];
         const model = optionsList.find((entry: any) => entry?.category === 'model' || entry?.id === 'model');
         const modelValue = model?.currentValue;
+        if (typeof model?.id === 'string') modelConfigId = model.id;
         if (typeof modelValue === 'string' && modelValue.length > 0) {
           currentModelId = modelValue;
-          emit({ type: 'model_info', model: modelValue, modelProvider: 'OpenCode' });
+          emit({ type: 'model_info', model: modelValue, modelProvider: label });
         }
       }
     };
@@ -281,17 +325,26 @@ export class OpenCodeAdapter implements EngineAdapter {
     rpc.onServerRequest((message) => {
       this.manager.touch(options.sessionId);
       refreshPromptActivity();
+      const params = (message.params && typeof message.params === 'object' ? message.params : {}) as RecordValue;
+      if (message.method === ACP_FORM_ELICITATION_METHOD && this.id === 'doubao') {
+        if (params.mode !== 'form' || !activePrompt?.started || activePrompt.cancelRequested || !externalSessionId || params.sessionId !== externalSessionId) {
+          rpc.respondError(message.id!, -32602, 'Relay 仅接受当前豆包回合的会话内确认表单');
+          return;
+        }
+        emit({ type: 'server_request', requestId: message.id!, method: message.method, params });
+        return;
+      }
       if (message.method === 'session/request_permission' || message.method === 'session/request_user_input') {
         emit({
           type: 'server_request',
           requestId: message.id!,
           method: message.method,
-          params: (message.params && typeof message.params === 'object' ? message.params : {}) as RecordValue,
+          params,
         });
         return;
       }
-      rpc.respondError(message.id!, -32601, `Relay 不支持 OpenCode 客户端请求：${message.method}`);
-      emit({ type: 'system_notice', noticeType: 'warning', title: 'OpenCode 请求不受支持', message: String(message.method) });
+      rpc.respondError(message.id!, -32601, `Relay 不支持 ${label} 客户端请求：${message.method}`);
+      emit({ type: 'system_notice', noticeType: 'warning', title: `${label} 请求不受支持`, message: String(message.method) });
     });
     transport.onError((error) => emitError(error, 'process_exit'));
     transport.onClose(() => { if (!closed) { closed = true; options.onClosed(); } });
@@ -301,7 +354,7 @@ export class OpenCodeAdapter implements EngineAdapter {
       options.onPerformanceMilestone?.('transport_opened');
       const initialized = AcpInitializeResultSchema.parse(await rpc.request('initialize', {
         protocolVersion: 1,
-        clientCapabilities: OPENCODE_CLIENT_CAPABILITIES,
+        clientCapabilities: this.id === 'doubao' ? { elicitation: { form: {} } } : OPENCODE_CLIENT_CAPABILITIES,
         clientInfo: { name: 'relay', version: '1.0.0' },
       }));
       if (initialized.protocolVersion !== 1) throw new Error('OpenCode ACP 协议版本不兼容');
@@ -321,14 +374,15 @@ export class OpenCodeAdapter implements EngineAdapter {
       replaying = false;
       const modelOption = result.configOptions
         ?.find((entry) => entry.id === 'model' || entry.category === 'model');
+      modelConfigId = modelOption?.id ?? modelConfigId;
       const modelId = typeof modelOption?.currentValue === 'string' && modelOption.currentValue.length > 0
         ? modelOption.currentValue
         : undefined;
       currentModelId = modelId ?? null;
-      const observedCatalog = parseOpenCodeModelCatalog(result);
+      const observedCatalog = { ...parseOpenCodeModelCatalog(result), engineId: this.id };
       if (!options.externalSessionId) this.captureCatalogDefaults(observedCatalog);
       baselineModelId = this.defaultModelId ?? currentModelId;
-      if (modelId) emit({ type: 'model_info', model: modelId, modelProvider: 'OpenCode' });
+      if (modelId) emit({ type: 'model_info', model: modelId, modelProvider: label });
       if (!options.externalSessionId || this.defaultModelId) {
         this.onModelCatalog(this.defaultModelId
           ? {
@@ -345,19 +399,22 @@ export class OpenCodeAdapter implements EngineAdapter {
     const send = (content: string, turnOptions?: EngineTurnOptions) => {
       if (activePrompt) {
         emit({ type: 'error', diagnostic: {
-          code: 'OPENCODE_PROVIDER_ERROR', phase: 'send', retryable: false,
-          userMessage: 'OpenCode 会话已有任务正在执行', providerClass: 'unknown',
+          code: `${this.id.toUpperCase()}_PROVIDER_ERROR`, phase: 'send', retryable: false,
+          userMessage: `${label} 会话已有任务正在执行`, providerClass: 'unknown',
         } });
         return;
       }
       emit({ type: 'request_forwarded' }, 'local');
       let rejectStall!: (error: Error) => void;
       const stall = new Promise<never>((_resolve, reject) => { rejectStall = reject; });
+      const turnKey = randomUUID();
       const prompt: ActiveOpenCodePrompt = {
-        turnId: `opencode-turn:${randomUUID()}`,
+        turnId: `${this.id}-turn:${turnKey}`,
         finalContent: '',
         finalItemId: null,
         processContent: '',
+        thoughtItemId: null,
+        fileChangeReport: this.id === 'doubao' ? new AcpFileChangeReport(turnKey) : undefined,
         contextWindow: null,
         cancelRequested: false,
         started: false,
@@ -374,20 +431,30 @@ export class OpenCodeAdapter implements EngineAdapter {
             ? turnOptions.preferences.modelId ?? baselineModelId
             : currentModelId;
           if (desiredModelId && desiredModelId !== currentModelId) {
-            const result = await rpc.request('session/set_model', {
+            const setLegacyModel = () => rpc.request('session/set_model', {
               sessionId: externalSessionId,
               modelId: desiredModelId,
             });
+            const result = this.id === 'doubao' && modelConfigId
+              ? await rpc.request('session/set_config_option', {
+                sessionId: externalSessionId, configId: modelConfigId, value: desiredModelId,
+              }).catch(error => {
+                if (error instanceof JsonRpcRemoteError && error.rpcCode === -32601 && !prompt.cancelRequested && !closed) {
+                  return setLegacyModel();
+                }
+                throw error;
+              })
+              : await setLegacyModel();
             if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
             currentModelId = typeof (result as RecordValue)?.modelId === 'string'
               ? String((result as RecordValue).modelId)
               : desiredModelId;
           }
-          if (currentModelId) emit({ type: 'model_info', model: currentModelId, modelProvider: 'OpenCode' });
+          if (currentModelId) emit({ type: 'model_info', model: currentModelId, modelProvider: label });
           if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
           const nativeSessionId = externalSessionId;
-          const cursor = nativeSessionId ? this.readUsage(() =>
-            captureOpenCodePromptCursor(this.usageDatabase, nativeSessionId)) : null;
+          const cursor = nativeSessionId && usageDatabase ? this.readUsage(() =>
+            captureOpenCodePromptCursor(usageDatabase, nativeSessionId)) : null;
           prompt.started = true;
           refreshPromptActivity();
           options.onPerformanceMilestone?.('provider_request_sent');
@@ -397,13 +464,15 @@ export class OpenCodeAdapter implements EngineAdapter {
           try {
             result = AcpPromptResultSchema.parse(await Promise.race([rpc.request('session/prompt', {
               sessionId: externalSessionId,
-              prompt: [{ type: 'text', text: content }],
+              prompt: [{ type: 'text', text: prompt.fileChangeReport
+                ? `${content}\n\n${prompt.fileChangeReport.instruction}`
+                : content }],
             }, { timeoutMs: null }), stall]));
           } finally {
             // An ACP error can follow successful model steps in the same prompt.
-            if (!closed && cursor && nativeSessionId) {
+            if (!closed && cursor && nativeSessionId && usageDatabase) {
               const steps = this.readUsage(() =>
-                readOpenCodePromptSteps(this.usageDatabase, nativeSessionId, cursor, content));
+                readOpenCodePromptSteps(usageDatabase, nativeSessionId, cursor, content));
               if (steps?.length) {
                 usage = this.sumSteps(steps, prompt.contextWindow);
                 if (usage) emit({ type: 'token_usage', usage, openCodeSteps: steps }, 'request_response');
@@ -411,17 +480,32 @@ export class OpenCodeAdapter implements EngineAdapter {
             }
           }
           options.onInputAccepted?.(prompt.turnId, content);
+          const fileChanges = prompt.fileChangeReport?.finish();
+          if (result.stopReason !== 'cancelled' && fileChanges) {
+            if (fileChanges.text) {
+              const itemId = prompt.finalItemId ?? `${prompt.turnId}:answer`;
+              prompt.finalItemId = itemId;
+              prompt.finalContent += fileChanges.text;
+              emit({ type: 'delta', itemId, content: fileChanges.text, phase: 'final_answer' });
+            }
+            if (fileChanges.report && prompt.finalContent.trim()) {
+              emit({ type: 'item_complete', item: {
+                id: `${prompt.turnId}:file-changes`, type: 'dynamicToolCall', status: 'completed',
+                tool: RELAY_FILE_CHANGE_REPORT_TOOL, namespace: null, success: true, arguments: fileChanges.report,
+              } });
+            }
+          }
           emit({ type: 'turn_complete', turnId: prompt.turnId }, 'request_response');
           if (result.stopReason === 'cancelled') {
             if (!prompt.cancelRequested) {
-              emit({ type: 'error', diagnostic: mapOpenCodeError(new Error('OpenCode 回合已取消'), { phase: 'cancel' }) }, 'request_response');
+              emit({ type: 'error', diagnostic: this.mapAcpError(new Error(`${label} 回合已取消`), { phase: 'cancel' }) }, 'request_response');
             }
           } else if (!prompt.finalContent.trim()) {
             const capacity = classifyOpenCodeCapacityMetadata(result._meta);
             // 空正文时 stopReason（refusal/max_tokens 等）是唯一的失败线索，拼进原文供界面展示
             const reason = result.stopReason?.trim() || '';
             emit({ type: 'error', diagnostic: {
-              code: 'OPENCODE_FINAL_ANSWER_MISSING',
+              code: `${this.id.toUpperCase()}_FINAL_ANSWER_MISSING`,
               phase: 'stream',
               retryable: true,
               userMessage: '未生成最终回复',
@@ -488,11 +572,12 @@ export class OpenCodeAdapter implements EngineAdapter {
         if (!confirmed) {
           closeTransport(true, true);
           await prompt.promise.catch(() => undefined);
-          throw new Error('OPENCODE_CANCEL_UNCONFIRMED');
+          throw new Error(`${this.id.toUpperCase()}_CANCEL_UNCONFIRMED`);
         }
       },
       respondToInteraction: (requestId, result) => {
         rpc.respond(requestId, result);
+        refreshPromptActivity();
         // 不发 server_request_resolved：本地回显会把刚点的授权误标成 resolved_elsewhere。
       },
       close: () => {

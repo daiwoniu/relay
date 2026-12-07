@@ -6,6 +6,7 @@ import {
 } from '../interactions.js';
 
 type RecordValue = Record<string, any>;
+export const ACP_FORM_ELICITATION_METHOD = 'elicitation/create';
 
 const ACP_ACTIONS: Record<string, InteractionAction> = {
   allow_once: 'accept_once',
@@ -52,6 +53,19 @@ function interactionKind(params: RecordValue, options: AcpInteractionOptions): {
 export function createAcpInteractionAdapter(options: AcpInteractionOptions = {}): EngineInteractionAdapter {
   return {
     normalize(request) {
+      if (request.method === ACP_FORM_ELICITATION_METHOD && request.params.mode === 'form') {
+        return defineNormalizedInteraction({
+          requestId: request.requestId,
+          kind: 'mcp_elicitation',
+          snapshot: {
+            title: '引擎需要你确认',
+            mode: 'form',
+            message: request.params.message,
+            requestedSchema: request.params.requestedSchema,
+          },
+          availableActions: ['submit', 'decline', 'cancel'],
+        });
+      }
       if (request.method === 'session/request_permission') {
         const params = request.params as RecordValue;
         const { kind, toolName, rawInput } = interactionKind(params, options);
@@ -94,6 +108,11 @@ export function createAcpInteractionAdapter(options: AcpInteractionOptions = {})
       return defineNormalizedInteraction({ requestId: request.requestId, kind: 'unknown', snapshot: { title: '需要处理客户端请求' }, availableActions: [] });
     },
     buildResponse(request, command) {
+      if (request.method === ACP_FORM_ELICITATION_METHOD && request.params.mode === 'form') {
+        if (command.action === 'submit') return { action: 'accept', content: command.formData ?? {} };
+        if (command.action === 'decline' || command.action === 'cancel') return { action: command.action };
+        throw new Error('该表单操作当前不可用');
+      }
       if (request.method === 'session/request_permission') {
         if (command.action === 'cancel') return { outcome: { outcome: 'cancelled' } };
         const requestedKind = ACTION_TO_ACP_KIND[command.action];

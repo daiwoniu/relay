@@ -1272,7 +1272,7 @@ function handleInteractionResponseCore(client: FrontendClient, message: RespondI
   const existing = runtime.turnItems.find((item) => item.id === message.interactionId);
   if (existing) {
     const completed = completeRuntimeInteraction(runtime, message.interactionId, {
-      resolvedAction: message.action, source: 'user', decidedAt: Date.now(),
+      resolvedAction: message.action, source: 'user', decidedAt: Date.now(), response: message,
       decidedByDeviceId: client.deviceId ?? null,
       decidedByDeviceType: client.clientEnvironment?.deviceType ?? null,
     });

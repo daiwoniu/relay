@@ -19,7 +19,7 @@ const operation = '22222222-2222-4222-8222-222222222222';
 const raw = (id: string) => `synthetic-${id}-http`;
 const cookie = (id = 'admin') => `relay_session=${raw(id)}; relay_client_id=${clientId}`;
 const issuedCookie = (response: Response) => response.headers.get('set-cookie')?.match(/(?:^|[,\s])relay_session=([^;,\s]+)/)?.[1];
-type Overrides = Partial<Pick<Parameters<typeof createStoredAuthModule>[0], 'remoteAddress' | 'limiters' | 'loginTokens' | 'recheckUserAccess' | 'getCatalog' | 'observeLogin'>>;
+type Overrides = Partial<Pick<Parameters<typeof createStoredAuthModule>[0], 'remoteAddress' | 'limiters' | 'loginTokens' | 'recheckUserAccess' | 'getCatalog' | 'observeLogin' | 'publishUser'>>;
 
 async function prepared(overrides: Overrides = {}) {
   const f = fixture();
@@ -166,6 +166,41 @@ test('default model cannot commit after a concurrent default-engine change durin
     assert.equal((await response.json() as any).code,'DEFAULT_ENGINE_CHANGED');
     assert.equal(p.f.scalar("SELECT default_model_id FROM users WHERE id='owner'"),null);
   }finally{await p.cleanup();}
+});
+
+test('项目默认值按账号持久化，共享项目协作者可设，查看者与无协作关系的管理员不能设置', async () => {
+  const notifiedUsers: string[] = [];
+  const p = await prepared({ getCatalog: async engine => ({
+    engineId: engine, fetchedAt: 1, stale: false, models: [{ id: 'sol', isDefault: true }],
+  }) as any, publishUser: user => { notifiedUsers.push(user.id); } });
+  const projectId = '33333333-3333-4333-8333-333333333333';
+  const path = '/project-conversation-defaults';
+  const ownerPreferences = { engine: 'codex', modelId: 'sol', reasoningEffort: null, serviceTier: null };
+  const adminPreferences = { engine: 'codebuddy', modelId: null, reasoningEffort: null, serviceTier: null };
+  const save = (user: string, preferences: unknown) => p.request(path, 'PATCH', { projectId, preferences }, user);
+  const read = async (user: string) => (await p.request(path, 'GET', undefined, user)).json();
+  try {
+    p.f.mutate(`INSERT INTO projects (id,owner_user_id,path) VALUES ('${projectId}','owner','D:/synthetic-project');`);
+    assert.equal((await p.app.request(`/api/auth${path}`)).status, 401);
+    assert.equal((await save('admin', adminPreferences)).status, 403);
+    assert.equal((await save('owner', { ...ownerPreferences, modelId: 'missing' })).status, 422);
+    assert.equal((await save('owner', ownerPreferences)).status, 200);
+    p.f.mutate(`INSERT INTO project_members (project_id,user_id,role,can_view_sessions,created_at,updated_at)
+      VALUES ('${projectId}','admin','collaborator',0,1,1);`);
+    assert.deepEqual(await read('admin'), []);
+    assert.equal((await save('admin', adminPreferences)).status, 200);
+    assert.deepEqual(await read('owner'), [{ projectId, preferences: ownerPreferences }]);
+    assert.deepEqual(await read('admin'), [{ projectId, preferences: adminPreferences }]);
+    p.f.mutate(`UPDATE project_members SET role='viewer' WHERE project_id='${projectId}' AND user_id='admin';`);
+    assert.deepEqual(await read('admin'), []);
+    assert.equal((await save('admin', null)).status, 403);
+    assert.equal((await save('owner', null)).status, 200);
+    assert.deepEqual(await read('owner'), []);
+    assert.equal(p.f.scalar("SELECT default_model_id FROM users WHERE id='owner'"), null);
+    assert.deepEqual(notifiedUsers, ['owner', 'admin', 'owner']);
+  } finally {
+    await p.cleanup();
+  }
 });
 
 test('login preserves source and local-admin acceptance policy; successful HTTPS cookies are Secure', async () => {

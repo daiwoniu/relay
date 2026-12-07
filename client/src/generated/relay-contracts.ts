@@ -60,11 +60,11 @@ export interface PreviewImage {
 }
 export const PREVIEW_CAPACITY_PRESETS = {"default":{"fileSizeMb":3,"documentItems":50,"spreadsheetRows":50,"spreadsheetColumns":100},"enhanced":{"fileSizeMb":10,"documentItems":100,"spreadsheetRows":200,"spreadsheetColumns":100},"higher":{"fileSizeMb":20,"documentItems":200,"spreadsheetRows":500,"spreadsheetColumns":200}} as const;
 export const PREVIEW_IMAGE_PRESETS = {"default":{"directSizeMb":5,"maxDimension":2048,"qualityPercent":82},"enhanced":{"directSizeMb":10,"maxDimension":4096,"qualityPercent":90},"higher":{"directSizeMb":20,"maxDimension":4096,"qualityPercent":90}} as const;
-export const RELAY_PROTOCOL_VERSION = 35 as const;
+export const RELAY_PROTOCOL_VERSION = 36 as const;
 
 export type SessionStatus = 'idle' | 'queued' | 'pending' | 'processing' | 'recovering' | 'awaiting_action' | 'stopping' | 'completed' | 'failed' | 'stopped' | 'interrupted';
 
-export type EngineId = 'codex' | 'codebuddy' | 'opencode' | 'zcode';
+export type EngineId = 'codex' | 'codebuddy' | 'opencode' | 'zcode' | 'doubao';
 
 export interface ReasoningOptionDto {
   id: string;
@@ -523,13 +523,23 @@ export interface PublicUserDto {
   role: 'admin' | 'member';
   avatarUpdatedAt: number | null;
   defaultProjectId: string | null;
-  defaultEngine: 'codex' | 'codebuddy' | 'opencode' | 'zcode';
+  defaultEngine: 'codex' | 'codebuddy' | 'opencode' | 'zcode' | 'doubao';
   defaultModelId: string | null;
   defaultReasoningEffort?: string | null;
   defaultServiceTier?: string | null;
   mustChangePassword: boolean;
   disabledAt: number | null;
   canCreateProject?: boolean;
+}
+export interface ProjectConversationPreferencesDto {
+  engine: EngineId;
+  modelId: string | null;
+  reasoningEffort: string | null;
+  serviceTier: string | null;
+}
+export interface ProjectConversationDefaultDto {
+  projectId: string;
+  preferences: ProjectConversationPreferencesDto;
 }
 
 export interface PendingApprovalDto {
@@ -2251,7 +2261,7 @@ export type FrontendCommand = SubscribeCommand | UnsubscribeCommand | SendComman
 
 export interface SyncStateEvent {
   type: 'sync_state';
-  protocolVersion: 35;
+  protocolVersion: 36;
   sessionId: string;
   messageRevision: number;
   messageHasMore: boolean;
@@ -2270,7 +2280,7 @@ export interface SyncStateEvent {
 
 export interface RuntimeSyncStateEvent {
   type: 'runtime_sync_state';
-  protocolVersion: 35;
+  protocolVersion: 36;
   sessionId: string;
   isRunning: boolean;
   currentContent: string;
@@ -2333,7 +2343,7 @@ export type SharedFrontendEvent = SyncStateEvent | RuntimeSyncStateEvent | ItemS
 
 export interface ProtocolInfoEvent {
   type: 'protocol_info';
-  protocolVersion: 35;
+  protocolVersion: 36;
 }
 
 export interface RequestForwardedEvent {
@@ -2508,7 +2518,7 @@ export interface SidebarOrderUpdatedEvent {
 
 export interface ErrorEvent {
   type: 'error';
-  protocolVersion: 35;
+  protocolVersion: 36;
   sessionId?: string;
   messageId?: string;
   message: string;

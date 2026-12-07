@@ -18,7 +18,7 @@ import { EnginePreferencesValidationError,validateEnginePreferences,resolveModel
 import { createClientId, getClientIdFromCookieHeader, getSessionTokenFromCookieHeader,
   serializeClientIdCookie, serializeSessionCookie, serializeClearSessionCookie } from '../auth/cookie.js';
 import { isAllowedOrigin, isSecureRelayRequest } from '../security.js';
-import { AuthResponseDtoSchema, UserResponseDtoSchema, UserListResponseDtoSchema, OkDtoSchema, NotificationPreferencesResponseDtoSchema, presentApiError, type PublicUserDto } from '../contracts/index.js';
+import { AuthResponseDtoSchema, UserResponseDtoSchema, UserListResponseDtoSchema, OkDtoSchema, NotificationPreferencesResponseDtoSchema, ProjectConversationDefaultPatchSchema, presentApiError, type PublicUserDto } from '../contracts/index.js';
 import { NotificationPreferencesPatchSchema } from '../storage/notification-preferences-contract.js';
 import { ToolsActionSchema, ToolsStateSchema } from '../storage/tools-contract.js';
 import { AccountThemeSettingsResponseDtoSchema,ThemeSettingsInputSchema } from '../contracts/index.js';
@@ -91,7 +91,7 @@ export function createStoredAuthModule(options: {
   const origin = (c: C) => isAllowedOrigin(c.req.header('origin')) ? null : c.json(presentApiError('请求来源不受允许', { code: 'ACCOUNT_ORIGIN_FORBIDDEN' }), 403);
   const guard = createRequireStoredUserSession(options.port);
   for (const path of ['/me', '/profile', '/change-password', '/change-username', '/users', '/users/:id/disabled',
-    '/users/:id/project-permission', '/users/:id/reset-password', '/default-project','/default-engine','/default-model','/avatar','/users/:id/avatar','/notification-preferences','/preview-preferences','/theme-settings','/tools-settings']) router.use(path, guard);
+    '/users/:id/project-permission', '/users/:id/reset-password', '/default-project','/default-engine','/default-model','/project-conversation-defaults','/avatar','/users/:id/avatar','/notification-preferences','/preview-preferences','/theme-settings','/tools-settings']) router.use(path, guard);
   const actor = (c: C) => c.get('relayAuthSession')!;
   const principal = (c: C) => c.get('relayStoragePrincipal')!;
   const admin = (c: C) => actor(c).user.role === 'admin' ? null : c.json(presentApiError('仅管理员可以管理账号'), 403);
@@ -108,13 +108,29 @@ export function createStoredAuthModule(options: {
   async function changed(userId: string) {
     try { await options.recheckUserAccess(userId); } catch { console.warn('[Auth] 连接权限重核暂不可用'); }
   }
+  async function readAndPublishUser(c: C, userId: string) {
+    const user = await options.port.readPublicUser({ principal: principal(c), userId });
+    if (options.publishUser) try { await options.publishUser(user); } catch { console.warn('[Auth] 账号操作已提交，用户状态通知失败'); }
+    return user;
+  }
   async function currentUser(c: C, userId: string, status: 200 | 201 = 200) {
     await changed(userId); // Revocation cannot depend on the optional public projection succeeding.
     let user: PublicUserDto;
-    try { user = await options.port.readPublicUser({ principal: principal(c), userId }); }
+    try { user = await readAndPublishUser(c, userId); }
     catch { return c.json(presentApiError('操作已保存，账号状态暂时无法刷新', { code: 'ACCOUNT_STATE_UNAVAILABLE' }), 503); }
-    if (options.publishUser) try { await options.publishUser(user); } catch { console.warn('[Auth] 账号操作已提交，用户状态通知失败'); }
     return c.json(UserResponseDtoSchema.parse({ user }), status);
+  }
+  async function checkDefaultModel(c: C, engine: EngineId, preferences: {
+    modelId: string | null; reasoningEffort: string | null; serviceTier: string | null;
+  }) {
+    if (!preferences.modelId && !preferences.reasoningEffort && !preferences.serviceTier) return;
+    try {
+      if (!options.getCatalog) return unavailable(c);
+      validateEnginePreferences(await options.getCatalog(engine), preferences);
+    } catch (failure) {
+      return failure instanceof EnginePreferencesValidationError
+        ? c.json(presentApiError(failure.message, { code: failure.code }), 422) : unavailable(c);
+    }
   }
   function credentialError(c: C, result: Exclude<CredentialResult, { state: 'committed' }>): Response {
     if (result.state === 'unknown') return unavailable(c, true);
@@ -201,10 +217,7 @@ export function createStoredAuthModule(options: {
     const expectedEngine=actor(c).user.defaultEngine;
     const user=actor(c).user;
     const preferences=resolveModelPreferenceChange({modelId:user.defaultModelId,reasoningEffort:user.defaultReasoningEffort??null,serviceTier:user.defaultServiceTier??null},body.data);
-    if(preferences.modelId!==null||preferences.reasoningEffort!==null||preferences.serviceTier!==null){
-      try{if(!options.getCatalog)throw new StorageContractError('STORAGE_UNAVAILABLE');validateEnginePreferences(await options.getCatalog(expectedEngine),preferences);}
-      catch(failure){return failure instanceof EnginePreferencesValidationError?c.json(presentApiError(failure.message,{code:failure.code}),422):unavailable(c);}
-    }
+    const invalid = await checkDefaultModel(c, expectedEngine, preferences); if (invalid) return invalid;
     const id=key(c);if(id instanceof Response)return id;
     const result=await core(c,id,'account.setDefaultModel',{expectedEngine,...preferences});
     if(result.state==='rejected'&&result.code==='CONFLICT'){
@@ -213,6 +226,28 @@ export function createStoredAuthModule(options: {
     }
     if(result.state!=='committed')return result.state==='unknown'?unavailable(c,true):error(c,result.code);
     return currentUser(c,actor(c).user.id);
+  });
+  const projectConversationDefaults = async (c: C) => {
+    c.header('Cache-Control', 'private, no-store');
+    return c.json(await options.port.readProjectConversationDefaults({ principal: principal(c) }));
+  };
+  router.get('/project-conversation-defaults', projectConversationDefaults);
+  router.patch('/project-conversation-defaults', async c => {
+    const denied = origin(c); if (denied) return denied;
+    const body = ProjectConversationDefaultPatchSchema.safeParse(await accountSettingsBody(c));
+    if (!body.success) return error(c, 'INVALID_ARGUMENT');
+    const preferences = body.data.preferences;
+    if (preferences) {
+      const invalid = await checkDefaultModel(c, preferences.engine, preferences); if (invalid) return invalid;
+    }
+    const id = key(c); if (id instanceof Response) return id;
+    const result = await core(c, id, 'account.setProjectConversationDefault', body.data);
+    if (result.state !== 'committed') return result.state === 'unknown' ? unavailable(c, true) : error(c, result.code);
+    if (options.publishUser) {
+      try { await readAndPublishUser(c, actor(c).user.id); }
+      catch { console.warn('[Auth] 项目默认设置已提交，账号状态暂时无法刷新'); }
+    }
+    return projectConversationDefaults(c);
   });
   router.post('/logout', async (c) => {
     const denied = origin(c); if (denied) return denied;

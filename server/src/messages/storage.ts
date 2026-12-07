@@ -1,6 +1,7 @@
 import type { ProcessItemDto } from '../contracts/index.js';
 import type { EngineTurnItem } from '../engine/adapter.js';
 import { presentProcessItems } from './presenter.js';
+import { getEditToolInputPath } from './changed-files.js';
 
 const COMMAND_FIELD_LIMIT = 8 * 1024;
 const NARRATIVE_FIELD_LIMIT = 16 * 1024;
@@ -190,7 +191,14 @@ function compactDetails(item: ProcessItemDto): Record<string, unknown> {
   }
 
   for (const key of COMMAND_FIELDS) {
-    if (details[key] !== undefined) details[key] = boundField(details[key], COMMAND_FIELD_LIMIT);
+    const value = details[key];
+    if (value === undefined) continue;
+    const bounded = boundField(value, COMMAND_FIELD_LIMIT);
+    if (key === 'input' && isRecord(value) && typeof bounded === 'string') {
+      const filePath = getEditToolInputPath(item, details);
+      if (filePath !== undefined) details.filePath = filePath;
+    }
+    details[key] = bounded;
   }
   for (const key of NARRATIVE_FIELDS) {
     if (details[key] !== undefined) details[key] = boundField(details[key], NARRATIVE_FIELD_LIMIT);

@@ -8,6 +8,8 @@ import { zcodeProcessManager } from '../zcode/process-manager.js';
 import { resolveZcodeAppServerEntry } from '../zcode/transport.js';
 import type { EngineStatusResponseDto } from '../contracts/index.js';
 import { resolveCodexEndpoint } from '../codex/endpoint.js';
+import { doubaoProcessManager, inspectDoubaoStatus } from '../doubao/local-cli.js';
+import type { EngineId } from '../engine/types.js';
 
 type SetupEngine = {
   ideInstalled?: boolean;
@@ -116,8 +118,8 @@ export function createEngineStatusService(options: EngineStatusServiceOptions = 
   const now = options.now ?? Date.now;
   const zcodeAppServerPresent = options.zcodeAppServerPresent ?? (() => resolveZcodeAppServerEntry() !== null);
   const zcodeProcessLive = options.zcodeProcessLive ?? (() => zcodeProcessManager.hasLiveProcess);
-  const availabilityListeners = new Set<(engineId: EngineAvailabilityKey) => void>();
-  let previousAvailability: Record<EngineAvailabilityKey, boolean> | null = null;
+  const availabilityListeners = new Set<(engineId: EngineId) => void>();
+  let previousAvailability: Map<EngineId, boolean> | null = null;
 
   const getCodeBuddyAvailabilityFromFacts = (codebuddy: SetupEngine, currentTime: number, cliPresent: boolean) => {
     const checkedAt = typeof codebuddy.readinessCheckedAt === 'string'
@@ -299,7 +301,7 @@ export function createEngineStatusService(options: EngineStatusServiceOptions = 
   };
 
   return {
-    subscribeAvailabilityChanges(listener: (engineId: EngineAvailabilityKey) => void) {
+    subscribeAvailabilityChanges(listener: (engineId: EngineId) => void) {
       availabilityListeners.add(listener);
       return () => availabilityListeners.delete(listener);
     },
@@ -326,7 +328,7 @@ export function createEngineStatusService(options: EngineStatusServiceOptions = 
       const codeBuddyCount = codeBuddyProcessCount();
       const openCodeCliInstalled = openCodeCliPresent();
       const openCodeCount = openCodeProcessCount();
-      const codexReady = await codexProcessReady();
+      const [codexReady, doubao] = await Promise.all([codexProcessReady(), inspectDoubaoStatus()]);
       const codexHealth = createCodexLocalHealth(engines.codex, codexReady, observedAt);
       const codeBuddyHealth = createCodeBuddyLocalHealth(
         engines.codebuddy,
@@ -395,17 +397,26 @@ export function createEngineStatusService(options: EngineStatusServiceOptions = 
             version: engines.zcode.version ?? null,
             capabilities: ENGINE_CATALOG.zcode.capabilities,
           },
+          {
+            id: 'doubao',
+            label: ENGINE_CATALOG.doubao.label,
+            ideInstalled: false,
+            cliInstalled: doubao.installed,
+            processReady: doubaoProcessManager.size > 0,
+            protocolReady: doubao.available,
+            available: doubao.available,
+            availabilityStage: doubao.availabilityStage,
+            code: doubao.code,
+            message: doubao.message,
+            version: doubao.version ?? null,
+            capabilities: ENGINE_CATALOG.doubao.capabilities,
+          },
         ],
       };
-      const currentAvailability = {
-        codex: snapshot.engines.find((engine) => engine.id === 'codex')?.available ?? false,
-        codebuddy: snapshot.engines.find((engine) => engine.id === 'codebuddy')?.available ?? false,
-        opencode: snapshot.engines.find((engine) => engine.id === 'opencode')?.available ?? false,
-        zcode: snapshot.engines.find((engine) => engine.id === 'zcode')?.available ?? false,
-      };
+      const currentAvailability = new Map(snapshot.engines.map(engine => [engine.id, engine.available]));
       if (previousAvailability) {
-        for (const engineId of ['codex', 'codebuddy', 'opencode', 'zcode'] as const) {
-          if (previousAvailability[engineId] !== currentAvailability[engineId]) {
+        for (const [engineId, available] of currentAvailability) {
+          if (previousAvailability.get(engineId) !== available) {
             for (const listener of availabilityListeners) listener(engineId);
           }
         }

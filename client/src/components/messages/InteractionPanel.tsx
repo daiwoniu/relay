@@ -9,18 +9,19 @@ import {
   getApprovalResultLabel,
   getApprovalSourceLabel,
   getApprovalDecisionAvailability,
-  isMcpFormComplete,
   isSupportedMcpForm,
+  resolveMcpSubmission,
 } from './interaction-model';
 import { getDeviceId } from '../../utils/device-id';
 import ApprovalDetails from '../authorization/ApprovalDetails';
-import { getApprovalPresentation } from '../authorization/approval-presentation.ts';
+import { getApprovalPresentation, getDeclineOnlyApprovalNotice } from '../authorization/approval-presentation.ts';
 import { isDesktopHandoff } from '../../../../server/src/browser/handoff-guidance';
 import {
   getInitialInteractionPanelExpanded,
   shouldAutoCollapseInteractionPanel,
 } from './interaction-panel-state';
 import McpElicitationForm from './McpElicitationForm';
+import { getUserInputChoiceValue } from '../../../../server/src/engine/interaction-choices';
 
 type ResponseOptions = Pick<RespondInteractionCommand, 'answers' | 'formData'>;
 
@@ -59,7 +60,7 @@ function UserInputBody({ details, answers, setAnswers }: {
         const multiple = question.multiSelect === true;
         const selected = answers[question.id] ?? [];
         const optionValue = (option: { label: string; value?: string }) =>
-          details.method === 'interaction/requestUserInput' ? option.value ?? option.label : option.label;
+          getUserInputChoiceValue(details.method, option);
         const optionValues = new Set(options.map(optionValue));
         const customValue = selected.find((value) => !optionValues.has(value)) ?? '';
         return (
@@ -113,6 +114,26 @@ function UserInputBody({ details, answers, setAnswers }: {
   );
 }
 
+function SubmittedQuestion({ details }: { details: Details }) {
+  const choices = Array.isArray(details.submittedChoices) ? details.submittedChoices : [];
+  const submitted = details.resolvedAction === 'submit' || details.resolvedAction === 'accept';
+  return (
+    <div className="space-y-2 text-xs">
+      {typeof details.message === 'string' && <p className="whitespace-pre-wrap text-[var(--color-text-secondary)]">{details.message}</p>}
+      {choices.length > 0 ? (
+        <dl className="space-y-2" aria-label="已选答案">
+          {choices.map(({ question, labels }, index) => (
+            <div key={index} className="break-words">
+              <dt className="text-[var(--color-text-secondary)]">{question}</dt>
+              <dd className="mt-0.5 font-medium text-[var(--color-text)]">{labels.join('、')}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : submitted && <p className="text-[var(--color-text-tertiary)]">这条记录没有可显示的选项。</p>}
+    </div>
+  );
+}
+
 export default function InteractionPanel({ step, onRespond, full }: Props) {
   const details = step.details as Details;
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
@@ -137,19 +158,9 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
   const approvalHasVisibleActions = approvalAvailability.accept
     || approvalAvailability.acceptForSession
     || approvalAvailability.decline;
+  const declineOnlyNotice = getDeclineOnlyApprovalNotice(approvalAvailability);
   const mcpSupported = useMemo(() => isSupportedMcpForm(details), [details]);
-  const manualJsonResult = useMemo(() => {
-    try {
-      const value: unknown = JSON.parse(manualJson);
-      return value && typeof value === 'object' && !Array.isArray(value)
-        ? { value: value as Record<string, unknown>, error: '' }
-        : { value: null, error: '请输入 JSON 对象' };
-    } catch {
-      return { value: null, error: 'JSON 格式不正确' };
-    }
-  }, [manualJson]);
-  const mcpCanSubmit = details.mode === 'url'
-    || (mcpSupported ? isMcpFormComplete(details, formData) : Boolean(manualJsonResult.value));
+  const mcpSubmission = pending && kind === 'mcp_elicitation' ? resolveMcpSubmission(details, mcpSupported, formData, manualJson) : null;
   const canSubmit = useMemo(() => {
     if (kind !== 'user_input') return true;
     const questions = Array.isArray(details.questions) ? details.questions : [];
@@ -231,9 +242,14 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
         {!pending && decisionSourceLabel && <div className="mb-2 text-[11px] text-[var(--color-text-tertiary)]">决定来源：{decisionSourceLabel}</div>}
         {(kind === 'command_approval' || kind === 'file_approval' || kind === 'permissions_approval') && <ApprovalDetails details={details} />}
         {browserHandoff && <p className="text-xs text-[var(--color-text-secondary)]">{String(details.message || '')}</p>}
-        {kind === 'user_input' && !browserHandoff && <UserInputBody details={details} answers={answers} setAnswers={setAnswers} />}
-        {kind === 'mcp_elicitation' && (
-          <>
+        {!pending && !browserHandoff && (kind === 'user_input' || kind === 'mcp_elicitation') && <SubmittedQuestion details={details} />}
+        {pending && kind === 'user_input' && !browserHandoff && (
+          <fieldset disabled={submitting || !onRespond} className="min-w-0">
+            <UserInputBody details={details} answers={answers} setAnswers={setAnswers} />
+          </fieldset>
+        )}
+        {pending && kind === 'mcp_elicitation' && (
+          <fieldset disabled={submitting || !onRespond} className="min-w-0">
             <McpElicitationForm
               details={details}
               formData={formData}
@@ -242,8 +258,8 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
               setManualJson={setManualJson}
               supported={mcpSupported}
             />
-            {!mcpSupported && manualJsonResult.error && <p className="interaction-error mt-2 text-xs text-[var(--color-status-danger)]">{manualJsonResult.error}</p>}
-          </>
+            {mcpSubmission?.error && <p className="interaction-error mt-2 text-xs text-[var(--color-status-danger)]">{mcpSubmission.error}</p>}
+          </fieldset>
         )}
         {kind === 'unsupported_request' && <p className="text-xs text-[var(--color-text-secondary)]">Relay 暂时无法识别此请求：{String(details.method || '')}</p>}
         {responseError && <p role="alert" className="interaction-error mt-2 text-xs text-[var(--color-status-danger)]"><FailureNotice error={responseError} /></p>}
@@ -259,8 +275,8 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
             <>
               <button
                 type="button"
-                disabled={submitting || !mcpCanSubmit}
-                onClick={() => respond('submit', { formData: mcpSupported ? formData : manualJsonResult.value || {} })}
+                disabled={submitting || !mcpSubmission?.value}
+                onClick={() => mcpSubmission?.value && respond('submit', { formData: mcpSubmission.value })}
                 className="interaction-action interaction-action--primary rounded-lg bg-[var(--color-text)] px-3 py-1.5 text-xs text-[var(--color-bg)] disabled:opacity-40"
               >继续</button>
               <button type="button" disabled={submitting} onClick={() => respond('decline')} className="interaction-action interaction-action--danger rounded-lg px-3 py-1.5 text-xs text-[var(--color-status-danger)]">拒绝</button>
@@ -268,6 +284,7 @@ export default function InteractionPanel({ step, onRespond, full }: Props) {
           ) : kind === 'unsupported_request' ? null : (
             <>
               {!approvalHasVisibleActions && <span role="note" className="mr-auto text-xs leading-relaxed text-[var(--color-text-secondary)]">该请求未提供可用的授权操作，当前无法继续。请停止本轮后重试。</span>}
+              {declineOnlyNotice && <span role="note" className="mr-auto text-xs leading-relaxed text-[var(--color-text-secondary)]">{declineOnlyNotice}</span>}
               {approvalAvailability.accept && <button type="button" disabled={submitting} onClick={() => respond('accept')} className="interaction-action interaction-action--primary rounded-lg bg-[var(--color-text)] px-3 py-1.5 text-xs text-[var(--color-bg)] disabled:opacity-40">允许一次</button>}
               {approvalAvailability.acceptForSession && <button type="button" disabled={submitting} onClick={() => respond('accept_for_session')} className="interaction-action interaction-action--secondary rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]">本会话允许</button>}
               {approvalAvailability.decline && <button type="button" disabled={submitting} onClick={() => respond('decline')} className="interaction-action interaction-action--danger rounded-lg px-3 py-1.5 text-xs text-[var(--color-status-danger)]">拒绝</button>}

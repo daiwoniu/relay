@@ -6,6 +6,7 @@ import { StorageWorkerClient } from '../storage/worker-client.js';
 import { createSessionRuntimeState } from '../engine/runtime.js';
 import type { EngineConnection } from '../engine/adapter.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
+import { createAcpInteractionAdapter } from '../engine/acp/interactions.js';
 import type { StoredStopBinding } from './stored-runtime-stop.js';
 import { StoredInteractionResponses } from './stored-interaction-responses.js';
 import { createStoredInteractionProjection } from './stored-interaction-projection.js';
@@ -48,13 +49,20 @@ async function setup(respond:(id:string|number,result:unknown)=>unknown=()=>{},r
     phase:()=>f.scalar('SELECT phase FROM _relay_interaction_responses'),cleanup:async()=>{await Promise.all(services.map(s=>s.close()));await events?.close().catch(()=>{});await port.close();f.cleanup();}};
 }
 
-test('a protocol reply trailing the terminal repairs its saved interaction without reviving the task',async()=>{
+test('a form reply trailing the terminal saves the selected label without saving entered text or reviving the task',async()=>{
   const entered=gate(),release=gate(),p=await setup(async()=>{entered.resolve();await release.promise;},true);
   try{
     const scopedId='interaction:connection:attempt:1',pending=p.runtime.pendingInteractions.get(interactionId)!;
-    p.runtime.pendingInteractions.delete(interactionId);p.runtime.pendingInteractions.set(scopedId,pending);
-    p.runtime.turnItems=[createInteractionItem(pending.interaction,'execCommandApproval','connection:attempt')];
-    const input={...command(),interactionId:scopedId,action:'decline' as const},service=p.make({submitted:createStoredInteractionProjection(p.port,{storeId:'store',generation:1})});
+    const adapter=createAcpInteractionAdapter();
+    const request={requestId:1,method:'elicitation/create',params:{mode:'form',requestedSchema:{type:'object',properties:{
+      animal:{type:'string',title:'选哪个物种？',oneOf:[{const:'option_1',title:'猫'},{const:'option_2',title:'狗'}]},
+      custom:{type:'string'},
+    }}}};
+    const interaction=adapter.normalize(request);
+    p.runtime.pendingInteractions.delete(interactionId);p.runtime.pendingInteractions.set(scopedId,{...pending,request,interaction});
+    p.runtime.turnItems=[createInteractionItem(interaction,request.method,'connection:attempt')];
+    const input={...command(),interactionId:scopedId,action:'submit' as const,formData:{animal:'option_2',custom:'private form text'}};
+    const service=p.make({getAdapter:()=>adapter,submitted:createStoredInteractionProjection(p.port,{storeId:'store',generation:1})});
     const response=service.respond(owner,input);await entered.promise;
     await p.events!.route({engineId:'codex',payload:{type:'server_request_resolved',requestId:1},
       meta:{source:'realtime',sequence:1,observedAt:122,externalSessionId:'thread'}},async(event,context)=>{
@@ -67,8 +75,11 @@ test('a protocol reply trailing the terminal repairs its saved interaction witho
     assert.equal(p.runtime.isRunning,false);release.resolve();
     assert.deepEqual(await response,{state:'submitted',projectionPending:false});assert.equal(p.runtime.pendingInteractions.size,0);
     assert.equal(p.f.scalar("SELECT content FROM messages WHERE id='answer'"),'finished');
-    const saved=JSON.parse(String(p.f.scalar("SELECT items FROM messages WHERE id='answer'")))[0];
-    assert.equal(saved.status,'completed');assert.equal(saved.details.resolvedAction,'decline');assert.equal(saved.details.decisionSource,'user');
+    const items=String(p.f.scalar("SELECT items FROM messages WHERE id='answer'"));
+    const saved=JSON.parse(items)[0];
+    assert.equal(saved.status,'completed');assert.equal(saved.details.resolvedAction,'submit');assert.equal(saved.details.decisionSource,'user');
+    assert.deepEqual(saved.details.submittedChoices,[{question:'选哪个物种？',labels:['狗']}]);
+    assert.doesNotMatch(items,/private form text/);
     assert.equal(p.f.scalar('SELECT status FROM sessions'),'completed');
   }finally{release.resolve();await p.cleanup();}
 });

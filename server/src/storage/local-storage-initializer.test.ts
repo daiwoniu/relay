@@ -31,6 +31,33 @@ const digest=(filename:string)=>createHash('sha256').update(fs.readFileSync(file
 const newsSchemaDigest=(db:DatabaseSync)=>createHash('sha256').update(JSON.stringify(
   db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all())).digest('hex');
 
+test('豆包升级保留原会话及外键，并允许持久化豆包默认引擎和会话', async () => {
+  const f = fixture();
+  try {
+    legacy(f.filename);
+    const result = await initializeLocalStorage(f.filename);
+    try {
+      assert.equal(result.action, 'migrated');
+      assert.equal(result.backups.length, 1);
+      const db = new DatabaseSync(f.filename);
+      try {
+        assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+        assert.equal(db.prepare('SELECT count(*) AS count FROM user_project_conversation_defaults').get()?.count, 0);
+        assert.equal(db.prepare("SELECT content FROM messages WHERE id='message'").get()?.content, '不能丢失的正文');
+        db.exec("UPDATE users SET default_engine='doubao' WHERE id='owner'");
+        db.exec("UPDATE sessions SET engine='doubao' WHERE id='session'");
+        assert.equal(db.prepare("SELECT engine FROM sessions WHERE id='session'").get()?.engine, 'doubao');
+        assert.equal(db.prepare("SELECT default_engine FROM users WHERE id='owner'").get()?.default_engine, 'doubao');
+      } finally { db.close(); }
+    } finally { await result.owner.release(); }
+    const repeated = await initializeLocalStorage(f.filename);
+    try {
+      assert.equal(repeated.action, 'current');
+      assert.deepEqual(repeated.backups, []);
+    } finally { await repeated.owner.release(); }
+  } finally { f.cleanup(); }
+});
+
 test('published news metadata v1 upgrades snapshots with a verified backup and keeps existing rows',async()=>{
   const f=fixture();
   try{

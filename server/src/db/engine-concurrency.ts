@@ -104,7 +104,7 @@ function transaction<T>(db: Pick<SQLiteDB, 'exec'>, work: () => T): T {
 }
 
 function parseEngineId(value: unknown): EngineId {
-  if (value === 'codex' || value === 'codebuddy' || value === 'opencode' || value === 'zcode') return value;
+  if (value === 'codex' || value === 'codebuddy' || value === 'opencode' || value === 'zcode' || value === 'doubao') return value;
   return 'codex';
 }
 

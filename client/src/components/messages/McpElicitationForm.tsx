@@ -91,7 +91,12 @@ export default function McpElicitationForm({
                 })}
               </span>
             ) : choiceField ? (
-              <select value={String(formData[name] ?? '')} onChange={(event) => setFormData({ ...formData, [name]: event.target.value })} className="interaction-control w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-text)]">
+              <select value={String(formData[name] ?? '')} onChange={(event) => {
+                const value = event.target.value;
+                const next = { ...formData, [name]: value };
+                if (value === '') delete next[name];
+                setFormData(next);
+              }} className="interaction-control w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-text)]">
                 <option value="">请选择</option>
                 {choiceField.choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
               </select>

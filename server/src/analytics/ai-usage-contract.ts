@@ -1,6 +1,7 @@
 import type { EngineId } from '../contracts/dto.js';
 
 export type AiUsageDays = 7 | 30;
+export const AI_USAGE_ENGINES = ['codex', 'codebuddy', 'opencode', 'zcode'] satisfies readonly EngineId[];
 
 export interface AiUsageRow {
   day: string;

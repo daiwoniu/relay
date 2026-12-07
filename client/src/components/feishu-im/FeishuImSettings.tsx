@@ -12,7 +12,7 @@ import FeishuConnectionStatus, { type FeishuConnection } from './FeishuConnectio
 import ModelSettingsPanel from '../chat/ModelSettingsPanel';
 import DefaultEnginePicker from '../chat/DefaultEnginePicker';
 import { ENGINE_PRESENTATION_LIST } from '../../engine/catalog';
-import { reconcileReasoningEffort, reconcileServiceTier } from '../chat/model-settings-presentation';
+import { normalizeModelPreferences } from '../chat/model-settings-presentation';
 import type { EngineId, EngineModelCatalogDto, EngineModelDto } from '../../generated/relay-contracts';
 
 interface Project { id: string; name: string }
@@ -82,11 +82,7 @@ function PlatformModelFields({ catalogs, supportedEngines, value, onChange, disa
       }} />
     {models.length ? <ModelSettingsPanel embedded deferSubmission allowAutomaticModel={allowAutomaticModel} engineId={value.engineId} models={models}
     modelId={value.modelId} reasoningEffort={value.reasoningEffort} serviceTier={value.serviceTier}
-    onModelChange={modelId => {
-      const model = models.find(item => item.id === modelId) ?? (modelId === null ? models.find(item => item.isDefault) : undefined);
-      onChange({ ...value, modelId, reasoningEffort: modelId ? reconcileReasoningEffort(model, value.reasoningEffort).value : null,
-        serviceTier: reconcileServiceTier(model, value.serviceTier).value });
-    }}
+    onModelChange={modelId => onChange({ ...value, ...normalizeModelPreferences(models, { ...value, modelId }) })}
     onReasoningChange={reasoningEffort => onChange({ ...value, reasoningEffort })}
     onServiceTierChange={serviceTier => onChange({ ...value, serviceTier })} /> : null}
   </fieldset>;

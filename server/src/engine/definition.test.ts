@@ -4,7 +4,7 @@ import { ENGINE_CATALOG } from './catalog.js';
 import { ENGINE_DEFINITIONS, ENGINE_DEFINITION_LIST } from './definition.js';
 
 test('内置引擎定义完整且 catalog 从定义投影', () => {
-  assert.deepEqual(ENGINE_DEFINITION_LIST.map((definition) => definition.id), ['codex', 'codebuddy', 'opencode', 'zcode']);
+  assert.deepEqual(ENGINE_DEFINITION_LIST.map((definition) => definition.id), ['codex', 'codebuddy', 'opencode', 'zcode', 'doubao']);
   for (const definition of ENGINE_DEFINITION_LIST) {
     assert.match(definition.shortName, /^[A-Z]{2}$/);
     assert.ok(definition.docsUrl.startsWith('https://'));

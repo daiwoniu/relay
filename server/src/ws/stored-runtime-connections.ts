@@ -266,6 +266,9 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     const binding=record.current;if(!binding||!this.owned(binding))return;
     if(this.deferStartupTransport(record,binding))return;
     if(binding.events.storage.isTerminalCommitted()){
+      // A quiet idle transport has nothing to persist. Its terminal queue may
+      // already have been retired by preparation of the next turn.
+      if(record.standalonePending===0&&binding.runtime.pendingInteractions.size===0)return;
       record.standalonePending++;
       void binding.events.storage.standaloneEvent(async context=>{
         for(const [id,pending] of binding.runtime.pendingInteractions){
@@ -378,6 +381,18 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
     const payload=structuredClone(input);Object.freeze(payload.message);Object.freeze(payload.session);Object.freeze(payload);
     let record=this.records.get(claim.sessionId),prior=record?.current,binding:Binding|undefined,installedRuntime:SessionRuntime|undefined,newRecord=false;
     const previousRuntime=this.options.runtimes.get(claim.sessionId);
+    let replacedClosedRecord=false;
+    const createRecord=():Physical=>{
+      if(this.records.size>=128)throw new StorageContractError('OVERLOADED');
+      const created:Physical={id:randomUUID(),engine:claim.engineId,path:payload.session.projectPath,connection:null,closed:false,retired:false,version:0,
+        externalId:payload.session.engineSessionId,turns:new Map(),controls:new Set(),tainted:false,standalonePending:0};
+      this.records.set(claim.sessionId,created);newRecord=true;return created;
+    };
+    const restoreRuntime=(runtime:SessionRuntime)=>{
+      if(this.options.runtimes.get(claim.sessionId)!==runtime)return;
+      if(previousRuntime&&!replacedClosedRecord)this.options.runtimes.set(claim.sessionId,previousRuntime);
+      else this.options.runtimes.delete(claim.sessionId);
+    };
     try{
       this.assert(!record?.retired&&!record?.retirement&&!record?.standalonePending);
       if(prior){
@@ -389,19 +404,20 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
       this.assert(!signal.aborted&&(!previousRuntime||previousRuntime===prior?.runtime));
       if(record){
         this.assert(record.engine===claim.engineId&&record.path===payload.session.projectPath&&record.externalId===payload.session.engineSessionId);
-        if(record.closed){record.retired=true;this.records.delete(claim.sessionId);record=undefined;}
       }
-      if(!record){
-        if(this.records.size>=128)throw new StorageContractError('OVERLOADED');
-        record={id:randomUUID(),engine:claim.engineId,path:payload.session.projectPath,connection:null,closed:false,retired:false,version:0,externalId:payload.session.engineSessionId,turns:new Map(),controls:new Set(),tainted:false,standalonePending:0};
-        this.records.set(claim.sessionId,record);newRecord=true;
-      }
-      const captured=record,runtime=await this.prepareRuntime(claim,payload,signal);
+      record??=createRecord();
+      const runtime=await this.prepareRuntime(claim,payload,signal);
       this.assert(!signal.aborted&&runtime!==prior?.runtime&&runtime.sessionId===claim.sessionId&&runtime.engine===claim.engineId
         &&runtime.attemptId===claim.attemptId&&runtime.leaseToken===claim.leaseToken&&runtime.resourceKey===claim.resourceKey
         &&runtime.projectId===payload.session.projectId&&!runtime.engineConnection&&!runtime.engineConnectionId
         &&runtime.requestedByUserId===claim.requestedByUserId&&runtime.isRunning&&!runtime.isRecovering
-        &&this.options.runtimes.get(claim.sessionId)===previousRuntime&&this.records.get(claim.sessionId)===captured);
+        &&this.options.runtimes.get(claim.sessionId)===previousRuntime&&this.records.get(claim.sessionId)===record);
+      if(record.closed){
+        this.assert(!record.tainted&&!record.standalonePending&&!prior?.runtime.pendingInteractions.size);
+        record.retired=true;this.records.delete(claim.sessionId);replacedClosedRecord=true;
+        record=createRecord();
+      }
+      const captured=record;
       this.options.runtimes.set(claim.sessionId,runtime);installedRuntime=runtime;runtime.engineConnectionId=captured.id;
       binding=this.bind(runtime,captured,payload,claim.attemptId);const events=binding.events;
       if(captured.connection)await events.storage.bindExternalSession(payload.session.engineSessionId,payload.session.engineSessionId!);
@@ -438,14 +454,15 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
           // Once invoked, a provider result can be unknown. Only an actual terminal can authorize disposal.
           if(state.invoked||invoked)return;
           try{await events.close();}finally{
-            if(this.options.runtimes.get(claim.sessionId)===runtime){if(previousRuntime)this.options.runtimes.set(claim.sessionId,previousRuntime);else this.options.runtimes.delete(claim.sessionId);}
+            restoreRuntime(runtime);
             if(newRecord&&!captured.connection&&this.records.get(claim.sessionId)===captured){captured.retired=true;this.records.delete(claim.sessionId);}
           }
         },
       };
     }catch(error){
       this.preparing.delete(claim.sessionId);await binding?.events.close().catch(()=>{});
-      if(installedRuntime&&this.options.runtimes.get(claim.sessionId)===installedRuntime){if(previousRuntime)this.options.runtimes.set(claim.sessionId,previousRuntime);else this.options.runtimes.delete(claim.sessionId);}
+      if(installedRuntime)restoreRuntime(installedRuntime);
+      else if(replacedClosedRecord&&previousRuntime)restoreRuntime(previousRuntime);
       if(newRecord&&record&&!record.connection&&this.records.get(claim.sessionId)===record){record.retired=true;this.records.delete(claim.sessionId);}
       throw error;
     }

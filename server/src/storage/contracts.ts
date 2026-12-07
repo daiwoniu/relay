@@ -195,6 +195,7 @@ export interface CoreCommandInputs {
   'cache.beginSnapshot':{source:ProviderSnapshotSource;identityKey?:string};
   'cache.saveSnapshot':{source:ProviderSnapshotSource;identityKey:string;version:number;value:ProviderSnapshotValue};
   'account.setDefaultProject': { projectId: string };
+  'account.setProjectConversationDefault': import('../contracts/dto.js').ProjectConversationDefaultPatch;
   'project.setMember': { projectId: string; userId: string; role: 'viewer' | 'collaborator' | 'manager'; canViewSessions?: boolean };
   'project.removeMember': { projectId: string; userId: string };
   'approvalTrust.set': { scope: 'project' | 'session'; scopeId: string; mode: 'trusted' | 'manual'; duration: 'one_hour' | 'eight_hours' | 'permanent' };
@@ -328,6 +329,7 @@ export interface CoreCommandOutputs {
   'cache.beginSnapshot':{version:number};
   'cache.saveSnapshot':{version:number;savedAt:number};
   'account.setDefaultProject': { user: PublicUserDto; projectId: string };
+  'account.setProjectConversationDefault': { projectId: string };
   'project.setMember': { projectId: string; userId: string; role: 'viewer' | 'collaborator' | 'manager'; canViewSessions: boolean; defaultProjectId: string | null };
   'project.removeMember': { projectId: string; userId: string; removed: boolean; defaultProjectId: string | null };
   'approvalTrust.set': { scope: 'project' | 'session'; scopeId: string; setting: ApprovalTrustSetting };
@@ -464,6 +466,7 @@ export interface CoreStoragePort extends AnalyticsStoragePort {
   readSessionReadReceipt(request:{principal:Extract<StoragePrincipal,{kind:'user'}>;sessionId:string}):Promise<{messageId:string|null}>;
   readNotificationPreferences(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/index.js').NotificationPreferencesDto>;
   readPreviewPreferences(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/preview-preferences.js').PreviewPreferences>;
+  readProjectConversationDefaults(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/dto.js').ProjectConversationDefaultDto[]>;
   readThemeSettings(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/index.js').AccountThemeSettingsDto>;
   readToolsSettings(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('./tools-contract.js').ToolsState>;
   readThemeAssetJob(request:{principal:StoragePrincipal;jobId:string}):Promise<ThemeAssetJob|null>;

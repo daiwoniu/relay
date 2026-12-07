@@ -21,7 +21,7 @@ async function performAuthenticatedClientStateReset(): Promise<void> {
   useSessionSearchStore.getState().clearSearch();
   usePendingApprovalStore.getState().configureUser(null);
   useEngineConcurrencyStore.setState({ concurrencyByResourceKey: {}, queueBySessionId: {}, savingResourceKeys: [] });
-  useEngineModelsStore.setState({ byEngine: {}, draftBySession: {} });
+  useEngineModelsStore.setState({ byEngine: {}, draftBySession: {}, engineByDraft: {} });
   approvalTrustStore.getState().dispose();
   approvalTrustStore.setState({ entries: {}, activeProjectId: null, activeSessionId: null, sessionProjects: {} });
   useQueueStartAttentionStore.setState({ nextSequence: 1, events: [] });

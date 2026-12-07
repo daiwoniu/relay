@@ -9,6 +9,7 @@ import {
   getSafeMcpUrl,
   isMcpFormComplete,
   isSupportedMcpForm,
+  resolveMcpSubmission,
 } from './interaction-model.ts';
 
 test('授权按钮严格跟随 Codex 提供的决定列表', () => {
@@ -69,6 +70,16 @@ test('MCP 表单应用默认值并校验必填字段', () => {
   assert.equal(isSupportedMcpForm({ mode: 'form' }), false);
 });
 
+test('MCP 卡片提交共用表单校验和手动 JSON 回退', () => {
+  const details = { mode: 'form', requestedSchema: {
+    type: 'object', properties: { choice: { type: 'string' } }, required: ['choice'],
+  } };
+  assert.deepEqual(resolveMcpSubmission(details, true, {}, '{}'), { value: null });
+  assert.deepEqual(resolveMcpSubmission(details, true, { choice: 'done' }, '{}'), { value: { choice: 'done' } });
+  assert.deepEqual(resolveMcpSubmission(details, false, {}, '{"choice":"done"}'), { value: { choice: 'done' } });
+  assert.deepEqual(resolveMcpSubmission(details, false, {}, '[]'), { value: null, error: '请输入 JSON 对象' });
+});
+
 test('MCP 批量继续只接受 URL、空表单或默认值完整的表单', () => {
   assert.deepEqual(getMcpDirectSubmission({ mode: 'url' }), { formData: {} });
   assert.deepEqual(getMcpDirectSubmission({ mode: 'form', requestedSchema: { type: 'object', properties: {} } }), { formData: {} });
@@ -90,6 +101,14 @@ test('MCP 批量继续只接受 URL、空表单或默认值完整的表单', () 
     },
   }), null);
   assert.equal(getMcpDirectSubmission({ mode: 'form' }), null);
+  assert.equal(getMcpDirectSubmission({
+    mode: 'form',
+    requestedSchema: {
+      type: 'object',
+      properties: { question_1: { type: 'string', oneOf: [{ const: 'option_1', title: 'Done' }, { const: 'option_2', title: 'Cancel' }] } },
+      required: [],
+    },
+  }), null);
   assert.equal(getMcpDirectSubmission({ mode: 'future', requestedSchema: { type: 'object', properties: {} } }), null);
   assert.equal(getMcpDirectSubmission({
     mode: 'form',

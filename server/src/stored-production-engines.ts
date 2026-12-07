@@ -7,6 +7,7 @@ import { CodexMaintenanceAdapter } from './system/codex-maintenance.js';
 import { CodeBuddyMaintenanceAdapter } from './system/codebuddy-maintenance.js';
 import { OpenCodeMaintenanceAdapter } from './system/opencode-maintenance.js';
 import { ZcodeMaintenanceAdapter } from './system/zcode-maintenance.js';
+import { DoubaoMaintenanceAdapter } from './system/doubao-maintenance.js';
 import { codeBuddyProcessManager } from './codebuddy/process-manager.js';
 import { openCodeProcessManager } from './opencode/process-manager.js';
 import { inspectOpenCodeInstallation } from './opencode/installation.js';
@@ -62,7 +63,8 @@ export function createStoredProductionEngines(options:{root:string;withCodexRead
       if (typeof version !== 'string' || !version.trim()) throw new Error('OPENCODE_REGISTRY_INVALID');
       return { version, publishedAt: null };
     },readActiveInstanceCount:()=>openCodeProcessManager.size}),
-    new ZcodeMaintenanceAdapter({})
+    new ZcodeMaintenanceAdapter({}),
+    new DoubaoMaintenanceAdapter(),
   ];
   const availability=async(engineId:EngineId)=>{const engine=(await status.getSnapshot()).engines.find(value=>value.id===engineId);return{available:engine?.available===true,message:engine?.message};};
   return{...engines,status,version:codexVersionService,resources:createSystemResourceStatusService(),maintenanceAdapters:adapters,

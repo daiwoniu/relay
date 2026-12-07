@@ -48,15 +48,16 @@ function waitForOpen(transport: ManagedOpenCodeTransport): Promise<void> {
   });
 }
 
-let discoveryInFlight: Promise<EngineModelCatalog> | null = null;
+const discoveryInFlight = new WeakMap<OpenCodeProcessManager, Promise<EngineModelCatalog>>();
 
 export function discoverOpenCodeModels(
   manager: OpenCodeProcessManager,
   cwd: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; engineId?: EngineModelCatalog['engineId'] } = {},
 ): Promise<EngineModelCatalog> {
-  if (discoveryInFlight) return discoveryInFlight;
-  discoveryInFlight = (async () => {
+  const existing = discoveryInFlight.get(manager);
+  if (existing) return existing;
+  const discovery = (async () => {
     const transport = manager.createModelDiscoveryTransport(cwd);
     const rpc = new JsonRpcCore(transport, { defaultTimeoutMs: options.timeoutMs ?? 30_000 });
     let observedConfigOptions: unknown[] | undefined;
@@ -75,11 +76,13 @@ export function discoverOpenCodeModels(
       }));
       const result: any = await rpc.request('session/new', { cwd, mcpServers: [] });
       if (!result.configOptions && observedConfigOptions) result.configOptions = observedConfigOptions;
-      return parseOpenCodeModelCatalog(result);
+      const catalog = parseOpenCodeModelCatalog(result);
+      return { ...catalog, engineId: options.engineId ?? catalog.engineId };
     } finally {
       rpc.close();
       await transport.closeAndWait(true).catch(() => undefined);
     }
-  })().finally(() => { discoveryInFlight = null; });
-  return discoveryInFlight;
+  })().finally(() => { discoveryInFlight.delete(manager); });
+  discoveryInFlight.set(manager, discovery);
+  return discovery;
 }

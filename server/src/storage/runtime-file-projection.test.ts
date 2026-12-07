@@ -5,6 +5,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { RuntimeFileProjection } from './runtime-file-projection.js';
 
+test('ACP live edit records with absent optional fields reach the file list without counting reads or failed edits', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-acp-file-projection-'));
+  const projection = new RuntimeFileProjection();
+  try {
+    const filenames = ['edited.txt', 'read.txt', 'failed.txt'];
+    await Promise.all(filenames.map(filename => fs.writeFile(path.join(root, filename), 'hello')));
+    const tools = filenames.map((filename, index) => ({
+      id: filename, type: 'dynamicToolCall', status: 'completed',
+      details: { toolName: index === 1 ? 'read' : 'edit', input: { file_path: path.join(root, filename) },
+        output: undefined, success: index !== 2 },
+      raw: { output: undefined },
+    }));
+    const result = await projection.collect(tools, root);
+    assert.deepEqual(result.changedFiles, [{ path: 'edited.txt', changeType: 'modified', size: 5 }]);
+    assert.equal(result.changedFilesIncomplete, false);
+    assert.ok(Object.hasOwn(tools[0].details, 'output'));
+    const invalid = { ...tools[0], details: { ...tools[0].details, get output() { throw new Error('getter invoked'); } } };
+    await assert.rejects(projection.collect([invalid], root), { code: 'INVALID_ARGUMENT' });
+  } finally { await projection.dispose(); await fs.rm(root, { recursive: true, force: true }); }
+});
+
 test('image binary data cannot hide saved files behind the projection request limit', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-image-projection-'));
   const projection = new RuntimeFileProjection();

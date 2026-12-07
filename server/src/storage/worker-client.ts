@@ -221,6 +221,9 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
   async readSessionReadReceipt(input:Parameters<CoreStoragePort['readSessionReadReceipt']>[0]):ReturnType<CoreStoragePort['readSessionReadReceipt']>{return this.request('readSessionReadReceipt',input);}
   async readNotificationPreferences(input:Parameters<CoreStoragePort['readNotificationPreferences']>[0]):ReturnType<CoreStoragePort['readNotificationPreferences']>{return this.request('readNotificationPreferences',input);}
   async readPreviewPreferences(input:Parameters<CoreStoragePort['readPreviewPreferences']>[0]):ReturnType<CoreStoragePort['readPreviewPreferences']>{return this.request('readPreviewPreferences',input);}
+  async readProjectConversationDefaults(input: Parameters<CoreStoragePort['readProjectConversationDefaults']>[0]): ReturnType<CoreStoragePort['readProjectConversationDefaults']> {
+    return this.request('readProjectConversationDefaults', input);
+  }
   async readThemeSettings(input:Parameters<CoreStoragePort['readThemeSettings']>[0]):ReturnType<CoreStoragePort['readThemeSettings']>{return this.request('readThemeSettings',input);}
   async readToolsSettings(input:Parameters<CoreStoragePort['readToolsSettings']>[0]):ReturnType<CoreStoragePort['readToolsSettings']>{return this.request('readToolsSettings',input);}
   async readThemeAssetJob(input:Parameters<CoreStoragePort['readThemeAssetJob']>[0]):ReturnType<CoreStoragePort['readThemeAssetJob']>{return this.request('readThemeAssetJob',input);}

@@ -14,6 +14,7 @@ import { ensureSessionFollowupsTable } from '../db/session-followups.js';
 import { ensureAdminAuditTable } from '../db/admin-audit.js';
 import { ensureProjectMembersTable } from '../db/project-members.js';
 import { ensureApprovalTrustSettingsTable } from '../db/approval-trust.js';
+import { PROJECT_CONVERSATION_DEFAULTS_SCHEMA_SQL } from './project-conversation-defaults.js';
 
 export function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-native-store-'));
@@ -100,6 +101,7 @@ export function fixture() {
   ensureSessionFollowupsTable(nativeQueries(db));
   ensureAdminAuditTable(nativeQueries(db));
   ensureProjectMembersTable(nativeQueries(db));
+  db.exec(PROJECT_CONVERSATION_DEFAULTS_SCHEMA_SQL);
   ensureApprovalTrustSettingsTable(nativeQueries(db));
   db.close();
   return { directory, filename,

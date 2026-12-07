@@ -215,11 +215,17 @@ function extractApplyPatch(item: UnknownRecord, source: UnknownRecord, projectRo
 // input.file_path 是唯一可靠证据；只认明确写文件的工具名，避免把读取类调用误报为修改。
 const EDIT_TOOL_NAME_PATTERN = /^(?:edit|multiedit|write|writefile|createfile|notebookedit|applypatch)$/i;
 
-function extractEditToolPaths(item: UnknownRecord, source: UnknownRecord, projectRoot?: string): FileOperation[] {
+export function getEditToolInputPath(item: UnknownRecord, source: UnknownRecord): string | undefined {
   const toolName = toText(source.toolName ?? source.tool ?? item.toolName ?? item.tool);
-  if (!EDIT_TOOL_NAME_PATTERN.test(toolName)) return [];
+  if (!EDIT_TOOL_NAME_PATTERN.test(toolName)) return undefined;
   const input = isRecord(source.input) ? source.input : isRecord(item.input) ? item.input : undefined;
-  const filePath = input ? input.file_path ?? getPathValue(input) : undefined;
+  // Checkpoint compaction keeps the path beside the abbreviated input.
+  const filePath = input ? input.file_path ?? getPathValue(input) : typeof source.input === 'string' ? source.filePath : undefined;
+  return typeof filePath === 'string' && filePath.length <= 4096 ? filePath : undefined;
+}
+
+function extractEditToolPaths(item: UnknownRecord, source: UnknownRecord, projectRoot?: string): FileOperation[] {
+  const filePath = getEditToolInputPath(item, source);
   if (filePath === undefined) return [];
   const normalized = normalizeTrustedFileChangePath(filePath, projectRoot);
   if (!normalized) return [];
@@ -236,7 +242,7 @@ function mergeOperation(current: ChangedFileType | undefined, next: ChangedFileT
 function isAppliedItem(item: UnknownRecord, source: UnknownRecord): boolean {
   if ((source.success ?? item.success) === false) return false;
   const status = toText(source.status ?? item.status).replace(/[_-]/g, '').toLowerCase();
-  return !['declined', 'failed', 'cancelled', 'canceled', 'rejected', 'inprogress', 'pending'].includes(status);
+  return !['declined', 'failed', 'cancelled', 'canceled', 'rejected', 'incomplete', 'inprogress', 'pending'].includes(status);
 }
 
 const HIGH_CONFIDENCE_WRITE_COMMAND_PATTERNS = [
@@ -295,7 +301,14 @@ function getCommandTexts(item: UnknownRecord, source: UnknownRecord): string[] {
 }
 
 function isHighConfidenceWriteCommand(item: UnknownRecord, source: UnknownRecord): boolean {
-  return isSuccessfulCommand(item, source)
+  // Some ACP agents retain shell text only on the approval card. An approval
+  // can flag missing evidence, but cannot establish a completed file change.
+  const approvedAcpCommand = item.type === 'interaction'
+    && source.method === 'session/request_permission'
+    && source.interactionKind === 'command_approval'
+    && normalizedStoredStatus(item.status) === 'completed'
+    && (source.resolvedAction === 'accept' || source.resolvedAction === 'accept_for_session');
+  return (approvedAcpCommand || isSuccessfulCommand(item, source))
     && getCommandTexts(item, source).some((command) => (
       HIGH_CONFIDENCE_WRITE_COMMAND_PATTERNS.some((pattern) => pattern.test(command))
       || hasUnquotedShellRedirection(command)
@@ -316,7 +329,8 @@ export function hasIncompleteChangedFilesReport(items: unknown[], projectRoot?: 
       && toText(itemValue.type) === 'dynamicToolCall'
       && normalizedStoredStatus(itemValue.status) === 'completed'
       && toText(source.tool) === RELAY_FILE_CHANGE_REPORT_TOOL
-      ? parseRelayFileChangeReport(source.arguments)
+      ? parseRelayFileChangeReport({ version: 1, reportedFileChanges: source.fileChanges })
+        ?? parseRelayFileChangeReport(source.arguments)
       : null;
     const runtimeRelayReport = toText(itemValue.type) === 'dynamicToolCall'
       ? extractReportedFileChanges(itemValue)
