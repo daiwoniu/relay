@@ -14,6 +14,25 @@ const { readStoredChatLocation } = await import('./chat-location.ts');
 const { useChatStore } = await import('./chat.ts');
 const sessionId = '11111111-1111-4111-8111-111111111111';
 
+test('关闭最后一个文件时保留已展开的会话改动清单', () => {
+  const tab = { id: 'file', title: 'C:/work/report.md', content: 'report' };
+  useChatStore.setState({ activeSessionId: sessionId, sessionFileChangesOpenFor: null,
+    panelVisible: false, rightPanelTabs: [tab], activeTabId: tab.id });
+  useChatStore.getState().setActiveTabId(tab.id, true);
+  assert.equal(useChatStore.getState().panelVisible, true);
+
+  useChatStore.getState().setSessionFileChangesOpen(sessionId, true);
+  useChatStore.getState().closeRightPanelTab(tab.id);
+  assert.equal(useChatStore.getState().panelVisible, true);
+  assert.equal(useChatStore.getState().sessionFileChangesOpenFor, sessionId);
+  assert.equal(useChatStore.getState().activeTabId, null);
+
+  useChatStore.getState().setSessionFileChangesOpen(sessionId, false);
+  useChatStore.setState({ rightPanelTabs: [tab], activeTabId: tab.id });
+  useChatStore.getState().closeRightPanelTab(tab.id);
+  assert.equal(useChatStore.getState().panelVisible, false);
+});
+
 test('空会话项目选择和已有会话切换更新恢复位置', () => {
   values.clear();
   useChatStore.setState({ activeSessionId: null, currentProjectId: null });

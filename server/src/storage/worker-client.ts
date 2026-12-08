@@ -11,7 +11,7 @@ interface Pending {
   id: string; type: string; input: unknown; bytes: number; timedOut: boolean;submitted:boolean;
   resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>;
 }
-const HISTORY_REQUEST_TYPES = new Set(['readMessages', 'readMessagePage', 'readMessageDetails', 'readMessagesOffset', 'searchSessions', 'searchSessionMessages', 'prepareMessageRead', 'readForkPlan', 'readSessionSync', 'readFrontendSync','previewShare','listShares','readPublicShare','readTrash','readSoftDeleteJob','readWorkspaceState','readWorkspaceDashboard','readLocalUsage','readProviderSnapshot']);
+const HISTORY_REQUEST_TYPES = new Set(['readMessages', 'readMessagePage', 'readMessageDetails', 'readSessionFileChanges', 'readMessagesOffset', 'searchSessions', 'searchSessionMessages', 'prepareMessageRead', 'readForkPlan', 'readSessionSync', 'readFrontendSync','previewShare','listShares','readPublicShare','readTrash','readSoftDeleteJob','readWorkspaceState','readWorkspaceDashboard','readLocalUsage','readProviderSnapshot']);
 const maintenanceBarrier = (item: Pending) => ['backup','checkpoint','close'].includes(item.type)
   || item.type === 'execute' && (item.input as StorageCommandEnvelope)?.command?.name === 'repair.apply';
 class DeliveryFailure extends Error {
@@ -221,6 +221,7 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
   async readSessionReadReceipt(input:Parameters<CoreStoragePort['readSessionReadReceipt']>[0]):ReturnType<CoreStoragePort['readSessionReadReceipt']>{return this.request('readSessionReadReceipt',input);}
   async readNotificationPreferences(input:Parameters<CoreStoragePort['readNotificationPreferences']>[0]):ReturnType<CoreStoragePort['readNotificationPreferences']>{return this.request('readNotificationPreferences',input);}
   async readPreviewPreferences(input:Parameters<CoreStoragePort['readPreviewPreferences']>[0]):ReturnType<CoreStoragePort['readPreviewPreferences']>{return this.request('readPreviewPreferences',input);}
+  async readTemporaryNotes(input:Parameters<CoreStoragePort['readTemporaryNotes']>[0]):ReturnType<CoreStoragePort['readTemporaryNotes']>{return this.request('readTemporaryNotes',input);}
   async readProjectConversationDefaults(input: Parameters<CoreStoragePort['readProjectConversationDefaults']>[0]): ReturnType<CoreStoragePort['readProjectConversationDefaults']> {
     return this.request('readProjectConversationDefaults', input);
   }
@@ -248,6 +249,7 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
   async listSessionsOffset(request: Parameters<CoreStoragePort['listSessionsOffset']>[0]): ReturnType<CoreStoragePort['listSessionsOffset']> { return this.request('listSessionsOffset', request); }
   async readMessagePage(request: Parameters<CoreStoragePort['readMessagePage']>[0]): ReturnType<CoreStoragePort['readMessagePage']> { return this.projectedMessageRead('readMessagePage', request); }
   async readMessageDetails(request: Parameters<CoreStoragePort['readMessageDetails']>[0]): ReturnType<CoreStoragePort['readMessageDetails']> { return this.request('readMessageDetails', request); }
+  async readSessionFileChanges(request: Parameters<CoreStoragePort['readSessionFileChanges']>[0]): ReturnType<CoreStoragePort['readSessionFileChanges']> { return this.request('readSessionFileChanges', request); }
   async readMessagesOffset(request: Parameters<CoreStoragePort['readMessagesOffset']>[0]): ReturnType<CoreStoragePort['readMessagesOffset']> { return this.projectedMessageRead('readMessagesOffset', request); }
   private async projectedMessageRead(type: string, request: unknown) {
     // Clone before any await; callers cannot mutate identity or page parameters during the probe.

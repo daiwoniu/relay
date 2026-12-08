@@ -240,6 +240,7 @@ test('允许项目根目录及其子路径', () => {
   const root = path.resolve('G:\\AI\\relay');
   assert.equal(isPathInsideRoots(root, [root]), true);
   assert.equal(isPathInsideRoots(path.join(root, 'server', 'src', 'index.ts'), [root]), true);
+  assert.equal(isPathInsideRoots(path.join(root, '..assets', 'video.mp4'), [root]), true);
 });
 
 test('拒绝相邻目录和使用 .. 逃逸项目根目录', () => {

@@ -1,4 +1,5 @@
 import { PreviewPreferencesSchema, PreviewPreferencesPatchSchema } from '../contracts/preview-preferences.js';
+import { TemporaryNoteChangesSchema } from '../storage/temporary-notes-contract.js';
 import { randomUUID } from 'node:crypto';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { getHttpClientIp } from '../http-client-ip.js';
@@ -29,6 +30,10 @@ import type { CoreCommandInputs, CoreCommandName, CoreStoragePort, StorageComman
 import type { CredentialRequest, CredentialResult, CredentialStoragePort } from '../storage/credential-contracts.js';
 
 type C = Context<RelayEnv>;
+const temporaryNoteRequest = TemporaryNoteChangesSchema.extend({
+  accountId: z.string().min(1).max(256).optional(),
+  operationId: z.string().max(36).optional(),
+});
 async function accountBody(c:C,maxBytes:number):Promise<Uint8Array>{
   const reader=c.req.raw.body?.getReader();if(!reader)throw new StorageContractError('INVALID_ARGUMENT');
   let size=0;const chunks:Uint8Array[]=[];
@@ -72,8 +77,8 @@ export function createStoredAuthModule(options: {
     const current = getClientIdFromCookieHeader(c.req.header('cookie')); if (current) return current;
     const created = createClientId(); c.header('Set-Cookie', serializeClientIdCookie(created, secure(c)), { append: true }); return created;
   };
-  const key = (c: C): string | Response => {
-    const parsed = uuid.safeParse(c.req.header('x-relay-operation-id') ?? randomUUID());
+  const key = (c: C, suppliedId?: string): string | Response => {
+    const parsed = uuid.safeParse(suppliedId ?? c.req.header('x-relay-operation-id') ?? randomUUID());
     if (!parsed.success) return c.json(presentApiError('操作标识无效'), 400);
     c.header('x-relay-operation-id', parsed.data); return parsed.data;
   };
@@ -94,6 +99,11 @@ export function createStoredAuthModule(options: {
     '/users/:id/project-permission', '/users/:id/reset-password', '/default-project','/default-engine','/default-model','/project-conversation-defaults','/avatar','/users/:id/avatar','/notification-preferences','/preview-preferences','/theme-settings','/tools-settings']) router.use(path, guard);
   const actor = (c: C) => c.get('relayAuthSession')!;
   const principal = (c: C) => c.get('relayStoragePrincipal')!;
+  router.use('/temporary-notes', async (c, next) => {
+    c.header('Cache-Control', 'private, no-store');
+    if (c.get('relayAuthSession') && c.get('relayStoragePrincipal')) await next();
+    else return guard(c, next);
+  });
   const admin = (c: C) => actor(c).user.role === 'admin' ? null : c.json(presentApiError('仅管理员可以管理账号'), 403);
   function limited(c: C, first: LoginAttemptLimiter, a: string, second: LoginAttemptLimiter, b: string, message: string) {
     const retry = Math.max(first.getRetryAfterSeconds(a), second.getRetryAfterSeconds(b));
@@ -320,6 +330,30 @@ export function createStoredAuthModule(options: {
     const result=await core(c,id,'account.setPreviewPreferences',{changes:body.data});
     if(result.state!=='committed')return result.state==='unknown'?unavailable(c,true):error(c,result.code);
     return c.json(PreviewPreferencesSchema.parse(await options.port.readPreviewPreferences({principal:principal(c)})));
+  });
+  router.get('/temporary-notes', async (c) => {
+    const accountId = actor(c).user.id;
+    const legacyAccount = c.req.header('x-relay-notes-account');
+    if (legacyAccount !== undefined && legacyAccount !== accountId) return error(c, 'FORBIDDEN');
+    return c.json({ accountId, notes: await options.port.readTemporaryNotes({ principal: principal(c) }) });
+  });
+  router.patch('/temporary-notes', async (c) => {
+    const denied = origin(c); if (denied) return denied;
+    const bytes = await accountBody(c, 48 * 1024);
+    let json: unknown;
+    try { json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+    catch { return error(c, 'INVALID_ARGUMENT'); }
+    const input = temporaryNoteRequest.safeParse(json);
+    if (!input.success) return error(c, 'INVALID_ARGUMENT');
+    const accountId = actor(c).user.id;
+    const expectedAccount = input.data.accountId ?? c.req.header('x-relay-notes-account');
+    if (expectedAccount !== accountId) return error(c, 'FORBIDDEN');
+    const operationId = input.data.operationId ?? c.req.header('x-relay-operation-id');
+    if (!operationId) return error(c, 'INVALID_ARGUMENT');
+    const id = key(c, operationId); if (id instanceof Response) return id;
+    const result = await core(c, id, 'account.changeTemporaryNotes', { changes: input.data.changes });
+    if (result.state !== 'committed') return result.state === 'unknown' ? unavailable(c, true) : error(c, result.code);
+    return c.json({ accountId, ...result.value, notes: await options.port.readTemporaryNotes({ principal: principal(c) }) });
   });
   router.get('/theme-settings',async(c)=>{
     c.header('Cache-Control','private, no-store');return c.json(AccountThemeSettingsResponseDtoSchema.parse({settings:await options.port.readThemeSettings({principal:principal(c)})}));

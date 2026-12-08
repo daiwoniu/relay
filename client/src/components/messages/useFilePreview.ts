@@ -9,7 +9,7 @@ import { isMarkdownPreview } from '../layout/file-preview-view';
 import { readOpenedPreviewFile } from '../layout/preview-file-access';
 import { generateUUID } from '../../utils/uuid';
 import type { HtmlPreviewMode } from '../../stores/chat';
-import { resolveFilePreviewPath } from './file-preview-path';
+import { previewPathKey, resolveFilePreviewPath } from './file-preview-path';
 
 interface FilePreviewOptions {
   preferredMode?: HtmlPreviewMode;
@@ -20,17 +20,26 @@ function isHtmlFilePath(filePath: string): boolean {
   return /\.html?$/i.test(filePath.split(/[?#]/, 1)[0]);
 }
 
-export function useFilePreview(projectPath?: string) {
+export function useFilePreview(projectPath?: string, { reuseOpenTab = false } = {}) {
   const openRightPanel = useChatStore((state) => state.openRightPanel);
+  const selectTab = useChatStore((state) => state.setActiveTabId);
   const updateRightPanelTab = useChatStore((state) => state.updateRightPanelTab);
 
   return useCallback(async (filePath: string, options: FilePreviewOptions = {}) => {
-    const resolution = resolveFilePreviewPath(filePath, useChatStore.getState(), projectPath);
+    const state = useChatStore.getState();
+    const resolution = resolveFilePreviewPath(filePath, state, projectPath);
     if (resolution.ok) filePath = resolution.path;
     const preferredMode = options.preferredMode ?? 'source';
-    const existing = useChatStore.getState().rightPanelTabs.find((tab) => tab.title === filePath);
+    const exactTab = state.rightPanelTabs.find(tab => tab.title === filePath);
+    const existing = exactTab ?? (reuseOpenTab && resolution.ok
+      ? state.rightPanelTabs.find(tab => previewPathKey(tab.sourcePath || tab.title) === previewPathKey(filePath))
+      : undefined);
+    if (reuseOpenTab && resolution.ok && options.line === undefined && existing && !existing.previewError) {
+      selectTab(existing.id, true);
+      return;
+    }
     const tabId = openRightPanel({
-      title: filePath,
+      title: existing?.title ?? filePath,
       sourcePath: filePath,
       previewLine: options.line === undefined ? undefined : { number: options.line, flash: true },
       previewView: options.line === undefined ? existing?.previewView : undefined,
@@ -82,5 +91,5 @@ export function useFilePreview(projectPath?: string) {
         loading: false, sourcePath: filePath, fileAccessToken: accessToken, compressedPreviewAvailable: false,
       });
     }
-  }, [openRightPanel, updateRightPanelTab, projectPath]);
+  }, [openRightPanel, selectTab, updateRightPanelTab, projectPath, reuseOpenTab]);
 }

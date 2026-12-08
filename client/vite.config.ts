@@ -82,11 +82,9 @@ export default defineConfig(({ command, mode }) => {
     build: {
       manifest: true,
       target: 'es2022',
-      minify: 'terser',
-      terserOptions: {
-        compress: { passes: 3 },
-        format: { comments: false },
-      },
+      minify: 'esbuild',
+      // The build budget already reports gzip estimates for JS and CSS.
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 500,
       rollupOptions: {
         output: {

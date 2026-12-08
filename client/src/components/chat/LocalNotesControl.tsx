@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFeatureView,featureAction,localAction } from '../../analytics/features';
+import { useAuth } from '../../auth/AuthContext';
 import { formatClockTime } from '../../utils/date-display.ts';
-import { useLocalNotes } from '../../hooks/useLocalNotes';
+import { getNotesSync } from '../../stores/synced-notes';
 import {
-  LOCAL_NOTES_LIMIT,
-  LOCAL_NOTE_MAX_LENGTH,
-  type DeletedLocalNote,
-} from '../../stores/local-notes';
+  TEMPORARY_NOTES_LIMIT,
+  TEMPORARY_NOTE_MAX_LENGTH,
+  type TemporaryNote,
+} from '../../../../server/src/contracts/temporary-notes.ts';
 import { copyToClipboard } from '../../utils/clipboard';
 import IconActionButton from '../ui/IconActionButton';
 import ExpandCornersIcon from '../ui/ExpandCornersIcon';
@@ -39,21 +40,26 @@ function resizeTextarea(textarea: HTMLTextAreaElement, initialHeight?: number) {
 }
 
 export default function LocalNotesControl({ isMobile, onInsert }: Props) {
+  const { user } = useAuth();
+  return user && <AccountNotesControl key={user.id} accountId={user.id} isMobile={isMobile} onInsert={onInsert} />;
+}
+
+function AccountNotesControl({ accountId, isMobile, onInsert }: Props & { accountId: string }) {
+  const store = getNotesSync(accountId);
+  const { notes, ready, storageError, legacyCount, importPending, limitReached } = useSyncExternalStore(store.subscribe, store.getState);
   const {
-    notes,
-    storageError,
     createNote,
     updateNote,
     removeNote,
     restoreNote,
     removeEmptyNotes,
-  } = useLocalNotes();
+  } = store;
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [editingViewHeight, setEditingViewHeight] = useState<number | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<{ id: string; ok: boolean } | null>(null);
-  const [deletedNote, setDeletedNote] = useState<DeletedLocalNote | null>(null);
+  const [deletedNote, setDeletedNote] = useState<TemporaryNote | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const initialEditorHeightRef = useRef<number | undefined>(undefined);
   const notesBodyRef = useRef<HTMLDivElement>(null);
@@ -62,8 +68,26 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const open = anchorRect !== null;
   useFeatureView('notes',open,isMobile?'mobile_sheet':'composer');
-  const atLimit = notes.length >= LOCAL_NOTES_LIMIT;
+  const atLimit = notes.length >= TEMPORARY_NOTES_LIMIT;
   const panelWidth = getLocalNotesPanelWidth(notes.map((note) => note.content));
+
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) void store.sync(); };
+    const onVisibilityChange = () => { if (document.hidden) store.flushPending(); else refresh(); };
+    refresh();
+    const interval = window.setInterval(refresh, open ? 4_000 : 10_000);
+    window.addEventListener('online', refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pagehide', store.flushPending);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pagehide', store.flushPending);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [open, store]);
 
   useEffect(() => () => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -101,6 +125,10 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
     setEditingViewHeight(null);
     initialEditorHeightRef.current = undefined;
   }, []);
+
+  useEffect(() => {
+    if (editingNoteId && !notes.some(({ id }) => id === editingNoteId)) resetEditor();
+  }, [editingNoteId, notes, resetEditor]);
 
   const closePanel = useCallback(() => {
     removeEmptyNotes();
@@ -204,16 +232,16 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
       >
         <div className={`flex min-h-0 flex-col text-[var(--color-text)] ${editorExpanded ? 'h-[min(78dvh,42rem)]' : 'max-h-[min(70vh,32rem)]'}`}>
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-3 py-2.5">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold">临时便签</div>
-              <div className="mt-0.5 text-[11px] text-[var(--color-text-tertiary)]">全局共享 · 自动保存在当前浏览器</div>
+            <div className="flex min-w-0 items-baseline gap-2 whitespace-nowrap">
+              <div className="shrink-0 text-sm font-semibold">临时便签</div>
+              <div className="text-[11px] text-[var(--color-text-tertiary)]">全局共享 · 自动保存</div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {!editorExpanded && <IconActionButton
-                label={atLimit ? '已达到 10 条上限' : '新建便签'}
+                label={atLimit ? `已达到 ${TEMPORARY_NOTES_LIMIT} 条上限` : '新建便签'}
                 variant="neutral"
                 tooltipPlacement="top"
-                disabled={atLimit}
+                disabled={!ready || atLimit}
                 onClick={handleCreate}
               >
                 <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -230,12 +258,32 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
 
           {storageError && (
             <div role="status" className="mx-3 mt-2 rounded-lg border border-[var(--color-status-warning)]/30 bg-[var(--color-bg-secondary)] px-2.5 py-2 text-xs text-[var(--color-text-secondary)]">
-              浏览器存储暂不可用，本页内容可能无法在刷新后恢复。
+              暂时无法同步便签，连接恢复后会自动重试。
+            </div>
+          )}
+          {limitReached && (
+            <div role="status" className="mx-3 mt-2 text-xs text-[var(--color-text-secondary)]">
+              已达到 {TEMPORARY_NOTES_LIMIT} 条同步上限，部分便签待保存。删除其他便签可继续同步。
+            </div>
+          )}
+          {ready && legacyCount > 0 && (
+            <div className="mx-3 mt-2 flex items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
+              <span>此浏览器有 {legacyCount} 条旧便签</span>
+              <button type="button" disabled={atLimit || importPending} className="shrink-0 rounded-md px-2 py-1 hover:bg-[var(--color-surface-hover)] disabled:opacity-40"
+                onClick={() => {
+                  featureAction('notes', 'import', 'composer');
+                  store.importLegacyNotes();
+                }}
+              >{importPending ? '导入中…' : '导入当前账号'}</button>
             </div>
           )}
 
           <div ref={notesBodyRef} className="min-h-0 flex-1 overflow-y-auto p-3">
-            {notes.length === 0 ? (
+            {!ready && notes.length === 0 ? (
+              <div role="status" className="py-4 text-center text-xs text-[var(--color-text-tertiary)]">
+                {storageError ? '正在等待连接恢复' : '正在加载便签…'}
+              </div>
+            ) : notes.length === 0 ? (
               <button
                 type="button"
                 onClick={handleCreate}
@@ -272,7 +320,7 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
                               updateNote(note.id, event.target.value);
                             }}
                             enterKeyHint="enter"
-                            maxLength={LOCAL_NOTE_MAX_LENGTH}
+                            maxLength={TEMPORARY_NOTE_MAX_LENGTH}
                             rows={1}
                             placeholder="输入临时记录或稍后要发给 AI 的想法……"
                             className={`block w-full resize-none bg-transparent text-sm leading-6 text-[var(--color-text)] outline-none placeholder:text-[var(--color-text-tertiary)] ${editorExpanded ? 'h-full' : ''}`}
@@ -309,7 +357,7 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
                       </div>
                       <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--color-border-light)] pt-2">
                         <div className="min-w-0 text-[10px] text-[var(--color-text-tertiary)]">
-                          {note.content.length} / {LOCAL_NOTE_MAX_LENGTH} · {formatUpdatedAt(note.updatedAt)}
+                          {note.content.length} / {TEMPORARY_NOTE_MAX_LENGTH} · {formatUpdatedAt(note.updatedAt)}
                         </div>
                         <div className="flex shrink-0 items-center gap-1 text-xs">
                           <button
@@ -350,6 +398,7 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
                 <span>已删除一条便签</span>
                 <button
                   type="button"
+                  disabled={atLimit}
                   onClick={handleUndo}
                   className="rounded-md px-2 py-1 font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
                 >
@@ -358,7 +407,7 @@ export default function LocalNotesControl({ isMobile, onInsert }: Props) {
               </>
             ) : (
               <>
-                <span>{notes.length} / {LOCAL_NOTES_LIMIT} 条</span>
+                <span>{notes.length} / {TEMPORARY_NOTES_LIMIT} 条</span>
                 {atLimit && <span>删除后可继续添加</span>}
               </>
             )}

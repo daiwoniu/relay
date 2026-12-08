@@ -354,7 +354,22 @@
   white-space: nowrap;
 }
 
+.changed-file-row__metadata {
+  display: grid;
+  grid-auto-rows: 1rem;
+  justify-items: end;
+}
+
 .changed-file-row__size {
+  grid-row: 1;
+}
+
+.changed-file-row__changed-at {
+  grid-row: 2;
+}
+
+.changed-file-row__size,
+.changed-file-row__changed-at {
   color: var(--color-text-tertiary);
   font-size: 0.6875rem;
   line-height: 1rem;

@@ -122,6 +122,33 @@ test('published Native v1 upgrades workspace links with one verified backup and 
   }finally{f.cleanup();}
 });
 
+test('旧 Native 库为临时便签建表一次并保留迁移前备份', async () => {
+  const f = fixture();
+  try {
+    const initial = await initializeLocalStorage(f.filename);
+    await initial.owner.release();
+    const db = new DatabaseSync(f.filename);
+    db.exec('DROP TABLE user_temporary_notes');
+    db.close();
+
+    const upgraded = await initializeLocalStorage(f.filename);
+    try {
+      assert.equal(upgraded.action, 'migrated');
+      assert.equal(upgraded.backups.length, 1);
+      const saved = new DatabaseSync(f.filename, { readOnly: true });
+      try {
+        assert.equal(saved.prepare('SELECT count(*) AS n FROM user_temporary_notes').get()?.n, 0);
+      } finally { saved.close(); }
+    } finally { await upgraded.owner.release(); }
+
+    const repeated = await initializeLocalStorage(f.filename);
+    try {
+      assert.equal(repeated.action, 'current');
+      assert.deepEqual(repeated.backups, []);
+    } finally { await repeated.owner.release(); }
+  } finally { f.cleanup(); }
+});
+
 test('旧Native库追加账号默认偏好列前备份，保留用户与消息并幂等',async()=>{
   const f=fixture();
   try{

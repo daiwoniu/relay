@@ -252,12 +252,15 @@ interface ChatStore {
   rightPanelWidth: number;
   panelVisible: boolean;
   rightPanelPinned: boolean;
+  rightPanelFileOpenVersion: number;
+  sessionFileChangesOpenFor: string | null;
+  setSessionFileChangesOpen: (sessionId: string, open: boolean, surface?: 'preview_toolbar' | 'mobile_sheet') => void;
   openRightPanel: (params: { title: string } & RightPanelContentUpdate) => string;
   closeRightPanel: () => void;
   closeRightPanelTab: (tabId: string) => void;
   closeAllRightPanelTabs: (options?: { report?: boolean }) => void;
   hideRightPanel: () => void;
-  setActiveTabId: (id: string) => void;
+  setActiveTabId: (id: string, revealPanel?: boolean) => void;
   updateRightPanelTab: (tabId: string, params: RightPanelContentUpdate) => boolean;
   setRightPanelWidth: (width: number) => void;
   toggleRightPanelPinned: () => void;
@@ -425,6 +428,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       tokenUsageBySession: {},
       sidebarAccountScope: 'mine',
       rightPanelTabs: [],
+      sessionFileChangesOpenFor: null,
       activeTabId: null,
       prevActiveTabId: null,
       panelVisible: false,
@@ -563,12 +567,12 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     if (id) {
       const session = state.sessions.find((s) => s.id === id);
       if (session?.project_id) {
-        set({ activeSessionId: id, pendingRestoreSessionId: null, activeSessionOpenVersion: state.activeSessionOpenVersion + 1, currentProjectId: session.project_id, pendingProjectPath: null, projectSelectionLocked: false, rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false });
+        set({ activeSessionId: id, pendingRestoreSessionId: null, activeSessionOpenVersion: state.activeSessionOpenVersion + 1, currentProjectId: session.project_id, pendingProjectPath: null, projectSelectionLocked: false, rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false, sessionFileChangesOpenFor: null });
       } else {
-        set({ activeSessionId: id, pendingRestoreSessionId: null, activeSessionOpenVersion: state.activeSessionOpenVersion + 1, pendingProjectPath: null, projectSelectionLocked: false, rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false });
+        set({ activeSessionId: id, pendingRestoreSessionId: null, activeSessionOpenVersion: state.activeSessionOpenVersion + 1, pendingProjectPath: null, projectSelectionLocked: false, rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false, sessionFileChangesOpenFor: null });
       }
     } else {
-      set({ activeSessionId: id, pendingRestoreSessionId: null, activeSessionOpenVersion: state.activeSessionOpenVersion + 1, autoOpenProjectPicker: options?.autoOpenProjectPicker ?? true, projectSelectionLocked: options?.projectSelectionLocked ?? false, rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false });
+      set({ activeSessionId: id, pendingRestoreSessionId: null, activeSessionOpenVersion: state.activeSessionOpenVersion + 1, autoOpenProjectPicker: options?.autoOpenProjectPicker ?? true, projectSelectionLocked: options?.projectSelectionLocked ?? false, rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false, sessionFileChangesOpenFor: null });
     }
   },
   addSession: (session) => set((state) => ({
@@ -860,6 +864,16 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   rightPanelWidth: readStoredRightPanelWidth(),
   panelVisible: false,
   rightPanelPinned: false,
+  rightPanelFileOpenVersion: 0,
+  sessionFileChangesOpenFor: null,
+  setSessionFileChangesOpen: (sessionId, open, surface) => {
+    const state = get();
+    if (sessionId !== state.activeSessionId) return;
+    if (surface && open !== (state.sessionFileChangesOpenFor === sessionId && state.panelVisible)) {
+      tracker.action({ feature: 'file_preview', action: open ? 'open_session_changes' : 'close_session_changes', surface });
+    }
+    set(open ? { sessionFileChangesOpenFor: sessionId, panelVisible: true } : { sessionFileChangesOpenFor: null });
+  },
   openRightPanel: (params) => {
     const state = get();
     const id = generateUUID();
@@ -877,6 +891,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         ),
         activeTabId: existing.id,
         panelVisible: true,
+        rightPanelFileOpenVersion: state.rightPanelFileOpenVersion + 1,
       });
       return existing.id;
     } else {
@@ -885,6 +900,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         rightPanelTabs: [...state.rightPanelTabs, newTab],
         activeTabId: id,
         panelVisible: true,
+        rightPanelFileOpenVersion: state.rightPanelFileOpenVersion + 1,
       });
       return id;
     }
@@ -906,6 +922,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     if(closing)tracker.action({feature:'file_preview',action:'close',surface:'preview_tab'});
     if (closing) disposeFilePreviewTab(closing);
     const remaining = state.rightPanelTabs.filter((t) => t.id !== tabId);
+    const changesOpen = state.activeSessionId && state.sessionFileChangesOpenFor === state.activeSessionId;
     const newActive = state.activeTabId === tabId
       ? (remaining.length > 0 ? remaining[remaining.length - 1].id : null)
       : state.activeTabId;
@@ -913,17 +930,22 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       rightPanelTabs: remaining,
       activeTabId: newActive,
       ...(remaining.length === 0
-        ? { prevActiveTabId: null, panelVisible: false, rightPanelPinned: false }
+        ? { prevActiveTabId: null, ...(changesOpen ? {} : { panelVisible: false, rightPanelPinned: false }) }
         : {}),
     });
   },
   closeAllRightPanelTabs: (options) => {
     if(options?.report!==false&&get().rightPanelTabs.length)tracker.action({feature:'file_preview',action:'close_all',surface:'preview_toolbar'});
     for (const tab of get().rightPanelTabs) disposeFilePreviewTab(tab);
-    set({ rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false });
+    set({ rightPanelTabs: [], activeTabId: null, prevActiveTabId: null, panelVisible: false, rightPanelPinned: false, sessionFileChangesOpenFor: null });
   },
   hideRightPanel: () => {if(get().panelVisible)tracker.action({feature:'file_preview',action:'minimize',surface:'preview_toolbar'});set({ panelVisible: false });},
-  setActiveTabId: (id) => {if(id!==get().activeTabId)tracker.action({feature:'file_preview',action:'activate',surface:'preview_tab'});set({ activeTabId: id });},
+  setActiveTabId: (id, revealPanel = false) => {
+    const state = get();
+    if (revealPanel && !state.panelVisible) tracker.action({ feature: 'file_preview', action: 'restore', surface: 'message_file' });
+    else if (id !== state.activeTabId) tracker.action({ feature: 'file_preview', action: 'activate', surface: revealPanel ? 'message_file' : 'preview_tab' });
+    set({ activeTabId: id, panelVisible: revealPanel || state.panelVisible, rightPanelFileOpenVersion: state.rightPanelFileOpenVersion + 1 });
+  },
   updateRightPanelTab: (tabId, params) => {
     if (!get().rightPanelTabs.some((tab) => tab.id === tabId)) return false;
     set((state) => ({

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { RELAY_PROTOCOL_VERSION } from '../contracts/index.js';
+import { RELAY_PROTOCOL_VERSION, type BackendRestartImpactDto } from '../contracts/index.js';
 import type { UserRole } from '../db/user-role.js';
 
 export type RecoveryAction = 'auto' | 'restart_backend' | 'restart_frontend' | 'restart_relay' | 'repair_environment';
@@ -28,6 +28,7 @@ export interface RecoveryCapabilities {
   serverProtocolVersion: number; backendStartedAt: number; managedByLauncher: boolean;
   launcherControlVersion: number | null; requiredLauncherControlVersion: number; launcherCompatible: boolean;
   canRestartBackend: boolean; canRestartFrontend: boolean; canRestartRelay: boolean; canRepairEnvironment: boolean; activeTaskCount: number;
+  backendRestartImpact?: BackendRestartImpactDto[];
   operationInProgress: boolean; backendRetryAfterMs: number; frontendRetryAfterMs: number;
   frontendMode: 'production' | 'development' | 'unknown'; activeBuildId: string | null;
   activeBuildLabel: string | null; frontendBuildRequired: boolean; frontendBuildReason: string | null;
@@ -51,6 +52,7 @@ interface Dependencies {
   settleOperation?:(operationId:string,safeToRelease:boolean)=>void;
   isOtherOperationInProgress?:()=>boolean;
   isLauncherManaged(): boolean; countActiveTasks(): number | Promise<number>;
+  readActiveSummary?(): Promise<{ activeTaskCount: number; backendRestartImpact: BackendRestartImpactDto[] }>;
   getLauncherControlVersion?(): number | null;
   sendControlMessage(message: LauncherRestartRequest): boolean | Decision | Promise<boolean | Decision>;
   commitControlMessage?(message: LauncherRestartCommit): ControlCommitResult | Promise<ControlCommitResult>;
@@ -93,7 +95,8 @@ export function createServiceRecovery(dependencies: Dependencies) {
     const operationInProgress = requesting || active !== null || control.operationInProgress || dependencies.isLauncherOperationInProgress?.() === true || dependencies.isOtherOperationInProgress?.()===true;
     const commonBase = user.role === 'admin' && managedByLauncher && !operationInProgress && !setup.required && !setup.blockedByConflicts;
     const compatibleBase = commonBase && launcherCompatible;
-    const activeTaskCount = await dependencies.countActiveTasks();
+    const summary = user.role === 'admin' ? await dependencies.readActiveSummary?.() : undefined;
+    const activeTaskCount = summary?.activeTaskCount ?? await dependencies.countActiveTasks();
     return {
       serverProtocolVersion, backendStartedAt, managedByLauncher, launcherControlVersion,
       requiredLauncherControlVersion: REQUIRED_LAUNCHER_CONTROL_VERSION, launcherCompatible,
@@ -102,6 +105,7 @@ export function createServiceRecovery(dependencies: Dependencies) {
       canRestartRelay: compatibleBase && activeTaskCount === 0,
       canRepairEnvironment: user.role === 'admin' && managedByLauncher && launcherCompatible && setup.required && !setup.blockedByConflicts && !operationInProgress && activeTaskCount === 0,
       activeTaskCount, operationInProgress,
+      ...(summary ? { backendRestartImpact: summary.backendRestartImpact } : {}),
       backendRetryAfterMs: control.backendRetryAfterMs, frontendRetryAfterMs: control.frontendRetryAfterMs,
       ...runtime, setup, setupOperation,
     };

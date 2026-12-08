@@ -1177,6 +1177,7 @@ export default function ChatView() {
     capabilities: currentCapabilities,
     onPin: titleMenuInteractionPolicy.canOrganize ? handleTitlePin : undefined,
     onDetails: () => setMobileDetailsOpen(true),
+    onFileChanges: isMobile ? () => useChatStore.getState().setSessionFileChangesOpen(currentSession.id, true, 'mobile_sheet') : undefined,
     onRename: handleTitleRenameStart,
     renameLabel: titleMenuInteractionPolicy.renameLabel,
     onCopyId: handleTitleCopyId,

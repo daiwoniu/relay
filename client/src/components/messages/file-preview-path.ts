@@ -16,6 +16,11 @@ export function normalizeMessageFilePath(href: string | undefined): string {
   return parseMessageFileTarget(href).path;
 }
 
+export function previewPathKey(path: string) {
+  const normalized = path.replace(/\\/g, '/');
+  return /^(?:[a-z]:\/|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
 interface PreviewProjectContext {
   activeSessionId: string | null;
   currentProjectId: string | null;

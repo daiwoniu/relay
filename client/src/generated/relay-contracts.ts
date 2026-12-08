@@ -667,6 +667,22 @@ export interface MessageDetailsDto {
   changedFiles?: ChangedFileDto[];
   changedFilesIncomplete?: boolean;
 }
+export interface SessionChangedFileDto {
+  path: string;
+  changeType: ChangedFileType;
+  size?: number;
+  external?: true;
+  changedAt?: number;
+}
+export interface SessionFileChangesDto {
+  files: SessionChangedFileDto[];
+  incomplete: boolean;
+}
+export interface BackendRestartImpactDto {
+  engine: EngineId;
+  sessionCount: number;
+  behavior: 'resume' | 'interrupt';
+}
 
 export interface SubAgentReportDto {
   content: string;

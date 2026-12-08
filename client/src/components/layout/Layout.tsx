@@ -1,5 +1,5 @@
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useMatch } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import WorkspaceFilePreview from './WorkspaceFilePreview';
 import { useChatStore } from '../../stores/chat';
@@ -7,8 +7,10 @@ import { useServiceStatus } from '../../hooks/useServiceStatus';
 import { isDesktopSidebarViewport, resolveSidebarOpenAfterViewportChange } from '../../utils/sidebar-responsive';
 import ThemeBackdrop from '../theme/ThemeBackdrop';
 import type { ComposerFocusHandler, ComposerFocusOutletContext, ComposerFocusReason, ComposerFocusRequest } from '../chat/composer-focus';
+import { appPageRoutes } from '../../../../server/src/analytics/pages';
 
 export default function Layout() {
+  const chatPage = useMatch(appPageRoutes.chat.path);
   const sidebarOpen = useChatStore(state => state.sidebarOpen);
   const setSidebarOpen = useChatStore(state => state.setSidebarOpen);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -64,7 +66,7 @@ export default function Layout() {
         <Outlet context={outletContext} />
       </main>
 
-      <WorkspaceFilePreview />
+      <WorkspaceFilePreview showSessionFileChanges={Boolean(chatPage)} />
     </div>
   );
 }

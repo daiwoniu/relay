@@ -70,6 +70,21 @@ test('移动端列表不横向滚动且项目使用展开箭头', () => {
   assert.doesNotMatch(dialog, /\? '−' : '\+'/);
 });
 
+test('项目和会话的条目标题与底部横条复用各自的折叠操作', () => {
+  assert.match(dialog, /<TrashDisclosureCard\s+key=\{project\.id\}[\s\S]*?onToggle=\{\(\) => projectPages\.toggle\(project\)\}\s+collapseLabel="收起会话列表"/);
+  assert.match(dialog, /<TrashDisclosureCard\s+key=\{session\.id\}[\s\S]*?onToggle=\{\(\) => togglePreview\(session\.id\)\}\s+collapseLabel="收起预览"/);
+  assert.match(dialog, /aria-expanded=\{expanded\} onClick=\{toggle\}/);
+  assert.match(dialog, /className="trash-dialog__collapse" onClick=\{\(\) => \{\s*toggle\(\);\s*disclosureRef\.current\?\.focus\(\);/);
+  assert.doesNotMatch(dialog, />预览<\/button>/);
+});
+
+test('命中开关与分页分开，预览加载失败可在条目内重试', () => {
+  assert.match(dialog, /const toggleMatch = \(sessionId: string\)[\s\S]*?if \(viewMode\[sessionId\] === 'match'\) closeSessionView\(sessionId\);\s*else void loadMatch\(sessionId, 0\);/);
+  assert.match(dialog, /loadMatch\(session\.id, match\.offset - 1\)/);
+  assert.match(dialog, /loadMatch\(session\.id, match\.offset \+ 1\)/);
+  assert.match(dialog, /typeof preview === 'string' \? <ListState kind="error"[^\n]*onRetry=\{\(\) => void loadPreview\(session\.id\)\}/);
+});
+
 test('回收站复用共享列表状态与分页且保留业务操作', () => {
   assert.match(dialog, /import \{ ListPagination, ListState \} from '\.\.\/ui\/ListControls'/);
   assert.match(dialog, /<ListPagination/);

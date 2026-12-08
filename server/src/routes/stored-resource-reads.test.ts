@@ -32,6 +32,43 @@ async function prepared() {
   return { f, port, app, hooks, get, cleanup: async () => { await port.close(); f.cleanup(); } };
 }
 
+test('会话改动跨消息页汇总，保留最近一次状态，并按会话权限隔离', async () => {
+  const p = await prepared();
+  try {
+    const otherSession = '44444444-4444-4444-8444-444444444444';
+    const metadata = (entries: Array<[string, string]>, incomplete = false) => JSON.stringify({
+      changedFiles: entries.map(([path, changeType]) => ({ path, changeType })),
+      changedFilesIncomplete: incomplete, processContent: 'private process content',
+    });
+    const fillers = Array.from({ length: 120 }, (_, index) =>
+      `('f${index}','${session}','assistant','between turns',${index + 3},NULL)`).join(',');
+    p.f.mutate(`INSERT INTO sessions(id,owner_user_id,project_id,status,updated_at)
+      VALUES('${otherSession}','owner','${project}','idle',8);
+      UPDATE messages SET metadata='${metadata([['ignored.txt', 'added']])}' WHERE id='a';
+      UPDATE messages SET metadata='${metadata([['src/app.ts', 'added'], ['older.md', 'modified']], true)}' WHERE id='b';
+      INSERT INTO messages(id,session_id,role,content,created_at,metadata) VALUES ${fillers},
+        ('old-invalid','${session}','assistant','old format',124,'legacy process text'),
+        ('latest','${session}','assistant','latest',125,'${metadata([['src/app.ts', 'deleted'], ['new.md', 'added']])}'),
+        ('foreign','${otherSession}','assistant','foreign',126,'${metadata([['foreign.md', 'added']])}');`);
+    const url = `/api/sessions/${session}/file-changes`;
+    assert.equal((await p.app.request(url)).status, 401);
+    assert.equal((await p.get(url, 'other')).status, 404);
+    assert.equal((await p.get(`${url}?sessionId=${otherSession}`)).status, 400);
+    const response = await p.get(url);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await response.json(), { files: [
+      { path: 'src/app.ts', changeType: 'deleted', changedAt: 125 },
+      { path: 'new.md', changeType: 'added', changedAt: 125 },
+      { path: 'older.md', changeType: 'modified', changedAt: 2 },
+    ], incomplete: true });
+    p.f.mutate(`INSERT INTO project_members VALUES('${project}','other','viewer',0,1,1)`);
+    assert.equal((await p.get(url, 'other')).status, 404);
+    p.f.mutate(`UPDATE project_members SET can_view_sessions=1 WHERE project_id='${project}' AND user_id='other'`);
+    assert.equal((await p.get(url, 'other')).status, 200);
+  } finally { await p.cleanup(); }
+});
+
 test('子任务回报只读取消息内明确的完成记录，不接受浏览器指定线程，读取后复核权限', async () => {
   const p = await prepared();
   try {

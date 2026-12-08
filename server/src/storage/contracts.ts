@@ -173,6 +173,7 @@ export interface CoreCommandInputs {
   'account.setDefaultModel': { expectedEngine: EngineId; modelId: string | null; reasoningEffort?: string | null; serviceTier?: string | null };
   'account.setNotifications':{changes:Partial<import('../contracts/index.js').NotificationPreferencesDto>};
   'account.setPreviewPreferences':{changes:Partial<import('../contracts/preview-preferences.js').PreviewPreferences>};
+  'account.changeTemporaryNotes':import('./temporary-notes-contract.js').TemporaryNoteChanges;
   'account.setTheme':{settings:import('../contracts/index.js').AccountThemeSettingsDto|import('../contracts/index.js').ThemeSettingsV1};
   'account.changeTools':import('./tools-contract.js').ToolsAction;
   'themeAsset.prepareUpload':{jobId:string;assetId:string;desktop:ThemeAssetFile;mobile:ThemeAssetFile};
@@ -307,6 +308,7 @@ export interface CoreCommandOutputs {
   'account.setDefaultModel': { user: PublicUserDto };
   'account.setNotifications':{userId:string};
   'account.setPreviewPreferences':{userId:string};
+  'account.changeTemporaryNotes':{rejectedIds:string[]};
   'account.setTheme':{userId:string};
   'account.changeTools':{userId:string};
   'themeAsset.prepareUpload':ThemeAssetJob;
@@ -413,7 +415,7 @@ export interface CoreStoragePort extends AnalyticsStoragePort {
   runFeishuWork(input:import('./native-feishu-im.js').FeishuWork):Promise<import('./native-feishu-im.js').FeishuWorkResult>;
   runFeishuAdmin(input:{principal:Extract<StoragePrincipal,{kind:'user'}>;request:import('./native-feishu-im.js').FeishuAdminRequest}):Promise<ReturnType<typeof import('./native-feishu-im.js').runFeishuAdmin>>;
   readCreditResetJob(request:{principal:Extract<StoragePrincipal,{kind:'user'}>;jobId:string}):Promise<CreditResetJob|null>;
-  readMaintenanceState(request:{principal:{kind:'system';purpose:'maintenance'}}):Promise<{activeTasks:number;queuedTasks:number;pendingFollowups:number;byEngine:Record<import('../contracts/index.js').EngineId,number>;projectRoots:string[];fence:{fenceId:string;engineId:EngineId|null}|null}>;
+  readMaintenanceState(request:{principal:{kind:'system';purpose:'maintenance'}}):Promise<{activeTasks:number;queuedTasks:number;pendingFollowups:number;byEngine:Record<EngineId,number>;activeSessionsByEngine:Record<EngineId,number>;projectRoots:string[];fence:{fenceId:string;engineId:EngineId|null}|null}>;
   readResourceEvent(input:{principal:Extract<StoragePrincipal,{kind:'user'}>;resource:{kind:'project'|'session';id:string};scope:'mine'|'all'}):Promise<Extract<import('../contracts/index.js').FrontendEvent,{type:'project_updated'|'project_deleted'|'session_updated'|'session_deleted'}>|null>;
   readStartupWorkPage(input:{principal:{kind:'system';purpose:'recovery'};phase:'files'|'dispatch';after:string|null;limit:number}):Promise<{records:Array<{kind:'purge'|'soft-delete'|'soft-delete-cancel'|'theme'|'upload-cleanup'|'external'|'followup'|'queue';id:string;cursor:string}>;next:string|null}>;
   readConcurrency(input:{principal:Extract<StoragePrincipal,{kind:'user'}>;resourceKey:string}):Promise<Omit<import('../contracts/index.js').EngineConcurrencyDto,'engineId'|'label'>>;
@@ -466,6 +468,7 @@ export interface CoreStoragePort extends AnalyticsStoragePort {
   readSessionReadReceipt(request:{principal:Extract<StoragePrincipal,{kind:'user'}>;sessionId:string}):Promise<{messageId:string|null}>;
   readNotificationPreferences(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/index.js').NotificationPreferencesDto>;
   readPreviewPreferences(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/preview-preferences.js').PreviewPreferences>;
+  readTemporaryNotes(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/temporary-notes.js').TemporaryNote[]>;
   readProjectConversationDefaults(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/dto.js').ProjectConversationDefaultDto[]>;
   readThemeSettings(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('../contracts/index.js').AccountThemeSettingsDto>;
   readToolsSettings(request:{principal:Extract<StoragePrincipal,{kind:'user'}>}):Promise<import('./tools-contract.js').ToolsState>;
@@ -487,6 +490,7 @@ export interface CoreStoragePort extends AnalyticsStoragePort {
   readMessagePage(request: { principal: Extract<StoragePrincipal, { kind: 'user' }>; sessionId: string; limit: number;
     before: { createdAt: number; id: string } | null; knownRevision: number | null }): Promise<MessagePageResultDto>;
   readMessageDetails(request: { principal: Extract<StoragePrincipal, { kind: 'user' }>; sessionId: string; messageId: string }): Promise<MessageDetailsDto>;
+  readSessionFileChanges(request: { principal: Extract<StoragePrincipal, { kind: 'user' }>; sessionId: string }): Promise<SessionFileChangesDto>;
   readProject(request: { principal: Extract<StoragePrincipal, { kind: 'user' }>; projectId: string }): Promise<ProjectDto | null>;
   readDeletionImpact(request: { principal: Extract<StoragePrincipal, { kind: 'user' }>; kind: 'project' | 'session'; resourceId: string }): Promise<import('../contracts/index.js').ProjectDeletionImpactDto | import('../contracts/index.js').SessionDeletionImpactDto>;
   readUploadScope(request:{principal:Extract<StoragePrincipal,{kind:'user'}>;projectId:string}):Promise<UploadReadScope>;
@@ -531,7 +535,7 @@ export interface CoreStoragePort extends AnalyticsStoragePort {
       messages: StoredMessage[]; revision: number; nextCursor: { createdAt: number; id: string } | null;
     }>;
 }
-import type { PublicUserDto, ProjectDto, SessionDto, SessionDetailsDto, MessagePageResultDto, MessageDetailsDto,
+import type { PublicUserDto, ProjectDto, SessionDto, SessionDetailsDto, MessagePageResultDto, MessageDetailsDto, SessionFileChangesDto,
   MessageDto, SessionSearchResponseDto, SessionMessageMatchesResponseDto } from '../contracts/index.js';
 export interface TrashRestorePlan {kind:'project'|'session';id:string;ownerUserId:string;projectId:string;projectPath:string;sourceDigest:string;sessionIds:string[]}
 export interface SoftDeleteJob {

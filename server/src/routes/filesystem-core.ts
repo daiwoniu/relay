@@ -130,7 +130,7 @@ export function createChildDirectory(parentPath: string, inputName: string): str
 export function isPathInsideRoots(targetPath: string, roots: string[]): boolean {
   return roots.some((root) => {
     const relative = path.relative(root, targetPath);
-    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+    return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   });
 }
 

@@ -178,7 +178,8 @@ export function useServiceMaintenance(options: UseServiceMaintenanceOptions) {
       return;
     }
     setPendingAction(action);
-  }, [performSafeAction, policy.actions]);
+    if (action === 'restart_backend') void refreshCapabilities();
+  }, [performSafeAction, policy.actions, refreshCapabilities]);
 
   const cancelPendingAction = useCallback(() => setPendingAction(null), []);
 

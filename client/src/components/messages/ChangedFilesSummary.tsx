@@ -1,14 +1,7 @@
 import { useId, useState } from 'react';
 import type { ChangedFileDto, MessageOutcome } from '../../generated/relay-contracts';
-import Tooltip from '../ui/Tooltip';
-import {
-  formatChangedFileSize,
-  getChangedFilePresentation,
-  getChangedFilesTitle,
-  resolveChangedFilePreviewPath,
-  splitChangedFilePath,
-} from './changed-files-view';
-import FileTypeIcon from './FileTypeIcon';
+import { getChangedFilesTitle } from './changed-files-view';
+import ChangedFileRow from './ChangedFileRow';
 import ChangedFilesIncompleteNotice from './ChangedFilesIncompleteNotice';
 
 interface Props {
@@ -63,39 +56,8 @@ export default function ChangedFilesSummary({ files, changedFilesIncomplete = fa
       {displayExpanded && (
         <div id={listId} className="changed-files-summary__content">
           <div className="changed-files-summary__list">
-            {visibleFiles.map((file) => {
-              const presentation = getChangedFilePresentation(file.changeType);
-              const pathParts = splitChangedFilePath(file.path);
-              const sizeLabel = formatChangedFileSize(file.size);
-              const disabled = readOnly || file.changeType === 'deleted' || (!file.external && !projectPath);
-              const previewLabel = file.external
-                ? `点击申请单文件授权并预览：${file.path}`
-                : `点击预览文件：${file.path}`;
-              const row = (
-                <button
-                  key={file.path}
-                  type="button"
-                  className={`changed-file-row changed-file-row--${presentation.tone}`}
-                  disabled={disabled}
-                  onClick={() => {
-                    if (disabled) return;
-                    onOpenFile(resolveChangedFilePreviewPath(file, projectPath));
-                  }}
-                  aria-label={disabled ? `${presentation.label}：${file.path}` : previewLabel}
-                >
-                  <span className="changed-file-row__marker" aria-hidden="true">{presentation.marker}</span>
-                  <span className="changed-file-row__path">
-                    <span className="changed-file-row__name inline-flex items-center gap-1">
-                      <FileTypeIcon filePath={file.path} className="shrink-0 text-[var(--color-text-tertiary)]" />
-                      <span className="min-w-0 overflow-hidden text-ellipsis">{pathParts.name}</span>
-                    </span>
-                    {pathParts.directory && <span className="changed-file-row__directory">{pathParts.directory}</span>}
-                  </span>
-                  {sizeLabel && <span className="changed-file-row__size">{sizeLabel}</span>}
-                </button>
-              );
-              return disabled ? row : <Tooltip key={file.path} className="w-full" content={previewLabel}>{row}</Tooltip>;
-            })}
+            {visibleFiles.map(file => <ChangedFileRow key={file.path} file={file} projectPath={projectPath}
+              readOnly={readOnly} onOpenFile={onOpenFile} />)}
           </div>
           {remaining > 0 && (
             <button type="button" className="changed-files-summary__more" onClick={() => setShowAll(true)}>

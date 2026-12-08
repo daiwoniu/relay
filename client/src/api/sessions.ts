@@ -9,6 +9,7 @@ import type {
   OkDto,
   SessionDto,
   SessionDetailsDto,
+  SessionFileChangesDto,
   SessionDeletionImpactDto,
   SessionMessageMatchesResponseDto,
   SessionSearchResponseDto,
@@ -18,6 +19,12 @@ import { jsonBody, requestJson } from './client';
 import { cancelLocalResourceDeletion, markLocalResourceDeletion } from '../stores/resource-deletion-notice';
 
 export const MESSAGE_PAGE_SIZE = 30;
+
+export function getSessionFileChanges(sessionId: string, signal: AbortSignal): Promise<SessionFileChangesDto> {
+  return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/file-changes`, {
+    signal, analytics: { feature: 'file_preview', action: 'load_session_changes', surface: 'preview_toolbar' },
+  });
+}
 
 export function getSubAgentReport(sessionId: string, messageId: string, itemId: string, signal: AbortSignal): Promise<SubAgentReportDto> {
   return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/subagent-report?${new URLSearchParams({ itemId })}`, {

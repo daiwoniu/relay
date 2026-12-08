@@ -1,4 +1,4 @@
-import type { EngineId } from '../contracts/index.js';
+import { EngineIdSchema, type EngineId } from '../contracts/index.js';
 import { recordTrustedResult } from '../analytics/command-collector.js';
 import type { EngineMaintenanceAdapter } from '../engine/maintenance.js';
 import type { CoreStoragePort } from '../storage/contracts.js';
@@ -11,6 +11,7 @@ import { createProcessServiceRecovery,type SetupEnvironmentStatus } from './serv
 /** One durable admission authority shared by service recovery and engine maintenance. */
 export async function createStoredManagedMaintenance(options:{port:CoreStoragePort;storeId:string;generation:number;assertExclusiveWriter:()=>Promise<void>;
   adapters:readonly EngineMaintenanceAdapter[];processLike?:Pick<NodeJS.Process,'env'|'send'|'on'|'off'>;
+  resumableEngines?: ReadonlySet<EngineId>;
   inspectEnvironment:()=>Promise<SetupEnvironmentStatus>|SetupEnvironmentStatus;
   onTerminal?:NonNullable<Parameters<typeof createProcessEngineMaintenanceService>[2]>['onTerminal'];
   released?:()=>Promise<void>;diagnostic?:(code:'NATIVE_MAINTENANCE_FENCE_UNRESOLVED')=>void;
@@ -66,8 +67,17 @@ export async function createStoredManagedMaintenance(options:{port:CoreStoragePo
     await options.released?.();
   };
   let maintenance:EngineMaintenanceService|undefined;
+  const readMaintenanceState=async()=>{await options.assertExclusiveWriter();return gate.read();};
+  const resumableEngines=options.resumableEngines;
   const recovery=createProcessServiceRecovery({processLike:processBridge,inspectEnvironment:options.inspectEnvironment,
-    countActiveTasks:async()=>{await options.assertExclusiveWriter();return(await gate.read()).activeTasks;},
+    countActiveTasks:async()=>(await readMaintenanceState()).activeTasks,
+    ...(resumableEngines && {readActiveSummary: async () => {
+      const { activeTasks, activeSessionsByEngine } = await readMaintenanceState();
+      return { activeTaskCount: activeTasks, backendRestartImpact: EngineIdSchema.options
+        .filter(engine => activeSessionsByEngine[engine] > 0)
+        .map(engine => ({ engine, sessionCount: activeSessionsByEngine[engine],
+          behavior: resumableEngines.has(engine) ? 'resume' as const : 'interrupt' as const })) };
+    }}),
     prepareOperation:async(operationId:string,target:string)=>{if(target!=='frontend')await prepare(operationId,null);},settleOperation:settle,
     isOtherOperationInProgress:()=>current!==null||maintenance?.isOperationInProgress()===true});
   const registry=createStoredMaintenanceRegistry(options.port,options.adapters);

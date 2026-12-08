@@ -31,7 +31,8 @@ export interface StoredProductionDependencyOptions{
 export async function createStoredProductionDependencies(scope:StoredApplicationScope,options:StoredProductionDependencyOptions){
   const{engines}=options;
   scope.own(engines,value=>value.close());
-  const managed=scope.own(await createStoredManagedMaintenance({...scope,adapters:engines.maintenanceAdapters,inspectEnvironment:inspectCurrentEnvironment,onTerminal:engines.onTerminal,
+  const resumableEngines = new Set(engines.registry.list().filter(adapter => adapter.recovery?.restartMode === 'resume').map(adapter => adapter.id));
+  const managed=scope.own(await createStoredManagedMaintenance({...scope,adapters:engines.maintenanceAdapters,resumableEngines,inspectEnvironment:inspectCurrentEnvironment,onTerminal:engines.onTerminal,
     diagnostic:code=>options.diagnostic(code),released:async()=>{
       for(const adapter of engines.registry.list()){
         const resource=adapter.concurrency?.resolveResource({sessionId:'default',projectId:'default'});if(resource)await scope.graph.scheduler.drain(resource.resourceKey);

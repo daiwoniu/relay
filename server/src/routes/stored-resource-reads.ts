@@ -32,7 +32,7 @@ export function createStoredResourceReadsRouter(options: {
   const router = new Hono<RelayEnv>();
   const guard = createRequireStoredUserSession(options.port);
   for (const path of ['/projects', '/projects/:id', '/sessions', '/sessions/:id', '/sessions/:id/message-page', '/sessions/:id/messages/:messageId/details',
-    '/sessions/:id/search-matches', '/sessions/:id/messages', '/sessions/:id/messages/:messageId/subagent-report', '/sessions/:id/deletion-impact', '/projects/:id/deletion-impact']) {
+    '/sessions/:id/search-matches', '/sessions/:id/file-changes', '/sessions/:id/messages', '/sessions/:id/messages/:messageId/subagent-report', '/sessions/:id/deletion-impact', '/projects/:id/deletion-impact']) {
     router.use(path, guard, async (c, next) => { c.header('Cache-Control', 'private, no-store'); await next(); });
   }
   function failure(c: Context<RelayEnv>, code: StorageRejectionCode) {
@@ -94,6 +94,11 @@ export function createStoredResourceReadsRouter(options: {
     return c.json(await options.port.readMessagePage({ principal: c.get('relayStoragePrincipal')!, sessionId: id.data, limit: v.limit,
       before: v.beforeId !== undefined && v.beforeCreatedAt !== undefined ? { id: v.beforeId, createdAt: v.beforeCreatedAt } : null,
       knownRevision: v.knownRevision ?? null }));
+  });
+  router.get('/sessions/:id/file-changes', async (c) => {
+    const id = uuid.safeParse(c.req.param('id'));
+    if (!id.success || Object.keys(c.req.query()).length) return failure(c, 'INVALID_ARGUMENT');
+    return c.json(await options.port.readSessionFileChanges({ principal: c.get('relayStoragePrincipal')!, sessionId: id.data }));
   });
   router.get('/sessions/:id/messages/:messageId/details', async (c) => {
     const id = uuid.safeParse(c.req.param('id')), messageId = z.string().min(1).max(256).safeParse(c.req.param('messageId'));

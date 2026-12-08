@@ -4,7 +4,7 @@ import { listUsers } from '../../api/auth';
 import { formatResourcePerson } from '../../utils/resource-person';
 import Tooltip from '../ui/Tooltip';
 import FailureNotice from '../ui/FailureNotice';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useFeatureView,featureAction } from '../../analytics/features';
 import type { TrashImpactDto, TrashProjectDto, TrashSessionDto } from '../../generated/relay-contracts';
 import {
@@ -62,6 +62,37 @@ const projectMatchPreview = (project: TrashProjectDto, query: string) => <div cl
 </div>;
 const previewMessages = (messages: TrashMessagePreview[], query = '') => messages.map((message) => <div key={message.id} className={`trash-dialog__preview-message trash-dialog__preview-message--${message.role}`}><div className="trash-dialog__preview-meta"><span>{message.role === 'user' ? '用户' : message.role === 'assistant' ? '助手' : '系统'}</span><time dateTime={new Date(message.createdAt).toISOString()}>{formatPreviewTime(message.createdAt)}</time></div><p>{query ? highlight(message.content, query) : message.content || '（空消息）'}</p></div>);
 
+function TrashDisclosureCard({ title, expanded, onToggle, renderHeader, collapseLabel, children }: {
+  title: ReactNode;
+  expanded: boolean;
+  onToggle(): void;
+  renderHeader(disclosure: ReactNode): ReactNode;
+  collapseLabel: string;
+  children: ReactNode;
+}) {
+  const disclosureRef = useRef<HTMLButtonElement>(null);
+  const toggle = () => {
+    featureAction('trash', 'preview', 'user_menu');
+    onToggle();
+  };
+  return <article className="trash-dialog__card">
+    <div className="trash-dialog__card-header">
+      {renderHeader(<button ref={disclosureRef} type="button" className="trash-dialog__disclosure" aria-expanded={expanded} onClick={toggle}>
+        <svg viewBox="0 0 14 14" aria-hidden="true" className={`trash-dialog__expand-icon${expanded ? ' trash-dialog__expand-icon--expanded' : ''}`}><path d="m5 3.5 3.5 3.5L5 10.5" /></svg>
+        <span className="trash-dialog__item-title">{title}</span>
+      </button>)}
+    </div>
+    {children}
+    {expanded && <button type="button" className="trash-dialog__collapse" onClick={() => {
+      toggle();
+      disclosureRef.current?.focus();
+    }}>
+      <svg viewBox="0 0 14 14" aria-hidden="true" className="trash-dialog__expand-icon"><path d="m3.5 8.5 3.5-3.5 3.5 3.5" /></svg>
+      {collapseLabel}
+    </button>}
+  </article>;
+}
+
 export default function TrashDialog({ open, admin, mobile = false, onClose, onChanged }: {
   open: boolean;
   admin: boolean;
@@ -87,8 +118,7 @@ export default function TrashDialog({ open, admin, mobile = false, onClose, onCh
   const [projectOptions, setProjectOptions] = useState<TrashSessionProject[]>([]);
   const projectPages = useTrashProjectPages(open, JSON.stringify([tab, appliedQuery.projects, creatorId, offset.projects]));
   const expanded = Object.fromEntries(Object.entries(projectPages.pages).map(([id, page]) => [id, page.loading && !page.items.length ? undefined : page.items]));
-  const toggleProject = projectPages.toggle;
-  const [previews, setPreviews] = useState<Record<string, TrashMessagePreview[] | undefined>>({});
+  const [previews, setPreviews] = useState<Record<string, TrashMessagePreview[] | string | undefined>>({});
   const [matchViews, setMatchViews] = useState<Record<string, { items: TrashMessagePreview[]; total: number; offset: number }>>({});
   const [viewMode, setViewMode] = useState<Record<string, 'preview' | 'match'>>({});
   const [loading, setLoading] = useState(false);
@@ -288,23 +318,38 @@ export default function TrashDialog({ open, admin, mobile = false, onClose, onCh
     } catch (cause) { setError(cause instanceof Error ? cause.message : '读取删除影响失败'); }
     finally { setImpactLoadingId(null); }
   };
-  const togglePreview = async (sessionId: string) => {featureAction('trash','preview','user_menu');
-    if (viewMode[sessionId] === 'preview') { setViewMode((v) => { const n = { ...v }; delete n[sessionId]; return n; }); return; }
-    setViewMode((v) => ({ ...v, [sessionId]: 'preview' }));
-    if (sessionId in previews) return;
-    setPreviews((v) => ({ ...v, [sessionId]: undefined }));
-    try { const messages = await getTrashSessionPreview(sessionId); setPreviews((v) => ({ ...v, [sessionId]: messages })); }
-    catch (cause) {
-      setPreviews((value) => { const next = { ...value }; delete next[sessionId]; return next; });
-      setViewMode((value) => { if (value[sessionId] !== 'preview') return value; const next = { ...value }; delete next[sessionId]; return next; });
-      setError(cause instanceof Error ? cause.message : '加载消息预览失败');
+  const closeSessionView = (sessionId: string) => {
+    if (viewMode[sessionId] === 'match') {
+      matchRequestSeq.current[sessionId] = (matchRequestSeq.current[sessionId] ?? 0) + 1;
+    }
+    setViewMode((value) => {
+      const next = { ...value };
+      delete next[sessionId];
+      return next;
+    });
+  };
+
+  const loadPreview = async (sessionId: string) => {
+    setPreviews((value) => ({ ...value, [sessionId]: undefined }));
+    try {
+      const messages = await getTrashSessionPreview(sessionId);
+      setPreviews((value) => ({ ...value, [sessionId]: messages }));
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '加载消息预览失败';
+      setPreviews((value) => ({ ...value, [sessionId]: message }));
     }
   };
 
-  const viewMatch = async (sessionId: string, targetOffset = 0) => {
-    if (viewMode[sessionId] === 'match' && matchViews[sessionId]?.offset === targetOffset) {
-      setViewMode((value) => { const next = { ...value }; delete next[sessionId]; return next; }); return;
+  const togglePreview = (sessionId: string) => {
+    if (viewMode[sessionId]) {
+      closeSessionView(sessionId);
+      return;
     }
+    setViewMode((value) => ({ ...value, [sessionId]: 'preview' }));
+    if (!(sessionId in previews) || typeof previews[sessionId] === 'string') void loadPreview(sessionId);
+  };
+
+  const loadMatch = async (sessionId: string, targetOffset: number) => {
     setViewMode((value) => ({ ...value, [sessionId]: 'match' }));
     const generation = searchGeneration.current;
     const sequence = (matchRequestSeq.current[sessionId] ?? 0) + 1;
@@ -315,10 +360,16 @@ export default function TrashDialog({ open, admin, mobile = false, onClose, onCh
       if (generation === searchGeneration.current && sequence === matchRequestSeq.current[sessionId]) setMatchViews((value) => ({ ...value, [sessionId]: { ...response, offset: targetOffset } }));
     } catch (cause) {
       if (generation === searchGeneration.current && sequence === matchRequestSeq.current[sessionId]) {
-        setViewMode((value) => { const next = { ...value }; delete next[sessionId]; return next; });
+        setViewMode((value) => { if (value[sessionId] !== 'match') return value; const next = { ...value }; delete next[sessionId]; return next; });
         setError(cause instanceof Error ? cause.message : '加载命中消息失败');
       }
     }
+  };
+
+  const toggleMatch = (sessionId: string) => {
+    featureAction('trash', 'preview', 'user_menu');
+    if (viewMode[sessionId] === 'match') closeSessionView(sessionId);
+    else void loadMatch(sessionId, 0);
   };
 
   const finishMutation = async (message: string, tone: 'success' | 'warning' = 'success') => {
@@ -444,18 +495,25 @@ export default function TrashDialog({ open, admin, mobile = false, onClose, onCh
         {loading ? <ListState kind="loading" title="正在读取回收站…" />
           : error && currentItems.length === 0 ? <ListState kind="error" title="回收站加载失败" detail={error} onRetry={() => void load(tab, offset[tab])} />
             : currentItems.length === 0 ? <ListState kind="empty" icon="✓" title={filterActive ? '没有符合条件的内容' : '这里是空的'} detail={filterActive ? <button type="button" className="trash-dialog__clear-filters" onClick={clearFilters}>清除筛选</button> : <>删除的{tab === 'projects' ? '项目' : '会话'}会出现在这里</>} /> : <div className="trash-dialog__list">
-          {tab === 'projects' ? projects.map((project) => <article key={project.id} className="trash-dialog__card">
-            <div className="trash-dialog__row">
-              <button type="button" onClick={() => void toggleProject(project)} aria-label={`${project.id in expanded ? '收起' : '展开'}项目 ${project.name}`} aria-expanded={project.id in expanded} className="trash-dialog__expand"><svg viewBox="0 0 14 14" aria-hidden="true" className={`trash-dialog__expand-icon${project.id in expanded ? ' trash-dialog__expand-icon--expanded' : ''}`}><path d="m5 3.5 3.5 3.5L5 10.5" /></svg></button>
-              <div className="trash-dialog__item">
-                <div className="trash-dialog__item-title">{highlight(project.name, appliedQuery.projects)}</div>
-                <TrashPeople creator={project.creator} deletedBy={project.deletedBy} />
-                <div className="trash-dialog__item-path">{highlight(project.path, appliedQuery.projects)}</div>
-                <div className="trash-dialog__item-meta">{project.sessionCount} 个会话</div>
+          {tab === 'projects' ? projects.map((project) => <TrashDisclosureCard
+            key={project.id}
+            title={highlight(project.name, appliedQuery.projects)}
+            expanded={project.id in expanded}
+            onToggle={() => projectPages.toggle(project)}
+            collapseLabel="收起会话列表"
+            renderHeader={(disclosure) => <>
+              <div className="trash-dialog__row">
+                <div className="trash-dialog__item">
+                  {disclosure}
+                  <TrashPeople creator={project.creator} deletedBy={project.deletedBy} />
+                  <div className="trash-dialog__item-path">{highlight(project.path, appliedQuery.projects)}</div>
+                  <div className="trash-dialog__item-meta">{project.sessionCount} 个会话</div>
+                </div>
+                <div className="trash-dialog__aside"><time className="trash-dialog__deleted-at" dateTime={new Date(project.deletedAt).toISOString()}>删除于 {formatTime(project.deletedAt)}</time><div className="trash-dialog__actions"><button type="button" onClick={() => setAction({ kind: 'restore-project', item: project })} className="trash-dialog__restore">恢复</button>{admin && <button type="button" disabled={impactLoadingId === project.id} onClick={() => void prepareDelete('project', project)} className="trash-dialog__delete">彻底删除</button>}</div></div>
               </div>
-              <div className="trash-dialog__aside"><time className="trash-dialog__deleted-at" dateTime={new Date(project.deletedAt).toISOString()}>删除于 {formatTime(project.deletedAt)}</time><div className="trash-dialog__actions"><button type="button" onClick={() => setAction({ kind: 'restore-project', item: project })} className="trash-dialog__restore">恢复</button>{admin && <button type="button" disabled={impactLoadingId === project.id} onClick={() => void prepareDelete('project', project)} className="trash-dialog__delete">彻底删除</button>}</div></div>
-            </div>
-            {project.matchSessionTitle && !(project.id in expanded) && <div className="trash-dialog__hit"><span>匹配会话：{highlight(project.matchSessionTitle, appliedQuery.projects)}</span>{project.matchSnippet && <span className="trash-dialog__hit-snippet">{highlight(project.matchSnippet, appliedQuery.projects)}</span>}{project.matchCount && <small>该会话 {project.matchCount} 条消息匹配</small>}</div>}
+              {project.matchSessionTitle && !(project.id in expanded) && <div className="trash-dialog__hit"><span>匹配会话：{highlight(project.matchSessionTitle, appliedQuery.projects)}</span>{project.matchSnippet && <span className="trash-dialog__hit-snippet">{highlight(project.matchSnippet, appliedQuery.projects)}</span>}{project.matchCount && <small>该会话 {project.matchCount} 条消息匹配</small>}</div>}
+            </>}
+          >
             {project.id in expanded && <div className="trash-dialog__sessions">
               {expanded[project.id] === undefined ? <div className="trash-dialog__muted">加载会话中…</div>
                 : expanded[project.id]?.length === 0 ? !projectPages.pages[project.id]?.error && <div className="trash-dialog__muted">项目中没有会话</div> : <>
@@ -481,19 +539,54 @@ export default function TrashDialog({ open, admin, mobile = false, onClose, onCh
                 {(projectPages.pages[project.id]?.error || projectPages.pages[project.id]?.loading || (projectPages.pages[project.id]?.nextOffset ?? 0) < (projectPages.pages[project.id]?.total ?? project.sessionCount)) && <button type="button" disabled={projectPages.pages[project.id]?.loading} onClick={() => {featureAction('trash','load_more','user_menu');void projectPages.loadMore(project.id);}}>{projectPages.pages[project.id]?.loading ? '加载中…' : projectPages.pages[project.id]?.error ? '重试' : '加载更多（10条）'}</button>}
               </div>}
             </div>}
-          </article>) : sessions.map((session) => <article key={session.id} className="trash-dialog__card">
-            <div className="trash-dialog__row">
-              <input type="checkbox" className="trash-dialog__checkbox" aria-label={`选择会话 ${session.title}`} checked={selectedIds.has(session.id)} disabled={batchBusy} onChange={() => toggleSession(session.id)} />
-              <div className="trash-dialog__item"><div className="trash-dialog__item-title">{highlight(session.title, appliedQuery.sessions)}</div><div className="trash-dialog__item-meta">{highlight(session.projectName, appliedQuery.sessions)}</div><div className="trash-dialog__message-counts">{session.engine || '未知引擎'} · {formatMessageCounts(session.messageCount, session.assistantMessageCount)}</div><TrashPeople creator={session.creator} deletedBy={session.deletedBy} />{sessionIds(session)}</div>
-              <div className="trash-dialog__aside"><time className="trash-dialog__deleted-at" dateTime={new Date(session.deletedAt).toISOString()}>删除于 {formatTime(session.deletedAt)}</time><div className="trash-dialog__actions"><button type="button" disabled={batchBusy} onClick={() => setAction({ kind: 'restore-session', item: session })} className="trash-dialog__restore">恢复</button>{admin && <button type="button" disabled={impactLoadingId === session.id || batchBusy} onClick={() => void prepareDelete('session', session)} className="trash-dialog__delete">彻底删除</button>}</div></div>
-            </div>
-            {session.matchSnippet && <div className="trash-dialog__hit"><span>匹配消息</span><span className="trash-dialog__hit-snippet">“{highlight(session.matchSnippet, appliedQuery.sessions)}”</span>{session.matchCount && <small>共 {session.matchCount} 条消息匹配</small>}</div>}
-            <div className="trash-dialog__secondary-actions"><button type="button" aria-expanded={viewMode[session.id] === 'preview'} className={`trash-dialog__preview-toggle${viewMode[session.id] === 'preview' ? ' trash-dialog__preview-toggle--active' : ''}`} onClick={() => void togglePreview(session.id)}>预览</button>{session.matchMessageId && <button type="button" aria-expanded={viewMode[session.id] === 'match'} className={`trash-dialog__preview-toggle${viewMode[session.id] === 'match' ? ' trash-dialog__preview-toggle--active' : ''}`} onClick={() => void viewMatch(session.id)}>查看命中</button>}</div>
-            {viewMode[session.id] && <div className="trash-dialog__preview">
-              <div className="trash-dialog__preview-heading">{viewMode[session.id] === 'match' ? `命中消息 ${matchViews[session.id] ? matchViews[session.id].offset + 1 : 1} / ${matchViews[session.id]?.total ?? session.matchCount ?? 1}` : '最近消息预览'}</div>
-              {viewMode[session.id] === 'match' ? matchViews[session.id] === undefined ? <div className="trash-dialog__muted">加载命中消息中…</div> : <>{previewMessages(matchViews[session.id].items, appliedQuery.sessions)}<div className="trash-dialog__match-pagination"><button type="button" disabled={matchViews[session.id].offset <= 0} onClick={() => void viewMatch(session.id, matchViews[session.id].offset - 1)}>上一处</button><button type="button" disabled={matchViews[session.id].offset + 1 >= matchViews[session.id].total} onClick={() => void viewMatch(session.id, matchViews[session.id].offset + 1)}>下一处</button></div></> : previews[session.id] === undefined ? <div className="trash-dialog__muted">加载消息中…</div> : previews[session.id]?.length ? previewMessages(previews[session.id] ?? []) : <div className="trash-dialog__muted">没有可预览的消息</div>}
-            </div>}
-          </article>)}
+          </TrashDisclosureCard>) : sessions.map((session) => {
+            const mode = viewMode[session.id];
+            const match = matchViews[session.id];
+            const preview = previews[session.id];
+            return <TrashDisclosureCard
+              key={session.id}
+              title={highlight(session.title, appliedQuery.sessions)}
+              expanded={Boolean(mode)}
+              onToggle={() => togglePreview(session.id)}
+              collapseLabel="收起预览"
+              renderHeader={(disclosure) => <>
+              <div className="trash-dialog__row">
+                <input type="checkbox" className="trash-dialog__checkbox" aria-label={`选择会话 ${session.title}`} checked={selectedIds.has(session.id)} disabled={batchBusy} onChange={() => toggleSession(session.id)} />
+                <div className="trash-dialog__item">
+                  {disclosure}
+                  <div className="trash-dialog__item-meta">{highlight(session.projectName, appliedQuery.sessions)}</div>
+                  <div className="trash-dialog__message-counts">{session.engine || '未知引擎'} · {formatMessageCounts(session.messageCount, session.assistantMessageCount)}</div>
+                  <TrashPeople creator={session.creator} deletedBy={session.deletedBy} />
+                  {sessionIds(session)}
+                </div>
+                <div className="trash-dialog__aside"><time className="trash-dialog__deleted-at" dateTime={new Date(session.deletedAt).toISOString()}>删除于 {formatTime(session.deletedAt)}</time><div className="trash-dialog__actions"><button type="button" disabled={batchBusy} onClick={() => setAction({ kind: 'restore-session', item: session })} className="trash-dialog__restore">恢复</button>{admin && <button type="button" disabled={impactLoadingId === session.id || batchBusy} onClick={() => void prepareDelete('session', session)} className="trash-dialog__delete">彻底删除</button>}</div></div>
+              </div>
+              {session.matchSnippet && <div className="trash-dialog__hit"><span>匹配消息</span><span className="trash-dialog__hit-snippet">“{highlight(session.matchSnippet, appliedQuery.sessions)}”</span>{session.matchCount && <small>共 {session.matchCount} 条消息匹配</small>}</div>}
+              </>}
+            >
+              {session.matchMessageId && <div className="trash-dialog__secondary-actions">
+                <button type="button" aria-expanded={mode === 'match'} className={`trash-dialog__match-toggle${mode === 'match' ? ' trash-dialog__match-toggle--active' : ''}`} onClick={() => toggleMatch(session.id)}>
+                  {mode === 'match' ? '收起命中' : '查看命中'}
+                </button>
+              </div>}
+              {mode === 'match' && <div className="trash-dialog__preview">
+                <div className="trash-dialog__preview-heading">命中消息 {(match?.offset ?? 0) + 1} / {match?.total ?? session.matchCount ?? 1}</div>
+                {match ? <>
+                  {previewMessages(match.items, appliedQuery.sessions)}
+                  <div className="trash-dialog__match-pagination">
+                    <button type="button" disabled={match.offset <= 0} onClick={() => void loadMatch(session.id, match.offset - 1)}>上一处</button>
+                    <button type="button" disabled={match.offset + 1 >= match.total} onClick={() => void loadMatch(session.id, match.offset + 1)}>下一处</button>
+                  </div>
+                </> : <div className="trash-dialog__muted">加载命中消息中…</div>}
+              </div>}
+              {mode === 'preview' && <div className="trash-dialog__preview">
+                <div className="trash-dialog__preview-heading">最近消息预览</div>
+                {typeof preview === 'string' ? <ListState kind="error" title="加载消息预览失败" detail={preview} onRetry={() => void loadPreview(session.id)} />
+                  : preview === undefined ? <div className="trash-dialog__muted">加载消息中…</div>
+                    : preview.length ? previewMessages(preview) : <div className="trash-dialog__muted">没有可预览的消息</div>}
+              </div>}
+            </TrashDisclosureCard>;
+          })}
         </div>}
     </PanelShell>
     <ConfirmDialog open={action !== null || batchAction !== null} eyebrow={danger ? '不可撤销' : '恢复确认'} title={batchAction ? `${danger ? '彻底删除' : '恢复'}所选 ${batchAction.items.length} 个会话？` : danger ? `彻底删除${action?.kind === 'delete-project' ? '项目' : '会话'}？` : `恢复${action?.kind === 'restore-project' ? '项目' : '会话'}？`} tone={danger ? 'danger' : 'neutral'} description={confirmationDescription} subject={batchAction ? { label: '所选会话', value: <ul className="trash-dialog__batch-subjects">{batchAction.items.map((item) => <li key={item.id}>{item.title}<TrashPeople creator={item.creator} deletedBy={item.deletedBy} /></li>)}</ul> } : action ? { label: action.kind.endsWith('project') ? '项目' : '会话', value: actionName } : undefined} impacts={actionImpact ? [`删除 ${actionImpact.messageCount} 条消息（助手 ${actionImpact.assistantMessageCount ?? '—'} 条）与 ${actionImpact.shareCount} 条分享`, `删除 ${actionImpact.attachmentCount} 个 Relay 托管附件，预计释放 ${formatBytes(actionImpact.releasableBytes)}`, '用户源文件、项目目录和 Codex JSONL 不会删除'] : []} notice={danger ? { tone: 'danger', title: '恢复会话可能受影响', description: '相关分享与 Relay 托管附件也会删除，后续无法依靠这些数据完整恢复。' } : undefined} confirmLabel={danger ? '彻底删除' : '恢复'} confirmDisabled={action?.kind === 'delete-project' && confirmationName !== action.item.name} onCancel={() => {featureAction('trash','cancel','user_menu'); setAction(null); setBatchAction(null); setConfirmationName(''); setError(''); }} onConfirm={batchAction ? confirmBatch : confirmAction} />

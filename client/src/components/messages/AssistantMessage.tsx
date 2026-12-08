@@ -453,7 +453,7 @@ function AssistantMessage({ historicalRecords, historicalRecordCount, sessionId,
   const [showSource, setShowSource] = useState(false);
   const [detailsStatus, setDetailsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const contentRef = useRef<HTMLDivElement>(null);
-  const openFilePreview = useFilePreview();
+  const openFilePreview = useFilePreview(projectPath, { reuseOpenTab: true });
 
   const handleCopy = useCallback(() => {
     const report=localAction('message','copy','message');

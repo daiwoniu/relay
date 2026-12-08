@@ -80,6 +80,7 @@ parentPort!.on('message', (request: { protocolVersion: number; requestId: string
         case 'readSessionReadReceipt': value = store.readSessionReadReceipt(request.input); break;
         case 'readNotificationPreferences': value = store.readNotificationPreferences(request.input); break;
         case 'readPreviewPreferences': value = store.readPreviewPreferences(request.input); break;
+        case 'readTemporaryNotes': value = store.readTemporaryNotes(request.input); break;
         case 'readProjectConversationDefaults': value = store.readProjectConversationDefaults(request.input); break;
         case 'readThemeSettings': value = store.readThemeSettings(request.input); break;
         case 'readToolsSettings': value = store.readToolsSettings(request.input); break;
@@ -94,6 +95,7 @@ parentPort!.on('message', (request: { protocolVersion: number; requestId: string
         case 'prepareMessageRead': value = store.prepareMessageRead(request.input); break;
         case 'readMessagePage': value = store.completeMessageRead({ type: request.type, ...request.input }); break;
         case 'readMessageDetails': value = store.readMessageDetails(request.input); break;
+        case 'readSessionFileChanges': value = store.readSessionFileChanges(request.input); break;
         case 'readMessagesOffset': value = store.completeMessageRead({ type: request.type, ...request.input }); break;
         case 'searchSessions': value = store.searchSessions(request.input); break;
         case 'searchSessionMessages': value = store.searchSessionMessages(request.input); break;

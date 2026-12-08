@@ -7,11 +7,13 @@ import { Worker } from 'node:worker_threads';
 import type { FileAccessGrants } from '../file-access.js';
 import type { CoreStoragePort,StoragePrincipal } from '../storage/contracts.js';
 import { parseStoragePrincipal,StorageContractError,canonicalJson } from '../storage/command-boundary.js';
+import { isPathInsideRoots } from '../routes/filesystem-core.js';
+import { assertOutsidePrivateUploadPaths, sameFileSnapshot, verifyLocalFileLinks, type FileSnapshot } from './file-preview-policy.js';
 
 type Principal=Extract<StoragePrincipal,{kind:'user'}>;
 const reads=new Set(['/metadata','/git-diff','/read','/preview-pdf-source','/preview-spreadsheet-sheet','/preview-image-source']);
 const gets=new Set([...reads,'/browse','/browse-files']),posts=new Set(['/directories','/authorize-file','/authorize-host-files','/revoke-file']);
-type Proof={path:string;realPath:string;dev:number;ino:number;size:number;mtimeMs:number;ctimeMs:number};
+type Proof=FileSnapshot & {path:string;realPath:string};
 /** Bounded physical IO ownership: an HTTP timeout never releases a still-running file operation's slot. */
 export class StoredFilesystem{
   private closed=false;private readonly active=new Set<Promise<unknown>>();
@@ -43,12 +45,19 @@ export class StoredFilesystem{
     const user=await access(),beforeRoots=await roots();let proof:Proof|null=null,allowedPath:string|null=null;
     if(reads.has(url.pathname)){
       const supplied=url.searchParams.get('path');if(!supplied||!path.isAbsolute(supplied))throw new StorageContractError('INVALID_ARGUMENT');
-      const realPath=await fs.realpath(supplied),stat=await fs.lstat(realPath);
-      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw new StorageContractError('CONFLICT');
-      // Private recovery journals never become public previews, even with a host grant.
-      for(const value of [supplied,realPath]){const parts=value.toLowerCase().split(/[\\/]/);if(parts.some((part,index)=>part==='.relay_upload'&&['.incoming','.promotions','.quarantine','.trash-quarantine','.cleanup'].includes(parts[index+1]??'')))throw new StorageContractError('FORBIDDEN');}
-      proof={path:supplied,realPath,dev:stat.dev,ino:stat.ino,size:stat.size,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs};
+      const realPath=await fs.realpath(supplied),stat=await fs.lstat(realPath,{bigint:true});
+      if(!stat.isFile()||stat.isSymbolicLink())throw new StorageContractError('CONFLICT');
+      assertOutsidePrivateUploadPaths(supplied, realPath);
       if(this.options.grants.allows(realPath,url.searchParams.get('accessToken')??undefined,principal.userId))allowedPath=realPath;
+      await verifyLocalFileLinks(realPath, stat, async directory => {
+        const resolvedRoots = await Promise.all(beforeRoots.map(root => fs.realpath(root.path).catch(() => null)));
+        const projectRoots = resolvedRoots.filter(root => root !== null);
+        if (isPathInsideRoots(directory, projectRoots)) return true;
+        if (!allowedPath && !isPathInsideRoots(realPath, projectRoots)) throw new StorageContractError('FORBIDDEN');
+        return false;
+      });
+      const {dev,ino,size,mtimeNs,ctimeNs,nlink}=stat;
+      proof={path:supplied,realPath,dev,ino,size,mtimeNs,ctimeNs,nlink};
     }
     await this.options.assertExclusiveWriter();if(!current())throw new StorageContractError('NOT_SUBMITTED');
     const preferences=['/read','/preview-pdf-source','/preview-spreadsheet-sheet'].includes(url.pathname)?effectivePreviewPreferences(await this.options.port.readPreviewPreferences({principal}),user.role==='admin'):undefined;
@@ -60,7 +69,7 @@ export class StoredFilesystem{
     const localPdf = localPreview && url.pathname === '/preview-pdf-source' && new Headers(result?.headers).get('Content-Type') === 'application/pdf';
     if(!result?.ok||!(result.body instanceof ArrayBuffer)||(!localPdf&&result.body.byteLength>32*1024*1024))throw new StorageContractError('CONFLICT');
     await access();if(canonicalJson(await roots())!==canonicalJson(beforeRoots))throw new StorageContractError('CONFLICT');
-    if(proof){const realPath=await fs.realpath(proof.path),stat=await fs.lstat(realPath);if(realPath!==proof.realPath||stat.dev!==proof.dev||stat.ino!==proof.ino||stat.size!==proof.size||stat.mtimeMs!==proof.mtimeMs||stat.ctimeMs!==proof.ctimeMs||!stat.isFile()||stat.nlink!==1)throw new StorageContractError('CONFLICT');}
+    if(proof){const realPath=await fs.realpath(proof.path),stat=await fs.lstat(realPath,{bigint:true});if(realPath!==proof.realPath||!stat.isFile()||!sameFileSnapshot(proof,stat))throw new StorageContractError('CONFLICT');}
     if(allowedPath&&!this.options.grants.allows(allowedPath,url.searchParams.get('accessToken')??undefined,principal.userId))throw new StorageContractError('FORBIDDEN');
     if(!current())throw new StorageContractError('NOT_SUBMITTED');
     let output:BodyInit=new Uint8Array(result.body);

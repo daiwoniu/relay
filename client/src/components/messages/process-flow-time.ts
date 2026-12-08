@@ -1,14 +1,11 @@
 import type { FlowNode } from './process-flow-model';
-import { formatClockTime, formatDateTime } from '../../utils/date-display.ts';
+import { formatContextualDateTime, formatDateTime } from '../../utils/date-display.ts';
 
 const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
 export function formatFlowTime(value: unknown, now = Date.now(), precise = false): string {
   if (!validTime(value)) return '时间未记录';
-  const date = new Date(value), today = new Date(now);
-  const sameYear = date.getFullYear() === today.getFullYear();
-  const sameDay = sameYear && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
-  return sameDay && !precise ? formatClockTime(date, { seconds: true })
-    : formatDateTime(date, { short: sameYear && !precise, seconds: true, milliseconds: precise });
+  return precise ? formatDateTime(value, { milliseconds: true })
+    : formatContextualDateTime(value, { seconds: true }, now);
 }
 
 export function getFlowTimes(node: FlowNode) {

@@ -9,6 +9,7 @@ export function createSessionMenuItems({
   capabilities,
   onPin,
   onDetails,
+  onFileChanges,
   onRename,
   renameLabel = '重命名',
   onCopyId,
@@ -23,6 +24,7 @@ export function createSessionMenuItems({
   capabilities?: EngineCapabilitiesDto;
   onPin?: () => void;
   onDetails?: () => void;
+  onFileChanges?: () => void;
   onRename: () => void;
   renameLabel?: string;
   onCopyId: () => void | Promise<void>;
@@ -47,6 +49,7 @@ export function createSessionMenuItems({
       icon: <MenuIcon type="info" />,
       onSelect: onDetails,
     }] : []),
+    ...(onFileChanges ? [{ id: 'session-file-changes', label: '本会话改动', onSelect: onFileChanges }] : []),
     {
       id: 'rename',
       label: renameLabel,

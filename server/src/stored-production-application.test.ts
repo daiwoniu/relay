@@ -7,6 +7,8 @@ import { StorageWorkerClient } from './storage/worker-client.js';
 import os from 'node:os';
 import { initializeLocalStorage } from './storage/local-storage-initializer.js';
 import { StoreOwner } from './storage/store-owner.js';
+import { hashSessionToken } from './auth/session.js';
+import { TEMPORARY_NOTES_SCHEMA_SQL } from './storage/temporary-notes-contract.js';
 
 test('complete production application prepares with real file workers and closes without starting providers or news', async () => {
   process.env.RELAY_ACCESS_TOKEN = 'synthetic-production-application';
@@ -51,7 +53,9 @@ test('production restart releases an inherited service fence and drains engines 
   const f=fixture();let app:Awaited<ReturnType<typeof prepareStoredProductionApplication>>|undefined;
   try{
     const seed=await StorageWorkerClient.open({filename:f.filename,storeId:'store',generation:1,initialize:true});await seed.close();
+    f.mutate(TEMPORARY_NOTES_SCHEMA_SQL);
     f.mutate(`DELETE FROM engine_resource_leases;UPDATE sessions SET active_attempt_id=NULL,status='idle';
+      INSERT INTO auth_sessions(token_hash,user_id,expires_at) VALUES('${hashSessionToken('production-test-notes')}','owner',${Date.now()+600000});
       INSERT INTO engine_concurrency_settings(resource_key,engine_id,max_active_turns,updated_by_user_id,updated_at) VALUES('codex:default','codex',5,'owner',1);
       INSERT INTO _relay_maintenance_fence(singleton,fence_id,engine_id,acquired_at) VALUES(1,'managed:11111111-1111-4111-8111-111111111111',NULL,1)`);
     app=await prepareStoredProductionApplication({root:f.directory,storage:{filename:f.filename,storeId:'store',generation:2,defaultConcurrency:{'codebuddy:default':2}},
@@ -61,6 +65,11 @@ test('production restart releases an inherited service fence and drains engines 
     app.services.recover=async()=>{};app.services.resume=async()=>{};
     assert.equal(f.scalar('SELECT count(*) FROM _relay_maintenance_fence'),1);
     await app.activate();assert.equal(app.host.status,'ready');assert.equal((await app.app.request('/api/health')).status,200);
+    const notes = await app.app.request('/api/auth/temporary-notes', { headers: {
+      'x-relay-token': 'synthetic-production-application', cookie: 'relay_session=production-test-notes',
+    } });
+    assert.equal(notes.status, 200, await notes.clone().text());
+    assert.deepEqual(await notes.json(), { accountId: 'owner', notes: [] });
     assert.equal(f.scalar('SELECT count(*) FROM _relay_maintenance_fence'),0);
     for(const key of ['codex:default','codebuddy:default','opencode:default','zcode:default']){
       assert.deepEqual(await app.host.port.readSchedulerState({principal:{kind:'system',purpose:'scheduler'},resourceKey:key}),{cooldownUntil:null,probeAttemptId:null});

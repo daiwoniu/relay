@@ -51,8 +51,72 @@ test('current auth expiry, owner change, deletion fence or payload replacement a
   }finally{await p.cleanup();}}
 });
 
-test('private upload recovery metadata and hard-linked files cannot be downloaded',async()=>{
-  const p=await prepared();try{for(const name of ['.incoming','.cleanup','.trash-quarantine']){const directory=path.join(p.root,'.relay_upload',name,randomUUID());await fs.mkdir(directory,{recursive:true});const privateFile=path.join(directory,'request.json');await fs.writeFile(privateFile,'private');const token=p.grants.grant(privateFile,user);await assert.rejects(p.make().open(principal,{path:privateFile,accessToken:token}),{code:'FORBIDDEN'});}await fs.link(p.filename,path.join(p.root,'alias.txt'));await assert.rejects(p.make().open(principal,{path:p.filename}),{code:'CONFLICT'});}finally{await p.cleanup();}
+test('private upload recovery metadata stays hidden from preview and download even with a grant', async () => {
+  const p = await prepared();
+  const filesystem = new StoredFilesystem({ port: p.port, grants: p.grants, assertExclusiveWriter: async () => {} });
+  const service = p.make();
+  try {
+    for (const name of ['.incoming', '.cleanup', '.trash-quarantine']) {
+      const directory = path.join(p.root, '.relay_upload', name, randomUUID());
+      await fs.mkdir(directory, { recursive: true });
+      const privateFile = path.join(directory, 'request.json');
+      await fs.writeFile(privateFile, 'private');
+      const token = p.grants.grant(privateFile, user);
+      const query = new URLSearchParams({ path: privateFile, accessToken: token });
+      await assert.rejects(filesystem.request(principal, `/metadata?${query}`, 'GET'), { code: 'FORBIDDEN' });
+      await assert.rejects(service.open(principal, { path: privateFile, accessToken: token }), { code: 'FORBIDDEN' });
+    }
+  } finally {
+    await filesystem.close();
+    await p.cleanup();
+  }
+});
+
+test('preview metadata and download accept all aliases in the authorized directory and explain unverified links', async () => {
+  const p = await prepared();
+  const outside = path.join(os.tmpdir(), `relay-download-alias-${randomUUID()}.txt`);
+  const filesystem = new StoredFilesystem({ port: p.port, grants: p.grants, assertExclusiveWriter: async () => {} });
+  try {
+    const service = p.make();
+    const app = new Hono()
+      .route('/api/fs', createStoredFileDownloadsRouter({ port: p.port, service }))
+      .route('/api/fs', createStoredFilesystemRouter({ port: p.port, service: filesystem }));
+    const headers = { cookie: 'relay_session=synthetic-download-owner', 'x-relay-client-address': '192.168.1.8' };
+    const env = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
+    const request = (route: string, accessToken?: string, filename = p.filename) => {
+      const query = new URLSearchParams({ path: filename });
+      if (accessToken) query.set('accessToken', accessToken);
+      return app.request(`http://192.168.1.2/api/fs/${route}?${query}`, { headers }, env);
+    };
+    const alias = path.join(p.root, 'alias.txt');
+    await fs.link(p.filename, alias);
+    const routes = ['download', 'preview-source'];
+    const token = p.grants.grant(p.filename, user);
+    for (const accessToken of [undefined, token]) {
+      assert.equal((await request('metadata', accessToken)).status, 200);
+      for (const route of routes) assert.equal(await (await request(route, accessToken)).text(), 'hello');
+    }
+    const granted = await service.open(principal, { path: p.filename, accessToken: token });
+    p.grants.revoke(token, user);
+    await assert.rejects(new Response(granted.stream).text(), { code: 'FORBIDDEN' });
+    const active = await service.open(principal, { path: p.filename });
+
+    await fs.rename(alias, outside);
+    await assert.rejects(new Response(active.stream).text(), { code: 'CONFLICT' });
+    const outsideToken = p.grants.grant(outside, user);
+    for (const route of ['metadata', ...routes]) {
+      for (const response of [await request(route), await request(route, outsideToken, outside)]) {
+        assert.equal(response.status, 409);
+        const body = await response.json();
+        assert.equal(body.code, 'CONFLICT');
+        assert.match(body.error, /硬链接.*普通复制/);
+      }
+    }
+  } finally {
+    await filesystem.close();
+    await p.cleanup();
+    await fs.rm(outside, { force: true });
+  }
 });
 
 test('idle streams are bounded, cancellation releases admission and close drains without requiring a reader',async()=>{

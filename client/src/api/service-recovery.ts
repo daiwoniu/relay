@@ -1,5 +1,5 @@
 import { jsonBody, requestJson } from './client.ts';
-import type { MaintenanceOutputSnapshotDto } from '../generated/relay-contracts.ts';
+import type { BackendRestartImpactDto, MaintenanceOutputSnapshotDto } from '../generated/relay-contracts.ts';
 
 export type ServiceRecoveryAction = 'auto' | 'restart_backend' | 'restart_frontend' | 'restart_relay' | 'repair_environment';
 export type ServiceRecoveryTarget = 'backend' | 'frontend' | 'relay' | 'setup';
@@ -17,6 +17,7 @@ export interface RecoveryCapabilities {
   canRestartFrontend: boolean;
   canRepairEnvironment: boolean;
   activeTaskCount: number;
+  backendRestartImpact?: BackendRestartImpactDto[];
   operationInProgress: boolean;
   backendRetryAfterMs: number;
   frontendRetryAfterMs: number;
@@ -60,6 +61,7 @@ export async function getRecoveryCapabilities(signal?: AbortSignal): Promise<Rec
     canRestartFrontend: value.canRestartFrontend === true,
     canRepairEnvironment: value.canRepairEnvironment === true,
     activeTaskCount: Number(value.activeTaskCount || 0),
+    backendRestartImpact: Array.isArray(value.backendRestartImpact) ? value.backendRestartImpact : undefined,
     operationInProgress: value.operationInProgress === true,
     backendRetryAfterMs: Number(value.backendRetryAfterMs || 0),
     frontendRetryAfterMs: Number(value.frontendRetryAfterMs || 0),

@@ -50,3 +50,16 @@ export function formatClockTime(value: DisplayDateValue, options: DateDisplayOpt
   const parsed = parts(value, options.timeZone);
   return parsed ? clockText(parsed.fields, options, parsed.milliseconds) : options.fallback ?? '未记录';
 }
+
+/** 当天只显示时间，同年加月日，跨年显示完整日期。 */
+export function formatContextualDateTime(value: DisplayDateValue, options: DateDisplayOptions = {}, now = Date.now()): string {
+  const parsed = parts(value, options.timeZone);
+  if (!parsed) return options.fallback ?? '未记录';
+  const current = parts(now, options.timeZone)?.fields;
+  const { fields, milliseconds } = parsed;
+  const sameYear = fields.year === current?.year;
+  const time = clockText(fields, options, milliseconds);
+  return sameYear && fields.month === current?.month && fields.day === current?.day
+    ? time
+    : `${dayText(fields, sameYear)} ${time}`;
+}

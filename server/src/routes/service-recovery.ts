@@ -63,6 +63,7 @@ export function createServiceRecoveryRouter(dependencies: ServiceRecoveryRouterD
   router.get('/recovery-capabilities', async (c) => {
     const user = await authenticate(c.req.header('cookie'));
     if (!user) return c.json(presentApiError('请先登录', { code: 'AUTH_REQUIRED' }), 401);
+    c.header('Cache-Control', 'private, no-store');
     return c.json(await dependencies.service.getCapabilities(user));
   });
 

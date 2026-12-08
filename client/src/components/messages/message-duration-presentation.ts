@@ -1,4 +1,4 @@
-import { formatClockTime, formatDateTime } from '../../utils/date-display.ts';
+import { formatContextualDateTime } from '../../utils/date-display.ts';
 
 export function formatDuration(ms?: number | null): string | null {
   if (!ms || ms < 0) return null;
@@ -11,12 +11,7 @@ export function formatDuration(ms?: number | null): string | null {
 
 /** 当天显示 HH:mm，同年显示 MM-DD HH:mm，跨年保留完整日期。 */
 export function formatCompletionTime(timestamp: number, nowTimestamp = Date.now()): string {
-  const date = new Date(timestamp);
-  const now = new Date(nowTimestamp);
-  const isToday = date.getFullYear() === now.getFullYear()
-    && date.getMonth() === now.getMonth()
-    && date.getDate() === now.getDate();
-  return isToday ? formatClockTime(date) : formatDateTime(date, { short: date.getFullYear() === now.getFullYear() });
+  return formatContextualDateTime(timestamp, {}, nowTimestamp);
 }
 
 export function getRunningDurationPresentation(statusLabel: string, elapsedMs?: number | null): string | null {

@@ -17,10 +17,11 @@ export function getChangedFilesTitle(files: readonly Pick<ChangedFileDto, 'chang
 
 export function splitChangedFilePath(filePath: string): { name: string; directory: string } {
   const normalized = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-  const parts = normalized.split('/').filter(Boolean);
+  const separator = normalized.lastIndexOf('/');
+  const directory = normalized.slice(0, separator);
   return {
-    name: parts.pop() || normalized,
-    directory: parts.join('/'),
+    name: normalized.slice(separator + 1) || normalized,
+    directory: separator < 0 ? '' : separator === 0 || /^[a-z]:$/i.test(directory) ? `${directory}/` : directory,
   };
 }
 

@@ -148,6 +148,7 @@ const actionLabels: Readonly<Record<string,string>> = {
   cancel_scripts:'取消启用脚本',enable_scripts:'启用脚本',select_sheet:'切换工作表',browse_archive:'浏览压缩目录',
   search_archive:'搜索压缩目录',play:'播放',pause:'暂停',ended:'播放结束',copy_path:'复制路径',download:'下载',
   open_external:'在外部打开',open_snapshot:'查看资讯快照',load:'加载',media_error:'媒体失败',configure:'配置',revoke:'撤销',copy_link:'复制链接',
+  open_session_changes:'打开会话改动',close_session_changes:'收起会话改动',load_session_changes:'读取会话改动',sort_session_changes:'调整会话改动排序',
   export_html:'导出HTML',load_public:'加载公开分享',delete_permanently:'永久删除',section:'切换分类',preview_theme:'预览主题',
   discard:'放弃更改',sound_preview:'试听',save:'保存',upload_asset:'上传素材',delete_asset:'删除素材',open_session:'进入会话',
   link_session:'关联会话',unlink_session:'解绑会话',reset_quota:'重置额度',select_day:'选择日期',change_month:'切换月份',
@@ -228,7 +229,7 @@ action('composer',['apply_model_draft'],['engine']);
 view('attachments'); action('attachments',['select','cancel'],['fileKind','sizeBucket','countBucket']);
 action('attachments',['remove_local']);
 remote('attachments',['upload','remove','authorize','create_directory'],['fileKind','sizeBucket','countBucket']);
-view('notes'); action('notes',['create','edit_commit','activate','insert','delete','limit_reached']);
+view('notes'); action('notes',['create','edit_commit','activate','insert','delete','limit_reached','import']);
 local('notes',['copy']);
 action('message',[
   'source','rendered','select','cancel_selection','search','search_result','load_history',
@@ -242,6 +243,8 @@ view('file_preview',['fileKind']); action('file_preview',[
   'cancel_scripts','enable_scripts','select_sheet','browse_archive','search_archive','play','pause',
 ],['fileKind','mode']);
 action('file_preview',['open_external']);
+action('file_preview',['open_session_changes','close_session_changes','sort_session_changes']);
+local('file_preview',['load_session_changes']);
 register('file_preview','feature_action',['ended'],'client','none',['fileKind'],false,'system');
 local('file_preview',['copy_path','download'],['fileKind','sizeBucket']);
 remote('file_preview',['authorize'],['fileKind']);

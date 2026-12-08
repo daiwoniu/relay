@@ -15,6 +15,12 @@ export const SessionStatusSchema = z.enum([
 ]);
 
 export const EngineIdSchema = z.enum(['codex', 'codebuddy', 'opencode', 'zcode', 'doubao']);
+export const BackendRestartImpactDtoSchema = z.object({
+  engine: EngineIdSchema,
+  sessionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  behavior: z.enum(['resume', 'interrupt']),
+}).strict();
+export type BackendRestartImpactDto = z.infer<typeof BackendRestartImpactDtoSchema>;
 
 export const ProjectConversationPreferencesDtoSchema = z.object({
   engine: EngineIdSchema,
@@ -486,14 +492,24 @@ const ChangedFileDtoObjectSchema = z.object({
   external: z.literal(true).optional(),
 }).strict();
 
-export const ChangedFileDtoSchema = ChangedFileDtoObjectSchema.superRefine((value, context) => {
+function validateChangedFilePath(value: z.infer<typeof ChangedFileDtoObjectSchema>, context: z.RefinementCtx) {
   const valid = value.external === true
     ? ExternalChangedFilePathSchema.safeParse(value.path).success
     : value.external === undefined && ProjectChangedFilePathSchema.safeParse(value.path).success;
   if (!valid) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: '文件路径与作用域不一致' });
   }
-});
+}
+
+export const ChangedFileDtoSchema = ChangedFileDtoObjectSchema.superRefine(validateChangedFilePath);
+export const SessionChangedFileDtoSchema = ChangedFileDtoObjectSchema.extend({
+  changedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+}).superRefine(validateChangedFilePath);
+
+export const SessionFileChangesDtoSchema = z.object({
+  files: z.array(SessionChangedFileDtoSchema),
+  incomplete: z.boolean(),
+}).strict();
 
 export const HostFileAttachmentDtoSchema = z.object({
   id: z.string().uuid(),
@@ -1353,6 +1369,7 @@ export type ExecutionStage = z.infer<typeof ExecutionStageSchema>;
 export type MessageOutcome = z.infer<typeof MessageOutcomeSchema>;
 export type ChangedFileType = z.infer<typeof ChangedFileTypeSchema>;
 export type ChangedFileDto = z.infer<typeof ChangedFileDtoSchema>;
+export type SessionFileChangesDto = z.infer<typeof SessionFileChangesDtoSchema>;
 export type HostFileAttachmentDto = z.infer<typeof HostFileAttachmentDtoSchema>;
 export type AuthorizedHostFileAttachmentDto = z.infer<typeof AuthorizedHostFileAttachmentDtoSchema>;
 export type HostFileAttachmentSummaryDto = z.infer<typeof HostFileAttachmentSummaryDtoSchema>;

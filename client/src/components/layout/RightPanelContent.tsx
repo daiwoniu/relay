@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { featureAction } from '../../analytics/features';
 import remarkGfm from 'remark-gfm';
@@ -35,6 +35,12 @@ import {
   formatFileMetadataTime,
   getFileMetadataTypeLabel,
 } from './file-preview-metadata';
+
+const SESSION_LIST_MIN_WIDTH = 264;
+const SESSION_LIST_MAX_WIDTH = 520;
+const SESSION_LIST_DEFAULT_WIDTH = 280;
+const SESSION_LIST_DIVIDER_WIDTH = 8;
+const SESSION_LIST_PREVIEW_MIN_WIDTH = 330;
 
 const PREVIEW_ACTION_ICON_PATHS: Record<string, string> = {
   refresh: 'M13 6a5.2 5.2 0 10.2 3M13 2.5V6H9.5',
@@ -179,12 +185,23 @@ interface RightPanelContentProps {
   onDownload: (tab: RightPanelTab) => void;
   onCompressedPreview: (tab: RightPanelTab) => void;
   onPreviewView: (mode: FilePreviewView, previewLine?: RightPanelTab['previewLine']) => void;
+  sessionChanges?: {
+    id: string;
+    open: boolean;
+    compact: boolean;
+    count?: number;
+    incomplete?: boolean;
+    returnToList: boolean;
+    onToggle: () => void;
+    list: ReactNode;
+    buttonRef: RefObject<HTMLButtonElement | null>;
+  };
   onRefresh: (tab: RightPanelTab) => void;
   setMobileInfo: Dispatch<SetStateAction<MobileInfo>>;
 }
 
 export default function RightPanelContent({
-  settingsOpen = false, settingsPanel, onOpenSettings, onCloseSettings, updating = false,
+  settingsOpen = false, settingsPanel, onOpenSettings, onCloseSettings, updating = false, sessionChanges,
   tabs,
   activeTab,
   activeTabId,
@@ -228,6 +245,28 @@ export default function RightPanelContent({
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => setMoreMenu(null), [activeTabId, activeTab?.id, settingsOpen]);
   const hasTabs = tabs.length > 0;
+  const splitSessionList = !!sessionChanges?.open && !sessionChanges.compact;
+  const previewLayout = useRef<HTMLDivElement>(null);
+  const settingsSidebar = useRef<HTMLElement>(null);
+  const [preferredListWidth, setPreferredListWidth] = useState(SESSION_LIST_DEFAULT_WIDTH);
+  const [availableListWidth, setAvailableListWidth] = useState(SESSION_LIST_MAX_WIDTH);
+  const listWidth = Math.min(preferredListWidth, availableListWidth);
+  const listDrag = useRef<{ pointerId: number; startX: number; startWidth: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    const layout = previewLayout.current;
+    if (!splitSessionList || !layout) return;
+    const sidebar = settingsSidebar.current;
+    const measure = () => {
+      const space = layout.clientWidth - (sidebar?.offsetWidth ?? 0)
+        - SESSION_LIST_DIVIDER_WIDTH - SESSION_LIST_PREVIEW_MIN_WIDTH;
+      setAvailableListWidth(Math.max(SESSION_LIST_MIN_WIDTH, Math.min(SESSION_LIST_MAX_WIDTH, space)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(layout);
+    if (sidebar) observer.observe(sidebar);
+    return () => { observer.disconnect(); listDrag.current = null; };
+  }, [splitSessionList, settingsOpen]);
   const tabsScrollRef = useRef<HTMLDivElement>(null);
   const selectedTabRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -451,8 +490,30 @@ export default function RightPanelContent({
   return (
     <>
       <div className="workspace-preview-tabs">
-        <div ref={tabsScrollRef} className="workspace-preview-tabs__scroll scrollbar-thin" role="group" aria-label="已打开文件">
-          {!hasTabs && (
+        {sessionChanges && (
+          <div className="session-file-changes-tab" data-open={sessionChanges.open || undefined}>
+            <button type="button" ref={sessionChanges.buttonRef} className="session-file-changes-toggle"
+              aria-controls={sessionChanges.id} aria-expanded={sessionChanges.open} onClick={sessionChanges.onToggle}
+              data-file-preview-trigger>
+              {sessionChanges.compact && !sessionChanges.open && sessionChanges.returnToList && activeTab
+                ? <span aria-hidden="true">‹</span>
+                : <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5 4h8M5 8h8M5 12h8M2.5 4h.1m-.1 4h.1m-.1 4h.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>}
+              <span className="session-file-changes-toggle__label">{sessionChanges.compact && !sessionChanges.open && sessionChanges.returnToList && activeTab ? '返回改动清单' : '本会话改动'}</span>
+              {sessionChanges.count !== undefined && <span className="session-file-changes-toggle__count">{sessionChanges.count}</span>}
+            </button>
+            {sessionChanges.incomplete && (
+              <Tooltip asChild pinOnClick placement="bottom" content="部分改动可能未记录，清单可能不完整。">
+                <button type="button" className="session-file-changes-tab__notice" aria-label="会话改动记录说明"
+                  onClick={() => featureAction('file_preview', 'details', 'preview_toolbar')}>
+                  <MenuIcon type="info" size={15} />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        )}
+        <div ref={tabsScrollRef} className={`workspace-preview-tabs__scroll scrollbar-thin${sessionChanges?.open && sessionChanges.compact ? ' is-session-list' : ''}`}
+          inert={sessionChanges?.open && sessionChanges.compact} role="group" aria-label="已打开文件">
+          {!hasTabs && !sessionChanges && (
             <div className="flex items-center px-3 text-sm font-medium text-[var(--color-text-secondary)] select-none">文件预览</div>
           )}
           {tabs.map((tab) => (
@@ -538,9 +599,49 @@ export default function RightPanelContent({
         </div>
       </div>
 
-      <div className="preview-settings-layout">
-      {settingsOpen && !isMobile && <aside className="preview-settings-sidebar">{settingsPanel}</aside>}
-      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+      <div ref={previewLayout} className={`preview-settings-layout${sessionChanges?.open && sessionChanges.compact ? ' is-session-list' : ''}`}
+        style={splitSessionList ? { '--session-file-list-width': `${listWidth}px` } as CSSProperties : undefined}>
+      {sessionChanges?.list}
+      {splitSessionList && (
+        <div className="session-file-changes-divider" tabIndex={0} role="separator" aria-orientation="vertical"
+          aria-label="调整会话改动清单宽度" aria-controls={sessionChanges.id}
+          aria-valuemin={SESSION_LIST_MIN_WIDTH} aria-valuemax={availableListWidth} aria-valuenow={listWidth}
+          onPointerDown={event => {
+            if (event.button !== 0 || listDrag.current) return;
+            event.preventDefault();
+            event.currentTarget.focus({ preventScroll: true });
+            event.currentTarget.setPointerCapture(event.pointerId);
+            listDrag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: listWidth, width: listWidth };
+          }}
+          onPointerMove={event => {
+            const drag = listDrag.current;
+            if (drag?.pointerId !== event.pointerId) return;
+            const next = Math.max(SESSION_LIST_MIN_WIDTH, Math.min(availableListWidth, drag.startWidth + event.clientX - drag.startX));
+            if (next !== drag.width) {
+              drag.width = next;
+              setPreferredListWidth(next);
+            }
+          }}
+          onLostPointerCapture={event => {
+            const drag = listDrag.current;
+            if (drag?.pointerId !== event.pointerId) return;
+            listDrag.current = null;
+            if (drag.width !== drag.startWidth) featureAction('file_preview', 'resize', 'preview_content');
+          }}
+          onKeyDown={event => {
+            const widths: Record<string, number> = { ArrowLeft: listWidth - 10, ArrowRight: listWidth + 10,
+              Home: SESSION_LIST_MIN_WIDTH, End: availableListWidth };
+            if (!Object.prototype.hasOwnProperty.call(widths, event.key)) return;
+            event.preventDefault();
+            const next = Math.max(SESSION_LIST_MIN_WIDTH, Math.min(availableListWidth, widths[event.key]));
+            if (next !== listWidth) {
+              setPreferredListWidth(next);
+              featureAction('file_preview', 'resize', 'keyboard');
+            }
+          }} />
+      )}
+      {settingsOpen && !isMobile && <aside ref={settingsSidebar} className="preview-settings-sidebar">{settingsPanel}</aside>}
+      <div className="session-file-preview-content flex-1 min-w-0 flex flex-col overflow-hidden">
         {activeTab && (
             <div ref={contextRef} className="workspace-preview-context theme-region-section">
               <div className="workspace-preview-identity">
@@ -572,7 +673,9 @@ export default function RightPanelContent({
             </div>
         )}
         {!hasTabs ? (
-          <PreviewState title="还没有打开文件" description="在会话消息中点击文件链接，即可在这里预览内容。" />
+          <PreviewState title="还没有打开文件" description={sessionChanges
+            ? '从「本会话改动」选择文件，或在会话消息中点击文件链接。'
+            : '在会话消息中点击文件链接，即可在这里预览内容。'} />
         ) : !activeTab ? null : activeTab.loading ? (
           <div className="flex-1 min-h-0 overflow-auto">
             <PreviewState tone="loading" title="正在读取文件" description="文件准备好后会自动显示。" />

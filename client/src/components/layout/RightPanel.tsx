@@ -1,6 +1,6 @@
 import { usePreviewPreferences, getEffectivePreviewPreferences } from '../../stores/preview-preferences';
 import PreviewSettings from '../settings/PreviewSettings';
-import { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, type ReactNode } from 'react';
 import { localAction,featureAction } from '../../analytics/features';
 import { tracker } from '../../analytics/tracker';
 import type { RightPanelTab } from '../../stores/chat';
@@ -63,9 +63,21 @@ interface Props {
   onClose: () => void;
   onCloseTab: (tabId: string) => void;
   onSelectTab: (id: string) => void;
+  fileOpenVersion?: number;
+  sessionChanges?: {
+    id: string;
+    open: boolean;
+    count?: number;
+    incomplete?: boolean;
+    returnToList: boolean;
+    onToggle: () => void;
+    onHide: () => void;
+    list: ReactNode;
+  };
 }
 
-export default function RightPanel({ tabs, activeTabId, panelVisible, width, onClose, onCloseTab, onSelectTab }: Props) {
+export default function RightPanel({ tabs, activeTabId, panelVisible, width, onClose, onCloseTab, onSelectTab,
+  fileOpenVersion = 0, sessionChanges }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const preferencesRevision = usePreviewPreferences(s => s.revision);
   const preferencesLoaded = usePreviewPreferences(s => s.loaded);
@@ -132,6 +144,19 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   const wasOpen = useRef(isOpen);
   const effectiveWidth = isOpen ? (isMobile || isMaximized ? '100%' : `${width + (settingsOpen ? 290 : 0)}px`) : '0px';
   const activeTab = tabs.find((t) => t.id === activeTabId);
+  const compactChanges = isMobile || (!isMaximized && width < 720);
+  const changesTakeOver = compactChanges && sessionChanges?.open === true;
+  const processedFileOpenVersion = useRef(fileOpenVersion);
+  const changesButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (processedFileOpenVersion.current === fileOpenVersion) return;
+    processedFileOpenVersion.current = fileOpenVersion;
+    if (changesTakeOver) {
+      const focusWasInList = document.getElementById(sessionChanges.id)?.contains(document.activeElement);
+      sessionChanges.onHide();
+      if (focusWasInList) changesButton.current?.focus();
+    }
+  }, [changesTakeOver, fileOpenVersion, sessionChanges]);
   const downloadError = activeTab ? downloadStates[activeTab.id]?.error : undefined;
   const dismissDownloadFailure = useCallback(() => {
     if (!activeTabId) return;
@@ -142,7 +167,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   }, [activeTabId]);
   const isHtmlPreview = activeTab?.language === 'html' || activeTab?.language === 'htm';
   const { sandboxedHtmlDocument, images: htmlPreviewImages, pending: htmlPreviewImagesPending } =
-    useHtmlPreviewDocument(isOpen && isHtmlPreview ? activeTab : undefined);
+    useHtmlPreviewDocument(isOpen && !changesTakeOver && isHtmlPreview ? activeTab : undefined);
 
   useEffect(() => {
     panelWidthRef.current = width;
@@ -464,7 +489,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
           settingsPanel={settingsOpen ? <PreviewSettings surface="preview_toolbar" onClose={() => setSettingsOpen(false)} /> : undefined}
           updating={Boolean(activeTab && updatingTabs[activeTab.id])}
           tabs={tabs}
-          activeTab={isOpen ? activeTab : undefined}
+          activeTab={isOpen && !changesTakeOver ? activeTab : undefined}
           activeTabId={activeTabId}
           isMobile={isMobile}
           isMaximized={isMaximized}
@@ -481,6 +506,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
           htmlIframeRef={htmlIframeRef}
           htmlPreviewScrollRef={htmlPreviewScrollRef}
           requestSignal={activeTab ? filePreviewRequestManager.getSignal(activeTab.id) : undefined}
+          sessionChanges={sessionChanges && { ...sessionChanges, compact: compactChanges, buttonRef: changesButton }}
           onSelectTab={onSelectTab}
           onCloseTab={handleCloseTab}
           onHidePanel={hideRightPanel}

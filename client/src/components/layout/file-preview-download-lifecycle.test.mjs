@@ -40,7 +40,7 @@ function harness(t) {
     addEventListener(type, fn) { windowListeners.set(type, fn); },
     removeEventListener(type, fn) { if (windowListeners.get(type) === fn) windowListeners.delete(type); },
     matchMedia: () => ({ matches: false }), getComputedStyle: () => ({ getPropertyValue: () => '' }) };
-  globalThis.document = { documentElement: {}, body: { style: {}, appendChild() {} }, createElement: () => ({ click() { saved.push(this.download); }, remove() {} }) };
+  globalThis.document = { documentElement: {}, body: { style: {}, appendChild() {} }, getElementById: () => null, createElement: () => ({ click() { saved.push(this.download); }, remove() {} }) };
   globalThis.MutationObserver = class { observe() {} disconnect() {} };
   t.mock.method(URL, 'createObjectURL', () => 'blob:download');
   t.mock.method(URL, 'revokeObjectURL', () => {});
@@ -57,6 +57,7 @@ function harness(t) {
     useMemo(fn) { cursor++; return fn(); }, useCallback(fn) { cursor++; return fn; },
     useEffect(fn, deps) { const i = cursor++, old = slots[i]; if (!old || deps.some((dep, index) => dep !== old.deps[index])) { slots[i] = { deps, cleanup: old?.cleanup }; effects.push(() => { slots[i].cleanup?.(); slots[i].cleanup = fn(); }); } },
   };
+  hooks.useLayoutEffect = hooks.useEffect;
   const Content = () => null;
   const fixtures = {
     'fixture:store': { useChatStore }, 'fixture:ui': { __esModule: true, default: () => null },
@@ -76,11 +77,12 @@ function harness(t) {
     return null;
   };
   let latestTree;
-  const render = (panelVisible = true) => {
+  const render = (panelVisible = true, options = {}) => {
     cursor = 0;
     latestTree = compiled.exports.default({ tabs: store.rightPanelTabs, activeTabId: store.rightPanelTabs[0]?.id ?? null,
       panelVisible, width: 500, onClose() {}, onSelectTab() {},
       onCloseTab(id) { store.rightPanelTabs = store.rightPanelTabs.filter(item => item.id !== id); requests.dispose(id); },
+      ...options,
     });
     for (const effect of effects.splice(0)) effect();
     return find(latestTree, node => node.props?.tabs === store.rightPanelTabs && typeof node.props?.onDownload === 'function');
@@ -96,6 +98,26 @@ function harness(t) {
   const dialog = () => find(latestTree, node => node.props?.title === '文件下载失败' && node.props?.confirmLabel === '知道了');
   return { tab, requests, pending, saved, render, settle, dialog, store, preferences, escape: () => windowListeners.get('keydown')?.({ key: 'Escape' }) };
 }
+
+test('会话清单在宽面板保留，窄面板直接打开文件或重选同一标签时回到预览', t => {
+  const h = harness(t);
+  let hidden = 0;
+  const sessionChanges = { id: 'changes', open: true, onHide: () => { hidden++; }, onToggle() {} };
+  const wide = h.render(true, { width: 780, fileOpenVersion: 1, sessionChanges });
+  assert.equal(wide.activeTab.id, h.tab.id);
+  assert.equal(wide.sessionChanges.compact, false);
+  h.render(true, { width: 780, fileOpenVersion: 2, sessionChanges });
+  assert.equal(hidden, 0);
+  const narrow = h.render(true, { width: 420, fileOpenVersion: 2, sessionChanges });
+  assert.equal(narrow.activeTab, undefined);
+  assert.equal(narrow.sessionChanges.compact, true);
+  assert.equal(hidden, 0);
+  h.render(true, { width: 420, fileOpenVersion: 3, sessionChanges });
+  assert.equal(hidden, 1);
+  const returned = h.render(true, { width: 420, fileOpenVersion: 3, sessionChanges: { ...sessionChanges, open: false } });
+  assert.equal(returned.activeTab.id, h.tab.id);
+  assert.equal(hidden, 1);
+});
 
 test('closing and reopening the preview collapses settings while preserving the file', t => {
   const h = harness(t);

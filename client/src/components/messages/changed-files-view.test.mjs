@@ -11,6 +11,9 @@ import {
 } from './changed-files-view.ts';
 
 const summarySource = fs.readFileSync(new URL('./ChangedFilesSummary.tsx', import.meta.url), 'utf8');
+const rowSource = fs.readFileSync(new URL('./ChangedFileRow.tsx', import.meta.url), 'utf8');
+const sessionChangesSource = fs.readFileSync(new URL('../layout/SessionFileChanges.tsx', import.meta.url), 'utf8');
+const previewContentSource = fs.readFileSync(new URL('../layout/RightPanelContent.tsx', import.meta.url), 'utf8');
 const assistantSource = fs.readFileSync(new URL('./AssistantMessage.tsx', import.meta.url), 'utf8');
 const incompleteNoticeSource = fs.readFileSync(new URL('./ChangedFilesIncompleteNotice.tsx', import.meta.url), 'utf8');
 
@@ -34,6 +37,10 @@ test('异常终态统一显示处理期间变更文件', () => {
 test('拆分文件名和目录并解析桌面与 Unix 项目路径', () => {
   assert.deepEqual(splitChangedFilePath('client/src/App.tsx'), { name: 'App.tsx', directory: 'client/src' });
   assert.deepEqual(splitChangedFilePath('README.md'), { name: 'README.md', directory: '' });
+  assert.deepEqual(splitChangedFilePath('/srv/log.txt'), { name: 'log.txt', directory: '/srv' });
+  assert.deepEqual(splitChangedFilePath('/log.txt'), { name: 'log.txt', directory: '/' });
+  assert.deepEqual(splitChangedFilePath('C:\\log.txt'), { name: 'log.txt', directory: 'C:/' });
+  assert.deepEqual(splitChangedFilePath('\\\\host\\share\\log.txt'), { name: 'log.txt', directory: '//host/share' });
   assert.equal(resolveProjectFilePath('G:\\AI\\relay', 'client/src/App.tsx'), 'G:\\AI\\relay\\client\\src\\App.tsx');
   assert.equal(resolveProjectFilePath('/srv/relay/', 'client/src/App.tsx'), '/srv/relay/client/src/App.tsx');
   assert.throws(() => resolveProjectFilePath('/srv/relay', '../secret.txt'), /不在当前项目内/);
@@ -74,10 +81,13 @@ test('文件大小按可读单位显示，缺失大小保持空白', () => {
 });
 
 test('文件列表右侧只显示已有大小，不重复显示变更类型', () => {
-  assert.match(summarySource, /const sizeLabel = formatChangedFileSize\(file\.size\)/);
-  assert.match(summarySource, /\{sizeLabel && <span className="changed-file-row__size">\{sizeLabel\}<\/span>\}/);
-  assert.doesNotMatch(summarySource, /changed-file-row__type/);
-  assert.doesNotMatch(summarySource, />\{presentation\.label\}<\/span>/);
+  assert.match(summarySource, /<ChangedFileRow /);
+  assert.match(sessionChangesSource, /<ChangedFileRow /);
+  assert.match(rowSource, /const sizeLabel = formatChangedFileSize\(file\.size\)/);
+  assert.match(rowSource, /\{sizeLabel && <span className="changed-file-row__size">\{sizeLabel\}<\/span>\}/);
+  assert.match(rowSource, /changed-file-row__metadata[\s\S]*?changed-file-row__size[\s\S]*?<time className="changed-file-row__changed-at"/);
+  assert.doesNotMatch(rowSource, /changed-file-row__type/);
+  assert.doesNotMatch(rowSource, />\{presentation\.label\}<\/span>/);
 });
 
 test('文件回执明确提示不完整状态并在移动端显示当前数量与总数', () => {
@@ -86,6 +96,8 @@ test('文件回执明确提示不完整状态并在移动端显示当前数量�
   assert.match(incompleteNoticeSource, /bg-\[var\(--color-notice-attention-bg\)\]/);
   assert.match(incompleteNoticeSource, /text-\[var\(--color-status-warning\)\]/);
   assert.match(summarySource, /<ChangedFilesIncompleteNotice \/>/);
+  assert.doesNotMatch(sessionChangesSource, /ChangedFilesIncompleteNotice/);
+  assert.match(previewContentSource, /sessionChanges\.incomplete && \([\s\S]*?<Tooltip asChild pinOnClick/);
   assert.match(assistantSource, /<ChangedFilesIncompleteNotice \/>/);
   assert.doesNotMatch(assistantSource, /文件列表可能不完整：本轮有普通写命令未提供结构化文件回执。/);
   assert.match(summarySource, /当前显示 \{visibleFiles\.length\} \/ \{files\.length\} 个/);

@@ -24,6 +24,33 @@ class Launcher extends EventEmitter{
   };
 }
 
+test('后端重启按引擎恢复能力报告活动会话，分项计数仅管理员可见', async () => {
+  const f = fixture();
+  f.mutate(`INSERT INTO sessions(id,owner_user_id,project_id,engine,status) VALUES
+    ('cb-1','owner','project','codebuddy','processing'),
+    ('cb-2','owner','project','codebuddy','awaiting_action'),
+    ('db-1','owner','project','doubao','processing'),
+    ('idle','owner','project','zcode','idle');`);
+  const port = await StorageWorkerClient.open({ filename: f.filename, storeId: 'store', generation: 1, initialize: true });
+  const service = await createStoredManagedMaintenance({
+    port, storeId: 'store', generation: 1, assertExclusiveWriter: async () => {},
+    adapters: [adapter()], resumableEngines: new Set(['codex']), processLike: new Launcher() as any,
+    inspectEnvironment: environment,
+  });
+  try {
+    const result = await service.recovery.getCapabilities(admin);
+    assert.equal(result.activeTaskCount, 4);
+    assert.deepEqual(result.backendRestartImpact, [
+      { engine: 'codex', sessionCount: 1, behavior: 'resume' },
+      { engine: 'codebuddy', sessionCount: 2, behavior: 'interrupt' },
+      { engine: 'doubao', sessionCount: 1, behavior: 'interrupt' },
+    ]);
+    const member = await service.recovery.getCapabilities({ id: 'owner', username: 'owner', role: 'member' });
+    assert.equal(member.backendRestartImpact, undefined);
+    await assert.rejects(() => service.recovery.requestRecovery({ user: admin, action: 'restart_backend', clientProtocolVersion: 10 }), /active_tasks/);
+  } finally { await service.close(); await port.close(); f.cleanup(); }
+});
+
 test('Native managed maintenance closes transactional admission before launcher requests and releases only on known terminal',async()=>{
   const f=fixture();f.mutate("DELETE FROM engine_resource_leases;UPDATE sessions SET status='idle'");
   const port=await StorageWorkerClient.open({filename:f.filename,storeId:'store',generation:1,initialize:true}),launcher=new Launcher();

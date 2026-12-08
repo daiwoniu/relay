@@ -5,6 +5,7 @@ import { useServiceMaintenance, type ServiceMaintenanceController } from '../../
 import { formatServiceStartedAt } from '../../recovery/manual-service-restart';
 import type { ServiceMaintenanceAction } from '../../recovery/service-maintenance-policy';
 import type { ProtocolMismatch } from '../../stores/chat';
+import { engineLabel } from '../../engine/catalog';
 import ConfirmDialog, {
   type ConfirmDialogNotice,
   type ConfirmDialogSubject,
@@ -181,13 +182,38 @@ function confirmationPresentation(controller: ServiceMaintenanceController, acti
       notice: { tone: 'danger', title: '必须没有活动任务', description: '若新版启动失败，请查看 logs 后在终端运行 npm run restart。' },
     };
   }
+  if (controller.loading || !controller.capabilities) {
+    return {
+      tone: 'warning',
+      description: '后端重启期间会短暂断开连接。',
+      subject: confirmationSubject(controller, action),
+      impacts: [controller.loading ? '正在核对各引擎的活动会话…' : '暂时无法读取重启影响范围，请关闭确认窗口后重试。'],
+    };
+  }
+  const impact = controller.capabilities.backendRestartImpact;
+  if (impact) {
+    const interrupting = impact.filter(engine => engine.behavior === 'interrupt');
+    const resuming = impact.filter(engine => engine.behavior === 'resume');
+    const willInterrupt = interrupting.length > 0;
+    return {
+      tone: willInterrupt ? 'danger' : 'warning',
+      description: '后端重启期间会短暂断开连接，服务恢复后页面会重新连接。',
+      subject: confirmationSubject(controller, action),
+      impacts: [
+        ...interrupting.map(({ engine, sessionCount }) => <><strong>{engineLabel(engine)} {sessionCount} 个会话</strong>将中断</>),
+        ...resuming.map(({ engine, sessionCount }) => <><strong>{engineLabel(engine)} {sessionCount} 个会话</strong>通常可在后端恢复后继续</>),
+        ...(impact.length === 0 ? ['当前没有运行中或等待处理的会话'] : []),
+      ],
+      ...(willInterrupt && { notice: { tone: 'danger', title: '受影响会话的未完成输出可能丢失', description: '请确认可以接受上面列出的会话中断。' } as const }),
+    };
+  }
   if (state.interruptsActiveTasks) {
     return {
       tone: 'danger',
       description: '后端连接会短暂中断，恢复后页面将重新连接。',
       subject: confirmationSubject(controller, action, `当前有 ${activeTaskCount} 个任务正在运行或等待处理`),
-      impacts: [<><strong>{activeTaskCount} 个活动任务</strong>将立即中断</>, <><strong>未完成的回复和工具结果可能丢失</strong></>],
-      notice: { tone: 'danger', title: '此操作会中断当前任务', description: '请仅在可以接受任务中断时继续。' },
+      impacts: ['当前后端未提供各引擎的影响数据，部分会话可能中断。'],
+      notice: { tone: 'danger', title: '未完成的回复和工具结果可能丢失', description: '请仅在可以接受任务中断时继续。' },
     };
   }
   return {
@@ -412,6 +438,7 @@ export function ServiceMaintenanceDialog({ open, onClose, controller, mobile }: 
         impacts={pendingPresentation?.impacts}
         notice={pendingPresentation?.notice}
         confirmLabel={pendingState ? pendingPresentation?.tone === 'danger' ? `仍要${pendingState.label}` : pendingState.label : '确认'}
+        confirmDisabled={pendingAction === 'restart_backend' && pendingState?.enabled !== true}
         onCancel={()=>{featureAction('maintenance','cancel','admin');controller.cancelPendingAction();}}
         onConfirm={()=>{featureAction('maintenance',pendingAction==='repair_environment'?'service_repair':'service_restart','admin');return controller.confirmPendingAction();}}
       />

@@ -1,4 +1,5 @@
 import { PreviewPreferencesPatchSchema } from '../contracts/preview-preferences.js';
+import { TemporaryNoteChangesSchema } from './temporary-notes-contract.js';
 import { HostingSaveSchema, HostingDeleteSchema } from '../page-hosting/contract.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -211,6 +212,7 @@ const inputs = {
   'account.setDefaultModel': z.object({expectedEngine:engine,modelId:z.string().trim().min(1).max(200).nullable(),reasoningEffort:z.string().trim().min(1).max(64).nullable().optional(),serviceTier:z.string().trim().min(1).max(64).nullable().optional()}).strict(),
   'account.setNotifications':z.object({changes:NotificationPreferencesPatchSchema}).strict(),
   'account.setPreviewPreferences':z.object({changes:PreviewPreferencesPatchSchema}).strict(),
+  'account.changeTemporaryNotes':TemporaryNoteChangesSchema,
   'account.setTheme':z.object({settings:ThemeSettingsInputSchema}).strict(),
   'account.changeTools':ToolsActionSchema,
   'themeAsset.prepareUpload':z.object({jobId:z.string().uuid(),assetId:z.string().uuid(),desktop:z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),size:z.number().int().min(1).max(4194304)}).strict(),mobile:z.object({digest:z.string().regex(/^[a-f0-9]{64}$/),size:z.number().int().min(1).max(4194304)}).strict()}).strict(),
@@ -348,6 +350,7 @@ export const CORE_COMMAND_POLICIES = {
   'account.setDefaultModel': { callers: ['user'], confirmation: 'commit', afterCommit: 'publish' },
   'account.setNotifications':{callers:['user'],confirmation:'commit',afterCommit:'publish'},
   'account.setPreviewPreferences':{callers:['user'],confirmation:'commit',afterCommit:'none'},
+  'account.changeTemporaryNotes':{callers:['user'],confirmation:'commit',afterCommit:'none'},
   'account.setTheme':{callers:['user'],confirmation:'commit',afterCommit:'publish'},
   'account.changeTools':{callers:['user'],confirmation:'commit',afterCommit:'publish'},
   'themeAsset.prepareUpload':{callers:['user'],confirmation:'commit',afterCommit:'none'},

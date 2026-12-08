@@ -46,7 +46,7 @@ import { projectEngineTerminalInDatabase } from '../db/queries.js';
 import { parseMessageMetadata, serializeTerminalMessageMetadata } from '../message-metadata.js';
 import { parseFollowup, transitionSessionFollowup } from '../db/session-followups.js';
 import { buildFollowupBatch } from '../services/followup-batch.js';
-import { presentPublicUser, MessagePageResultDtoSchema, MessageDetailsDtoSchema, SessionSearchResponseDtoSchema, SessionMessageMatchesResponseDtoSchema } from '../contracts/index.js';
+import { presentPublicUser, MessagePageResultDtoSchema, MessageDetailsDtoSchema, SessionSearchResponseDtoSchema, SessionMessageMatchesResponseDtoSchema, ChangedFileDtoSchema, type SessionFileChangesDto } from '../contracts/index.js';
 import { presentMessage, presentMessageSummary, type AttachmentAvailability } from '../messages/presenter.js';
 import type { User } from '../db/query-types.js';
 import { executeNativeCredential } from './native-credentials.js';
@@ -70,6 +70,7 @@ import { assertDeletionWriteFence } from './native-deletion-fence.js';
 import { getNotificationPreferencesFromDatabase } from '../db/queries-account.js';
 import { NotificationPreferencesDtoSchema } from '../contracts/index.js';
 import { readNativePreviewPreferences } from './native-preview-preferences.js';
+import { readNativeTemporaryNotes } from './native-temporary-notes.js';
 import { listProjectConversationDefaults } from './project-conversation-defaults.js';
 import { readNativeTheme } from './native-theme.js';
 import { readNativeTools } from './native-tools.js';
@@ -149,11 +150,19 @@ export class NativeStore {
     return this.readOnly(()=>{
       if(!input||Object.keys(input).length!==1)deny('INVALID_ARGUMENT');const principal=parseStoragePrincipal(input.principal);
       if(principal.kind!=='system'||principal.purpose!=='maintenance')deny('FORBIDDEN');
-      const rows=this.all(`SELECT engine,COUNT(*) AS n FROM (
+      const rows=this.all(`SELECT activity.engine,COUNT(*) AS n,COUNT(live.id) AS session_count FROM (
         SELECT id AS session_id,engine FROM sessions WHERE deleted_at IS NULL AND status IN ('pending','processing','recovering','awaiting_action','stopping')
-        UNION SELECT session_id,engine_id FROM engine_resource_leases WHERE state IN ('claimed','running')) GROUP BY engine`);
+        UNION SELECT session_id,engine_id FROM engine_resource_leases WHERE state IN ('claimed','running')) activity
+        LEFT JOIN sessions live ON live.id=activity.session_id AND live.engine=activity.engine AND live.deleted_at IS NULL
+        GROUP BY activity.engine`);
       const byEngine=Object.fromEntries(EngineIdSchema.options.map(engine=>[engine,0])) as Record<EngineId,number>;let activeTasks=0;
-      for(const row of rows){if(!Object.hasOwn(byEngine,row.engine))deny('NOT_SUPPORTED');byEngine[row.engine as keyof typeof byEngine]=Number(row.n);activeTasks+=Number(row.n);}
+      const activeSessionsByEngine={...byEngine};
+      for(const row of rows){
+        if(!Object.hasOwn(byEngine,row.engine))deny('NOT_SUPPORTED');
+        const engine=row.engine as EngineId;
+        byEngine[engine]=Number(row.n);activeTasks+=byEngine[engine];
+        activeSessionsByEngine[engine]=Number(row.session_count);
+      }
       const resetCount=Number(this.get("SELECT COUNT(*) AS n FROM _relay_credit_resets WHERE phase='dispatched'")!.n);byEngine.codex+=resetCount;activeTasks+=resetCount;
       const effects=this.all(`SELECT COALESCE(s.engine,CASE WHEN e.kind='unarchive' THEN 'codex' END) AS engine,COUNT(*) AS n
         FROM _relay_external_operations e LEFT JOIN sessions s ON s.id=e.session_id WHERE e.phase='dispatched' GROUP BY 1`);
@@ -165,7 +174,7 @@ export class NativeStore {
       const roots=this.all('SELECT DISTINCT path FROM projects WHERE deleted_at IS NULL ORDER BY path LIMIT 1025');if(roots.length>1024)deny('PAYLOAD_TOO_LARGE');
       const fence=this.get('SELECT fence_id,engine_id FROM _relay_maintenance_fence WHERE singleton=1');
       const value={activeTasks,queuedTasks:Number(this.get("SELECT COUNT(*) AS n FROM engine_queue_entries WHERE state='queued'")!.n),
-        pendingFollowups:Number(this.get("SELECT COUNT(*) AS n FROM session_followups WHERE state NOT IN ('steered','delivered','cancelled')")!.n),byEngine,projectRoots:roots.map(row=>String(row.path)),
+        pendingFollowups:Number(this.get("SELECT COUNT(*) AS n FROM session_followups WHERE state NOT IN ('steered','delivered','cancelled')")!.n),byEngine,activeSessionsByEngine,projectRoots:roots.map(row=>String(row.path)),
         fence:fence?{fenceId:String(fence.fence_id),engineId:fence.engine_id as import('../contracts/index.js').EngineId|null}:null};
       canonicalJson(value,2*1024*1024);return value;
     });
@@ -515,6 +524,10 @@ export class NativeStore {
     const actor = this.resourceActor(request, ['principal']);
     return this.readOnly(() => listProjectConversationDefaults(nativeQueries(this.db), actor.id));
   }
+  readTemporaryNotes(request:Parameters<CoreStoragePort['readTemporaryNotes']>[0]){
+    const actor=this.resourceActor(request,['principal']);
+    return this.readOnly(()=>readNativeTemporaryNotes(nativeQueries(this.db),actor.id));
+  }
   readThemeSettings(request:Parameters<CoreStoragePort['readThemeSettings']>[0]){
     const actor=this.resourceActor(request,['principal']);return this.readOnly(()=>readNativeTheme(nativeQueries(this.db),actor.id));
   }
@@ -712,6 +725,45 @@ export class NativeStore {
       ...(m.processTimeline?.length ? { processTimeline: m.processTimeline } : {}), ...(m.changedFiles?.length ? { changedFiles: m.changedFiles } : {}),
       ...(m.changedFilesIncomplete === true ? { changedFilesIncomplete: true } : {}) });
     canonicalJson(result, 7*1024*1024); return result;
+  }
+  readSessionFileChanges(request: Parameters<CoreStoragePort['readSessionFileChanges']>[0]): SessionFileChangesDto {
+    return this.readOnly(() => {
+      const actor = this.resourceActor(request, ['principal', 'sessionId']);
+      this.resourceId(request.sessionId);
+      if (!resources.visibleResource(nativeQueries(this.db), actor, { kind: 'session', id: request.sessionId })) deny('FORBIDDEN');
+
+      const files = new Map<string, SessionFileChangesDto['files'][number]>();
+      let incomplete = false;
+      const rows = this.statement(`
+        SELECT created_at, CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.changedFiles') END AS files,
+          CASE WHEN json_valid(metadata) THEN json_type(metadata, '$.changedFilesIncomplete') END AS incomplete
+        FROM messages
+        WHERE session_id=? AND role='assistant' AND metadata IS NOT NULL
+        ORDER BY created_at DESC, id DESC`).iterate(request.sessionId);
+      for (const row of rows) {
+        if (row.incomplete === 'true') incomplete = true;
+        if (typeof row.files !== 'string') continue;
+        let entries: unknown;
+        try { entries = JSON.parse(row.files); } catch { continue; }
+        if (!Array.isArray(entries)) continue;
+        for (const entry of entries) {
+          const parsed = ChangedFileDtoSchema.safeParse(entry);
+          if (!parsed.success) { incomplete = true; continue; }
+          const file = parsed.data;
+          const normalized = file.path.replace(/\\/g, '/').replace(/^\.\//, '');
+          const windowsPath = file.external ? /^(?:[a-z]:\/|\/\/)/i.test(normalized) : process.platform === 'win32';
+          const key = windowsPath ? normalized.toLowerCase() : normalized;
+          if (!files.has(key)) {
+            const changedAt = row.created_at;
+            files.set(key, typeof changedAt === 'number' && Number.isSafeInteger(changedAt) && changedAt >= 0
+              ? { ...file, changedAt } : file);
+          }
+        }
+      }
+      const result = { files: [...files.values()], incomplete };
+      canonicalJson(result, 7 * 1024 * 1024);
+      return result;
+    });
   }
   /** Private RPC preparation: discard the internally projected DTO; only authorized paths leave the DB Worker. */
   prepareMessageRead(input: { type: string; request: any }) {

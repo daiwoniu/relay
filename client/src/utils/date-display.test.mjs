@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatDate, formatDateTime, formatClockTime } from './date-display.ts';
+import { formatContextualDateTime, formatDate, formatDateTime, formatClockTime } from './date-display.ts';
+
+test('contextual timestamps keep seconds across local midnight and the year boundary', () => {
+  const options = { timeZone: 'Asia/Shanghai', seconds: true, fallback: '' };
+  const now = Date.parse('2026-12-08T02:00:00Z');
+  assert.equal(formatContextualDateTime('2026-12-07T16:04:05Z', options, now), '00:04:05');
+  assert.equal(formatContextualDateTime('2026-12-07T15:59:58Z', options, now), '12-07 23:59:58');
+  assert.equal(formatContextualDateTime('2025-12-31T15:59:58Z', options, now), '2025-12-31 23:59:58');
+  assert.equal(formatContextualDateTime(undefined, options, now), '');
+});
 
 test('long and short dates use padded hyphens and 24-hour time', () => {
   const at = Date.parse('2026-01-02T00:04:05.006Z'), options = { timeZone: 'UTC' };

@@ -12,6 +12,7 @@ import type { LocalStorageResult } from './local-storage-initializer.js';
 import { nativeQueries } from './native-queries.js';
 import { TURN_PROCESS_CHECKPOINT_SQL } from './turn-process-checkpoint.js';
 import { PREVIEW_PREFERENCES_SCHEMA_SQL } from '../contracts/preview-preferences.js';
+import { TEMPORARY_NOTES_SCHEMA_SQL } from './temporary-notes-contract.js';
 import { TOOLS_SCHEMA_SQL } from './tools-contract.js';
 import { PROJECT_CONVERSATION_DEFAULTS_SCHEMA_SQL } from './project-conversation-defaults.js';
 import { FEISHU_IM_BINDINGS_SQL, FEISHU_IM_GROUPS_SQL, FEISHU_IM_RECEIPTS_SQL, FEISHU_IM_REPLY_FILES_SQL, FEISHU_IM_RUNTIME_SQL, FEISHU_IM_SCHEMA_SQL, FEISHU_IM_SETTINGS_SQL, FEISHU_IM_USER_ACCESS_SQL } from './native-feishu-im.js';
@@ -178,6 +179,11 @@ async function initialize() {
     if (!has(db, 'user_preview_preferences')) {
       if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
       transaction(db, () => db.exec(PREVIEW_PREFERENCES_SCHEMA_SQL), null);
+      if (action === 'current') action = 'migrated';
+    }
+    if (!has(db, 'user_temporary_notes')) {
+      if (!workerData.fresh && backups.length === 0) await makeBackup(db, filename, backups, contents(db));
+      transaction(db, () => db.exec(TEMPORARY_NOTES_SCHEMA_SQL), null);
       if (action === 'current') action = 'migrated';
     }
     const hasHostedSites = has(db, 'hosted_sites');

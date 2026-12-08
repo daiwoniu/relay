@@ -25,7 +25,7 @@ test('忽略查询、锚点与大小写并为未知文件使用通用图标', ()
 
 test('Markdown 文件链接和修改文件列表复用统一图标组件', () => {
   const assistant = fs.readFileSync(new URL('AssistantMessage.tsx', import.meta.url), 'utf8');
-  const changedFiles = fs.readFileSync(new URL('ChangedFilesSummary.tsx', import.meta.url), 'utf8');
+  const changedFiles = fs.readFileSync(new URL('ChangedFileRow.tsx', import.meta.url), 'utf8');
   const hostFilePicker = fs.readFileSync(new URL('../chat/HostFilePicker.tsx', import.meta.url), 'utf8');
   const attachmentThumbnail = fs.readFileSync(new URL('../chat/AttachmentThumbnail.tsx', import.meta.url), 'utf8');
   const messageAttachments = fs.readFileSync(new URL('MessageAttachmentList.tsx', import.meta.url), 'utf8');
