@@ -12,7 +12,7 @@ import { ENGINE_CATALOG } from '../engine/catalog.js';
 import { createEngineEventEmitter, type EngineEventSource } from '../engine/events.js';
 import { createUncheckedEngineHealth, type EngineLocalHealth } from '../engine/health.js';
 import { JsonRpcCore, JsonRpcRemoteError } from '../engine/json-rpc/core.js';
-import { sanitizeEngineErrorMessage } from '../engine/diagnostics.js';
+import { sanitizeEngineErrorMessage, sanitizeLocalErrorMessage } from '../engine/diagnostics.js';
 import { OPENCODE_CLIENT_CAPABILITIES } from './capabilities.js';
 import { openCodeProcessManager, type OpenCodeProcessManager } from './process-manager.js';
 import {
@@ -193,10 +193,19 @@ export class OpenCodeAdapter implements EngineAdapter {
   private mapAcpError(error: unknown, context?: Parameters<typeof mapOpenCodeError>[1]) {
     const diagnostic = mapOpenCodeError(error, context);
     if (this.id === 'opencode') return diagnostic;
+    const originalMessage = diagnostic.originalMessage && sanitizeLocalErrorMessage(diagnostic.originalMessage);
+    if (error instanceof JsonRpcRemoteError && (error.rpcCode === 429
+      || /\b710022004\b|too many requests|capacity_exceeded/i.test(error.message))) {
+      return {
+        ...diagnostic, code: 'DOUBAO_RATE_LIMITED', userMessage: '豆包服务暂时限流，请稍后重试。',
+        originalMessage, providerClass: 'rate_limit' as const, retryable: true,
+      };
+    }
     return {
       ...diagnostic,
-      ...(diagnostic.code ? { code: diagnostic.code.replace(/^OPENCODE_/, 'DOUBAO_') } : {}),
+      code: diagnostic.code ? diagnostic.code.replace(/^OPENCODE_/, 'DOUBAO_') : 'DOUBAO_PROVIDER_ERROR',
       userMessage: diagnostic.userMessage.replaceAll('OpenCode', this.descriptor.label),
+      originalMessage: originalMessage || undefined,
     };
   }
 

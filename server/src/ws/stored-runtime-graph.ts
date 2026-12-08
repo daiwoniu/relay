@@ -1,6 +1,7 @@
 import { randomUUID,createHash } from 'node:crypto';
 import type { CoreStoragePort } from '../storage/contracts.js';
 import type { EngineRegistry } from '../engine/registry.js';
+import { sanitizeLocalErrorMessage } from '../engine/diagnostics.js';
 import type { RuntimeTurnItem, SessionRuntime } from '../engine/runtime.js';
 import { StoredProviderTurnScheduler } from '../engine/concurrency/stored-scheduler.js';
 import { StoredUnstartedTurnFailure } from '../services/stored-unstarted-turn.js';
@@ -79,8 +80,10 @@ export class StoredRuntimeGraph {
         }else if(event.payload.type==='message_complete')await this.finish(runtime,event.payload.turnId,event.payload.content,context,event.payload);
         else if(event.payload.type==='error'){
           // The cancellation acknowledgement is persisted on this queue next. Waiting here would deadlock it.
-          if(runtime.interruptPromise&&event.payload.diagnostic.code?.endsWith('_TURN_INTERRUPTED'))return;
-          await this.finish(runtime,runtime.currentTurnId??context.fact?.externalTurnId??runtime.attemptId!,event.payload.diagnostic.userMessage,context);
+          const {code,originalMessage,userMessage}=event.payload.diagnostic;
+          if(runtime.interruptPromise&&code?.endsWith('_TURN_INTERRUPTED'))return;
+          const message=originalMessage&&sanitizeLocalErrorMessage(originalMessage);
+          await this.finish(runtime,runtime.currentTurnId??context.fact?.externalTurnId??runtime.attemptId!,message||userMessage,context);
         }
         else if(event.payload.type==='turn_complete')return; // The final-answer fact, not transport completion, settles the task.
         else if(event.payload.type!=='turn_start'){

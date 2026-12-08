@@ -6,6 +6,8 @@ import { StorageWorkerClient } from '../storage/worker-client.js';
 import { StoredRuntimeGraph } from './stored-runtime-graph.js';
 import { createStoredRuntimePreparation } from './stored-runtime-preparation.js';
 import { EngineRegistry } from '../engine/registry.js';
+import { JsonRpcRemoteError } from '../engine/json-rpc/core.js';
+import { OpenCodeAdapter } from '../opencode/adapter.js';
 import type { EngineAdapter,EngineConnectionOptions,EngineEvent } from '../engine/adapter.js';
 import type { FrontendClient } from './frontend-client-hub.js';
 import { hashSessionToken } from '../auth/session.js';
@@ -140,6 +142,23 @@ test('composed Native graph authenticates, schedules, streams and saves two turn
     assert.equal(f.scalar(`SELECT status FROM sessions WHERE id='${session}'`),'stopped');
     assert.equal(f.scalar(`SELECT count(*) FROM messages WHERE session_id='${session}' AND role='assistant' AND stopped=1`),1);
     assert.equal(f.scalar('SELECT count(*) FROM engine_resource_leases'),0);
+
+    await enqueue(4);await graph.scheduler.drain('codex:default');
+    await until(()=>graph.runtimes.get(session)?.finalAnswerContent==='answer');
+    const doubao = new OpenCodeAdapter({ acpEngine: 'doubao' });
+    const original = 'Too many requests. Please try again later. (error code 710022004)';
+    const diagnostic = doubao.diagnostics.classify(new JsonRpcRemoteError(original, -32603, undefined), { phase: 'provider' });
+    assert.equal(diagnostic.providerClass, 'rate_limit');
+    assert.equal(diagnostic.retryable, true);
+    const generic = doubao.diagnostics.classify(new JsonRpcRemoteError('Unexpected response, token=secret-value', -32603, undefined), { phase: 'provider' });
+    assert.equal(generic.code, 'DOUBAO_PROVIDER_ERROR');
+    assert.equal(generic.originalMessage, 'Unexpected response, token=[REDACTED]');
+    raw[0]!.emit({ type: 'error', diagnostic });
+    await until(()=>messages.some(event=>event.type==='message_saved'&&event.message.content===original));
+    const failed = messages.find(event=>event.type==='message_saved'&&event.message.content===original).message;
+    assert.equal(failed.errorCode, 'DOUBAO_RATE_LIMITED');
+    assert.equal(f.scalar(`SELECT json_extract(metadata,'$.errorCode') FROM messages WHERE id='${failed.id}'`), 'DOUBAO_RATE_LIMITED');
+    assert.equal(f.scalar(`SELECT content FROM messages WHERE id='${failed.id}'`), original);
   }finally{try{await graph.close();}catch{/* Keep the original assertion visible; worker cleanup is unconditional. */}finally{await port.close();f.cleanup();}}
 });
 
