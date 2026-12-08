@@ -28,6 +28,7 @@ import {
   RIGHT_PANEL_MAX_WIDTH,
   RIGHT_PANEL_MIN_WIDTH,
   clampRightPanelWidth,
+  getRightPanelMaxWidth,
   getRightPanelWidthFromKey,
   storeRightPanelWidth,
 } from '../../utils/right-panel-width';
@@ -130,11 +131,11 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   const dragStartWidth = useRef(0);
   const panelWidthRef = useRef(width);
 
-  // 移动端检测：< 1024px 时面板占满全屏
-  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1024);
-  useEffect(() => {
+  const [viewportWidth, setViewportWidth] = useState(() => typeof window === 'undefined' ? RIGHT_PANEL_MAX_WIDTH : window.innerWidth);
+  const isMobile = viewportWidth < 1024;
+  useLayoutEffect(() => {
     if (!panelVisible) return;
-    const onResize = () => setIsMobile(window.innerWidth < 1024);
+    const onResize = () => setViewportWidth(window.innerWidth);
     onResize();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -142,9 +143,12 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
 
   const isOpen = panelVisible;
   const wasOpen = useRef(isOpen);
-  const effectiveWidth = isOpen ? (isMobile || isMaximized ? '100%' : `${width + (settingsOpen ? 290 : 0)}px`) : '0px';
+  const settingsWidth = settingsOpen ? 290 : 0;
+  const maxWidth = isMobile ? RIGHT_PANEL_MAX_WIDTH : getRightPanelMaxWidth(viewportWidth, settingsWidth);
+  const displayedWidth = clampRightPanelWidth(width, maxWidth);
+  const effectiveWidth = isOpen ? (isMobile || isMaximized ? '100%' : `${displayedWidth + settingsWidth}px`) : '0px';
   const activeTab = tabs.find((t) => t.id === activeTabId);
-  const compactChanges = isMobile || (!isMaximized && width < 720);
+  const compactChanges = isMobile || (!isMaximized && displayedWidth < 720);
   const changesTakeOver = compactChanges && sessionChanges?.open === true;
   const processedFileOpenVersion = useRef(fileOpenVersion);
   const changesButton = useRef<HTMLButtonElement>(null);
@@ -233,23 +237,30 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
     openOverlay('dragging', 'right-panel-resize');
     setIsDragging(true);
     dragStartX.current = event.clientX;
-    dragStartWidth.current = width;
-  }, [closeAllOverlays, openOverlay, width]);
+    dragStartWidth.current = displayedWidth;
+  }, [closeAllOverlays, displayedWidth, openOverlay]);
 
   const updatePanelWidth = useCallback((nextWidth: number, persist = false) => {
-    const clampedWidth = clampRightPanelWidth(nextWidth);
+    const clampedWidth = clampRightPanelWidth(nextWidth, maxWidth);
+    if (clampedWidth === clampRightPanelWidth(panelWidthRef.current, maxWidth)) return;
     panelWidthRef.current = clampedWidth;
     setRightPanelWidth(clampedWidth);
     if (persist) storeRightPanelWidth(clampedWidth);
-  }, [setRightPanelWidth]);
+  }, [maxWidth, setRightPanelWidth]);
 
   const handleResizeKeyDown = useCallback((event: React.KeyboardEvent) => {
-    const nextWidth = getRightPanelWidthFromKey(width, event.key);
+    const nextWidth = getRightPanelWidthFromKey(displayedWidth, event.key, maxWidth);
     if (nextWidth === null) return;
     event.preventDefault();
-    if(nextWidth!==width)featureAction('file_preview','resize','keyboard');
+    if (nextWidth === displayedWidth) return;
+    featureAction('file_preview', 'resize', 'keyboard');
     updatePanelWidth(nextWidth, true);
-  }, [updatePanelWidth, width]);
+  }, [displayedWidth, maxWidth, updatePanelWidth]);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    return () => closeOverlay('dragging', 'right-panel-resize');
+  }, [closeOverlay, isDragging]);
 
   useEffect(() => {
     if (!isDragging) return;
@@ -258,10 +269,11 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
       updatePanelWidth(dragStartWidth.current + delta);
     };
     const handleMouseUp = () => {
-      if(panelWidthRef.current!==dragStartWidth.current)featureAction('file_preview','resize','preview_toolbar');
+      if (clampRightPanelWidth(panelWidthRef.current, maxWidth) !== dragStartWidth.current) {
+        featureAction('file_preview', 'resize', 'preview_toolbar');
+      }
       storeRightPanelWidth(panelWidthRef.current);
       setIsDragging(false);
-      closeOverlay('dragging', 'right-panel-resize');
     };
     document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
@@ -272,9 +284,8 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
       document.removeEventListener('mouseup', handleMouseUp);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
-      closeOverlay('dragging', 'right-panel-resize');
     };
-  }, [closeOverlay, isDragging, updatePanelWidth]);
+  }, [isDragging, maxWidth, updatePanelWidth]);
 
 
   const handlePreviewView = useCallback((mode: FilePreviewView, previewLine?: RightPanelTab['previewLine']) => {
@@ -474,8 +485,8 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
               aria-label="拖动调整预览宽度"
               aria-orientation="vertical"
               aria-valuemin={RIGHT_PANEL_MIN_WIDTH}
-              aria-valuemax={RIGHT_PANEL_MAX_WIDTH}
-              aria-valuenow={width}
+              aria-valuemax={maxWidth}
+              aria-valuenow={displayedWidth}
             >
               <div className="workspace-preview-resizer__grip" />
             </div>

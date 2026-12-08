@@ -1,6 +1,8 @@
 export const RIGHT_PANEL_DEFAULT_WIDTH = 420;
 export const RIGHT_PANEL_MIN_WIDTH = 280;
-export const RIGHT_PANEL_MAX_WIDTH = 900;
+export const RIGHT_PANEL_MAX_WIDTH = 1440;
+
+const RIGHT_PANEL_MIN_LEFT_SPACE = 64;
 
 const RIGHT_PANEL_WIDTH_STORAGE_KEY = 'relay.right-panel.width.v1';
 
@@ -13,16 +15,20 @@ function getBrowserStorage(): RightPanelWidthStorage | null {
   return typeof localStorage === 'undefined' ? null : localStorage;
 }
 
-export function clampRightPanelWidth(width: number): number {
-  if (!Number.isFinite(width)) return RIGHT_PANEL_DEFAULT_WIDTH;
-  return Math.min(RIGHT_PANEL_MAX_WIDTH, Math.max(RIGHT_PANEL_MIN_WIDTH, Math.round(width)));
+export function getRightPanelMaxWidth(viewportWidth: number, settingsWidth: number): number {
+  return Math.min(RIGHT_PANEL_MAX_WIDTH, viewportWidth - RIGHT_PANEL_MIN_LEFT_SPACE) - settingsWidth;
 }
 
-export function getRightPanelWidthFromKey(width: number, key: string): number | null {
-  if (key === 'ArrowLeft') return clampRightPanelWidth(width + 10);
-  if (key === 'ArrowRight') return clampRightPanelWidth(width - 10);
+export function clampRightPanelWidth(width: number, maxWidth = RIGHT_PANEL_MAX_WIDTH): number {
+  if (!Number.isFinite(width)) return RIGHT_PANEL_DEFAULT_WIDTH;
+  return Math.min(maxWidth, Math.max(RIGHT_PANEL_MIN_WIDTH, Math.round(width)));
+}
+
+export function getRightPanelWidthFromKey(width: number, key: string, maxWidth = RIGHT_PANEL_MAX_WIDTH): number | null {
+  if (key === 'ArrowLeft') return clampRightPanelWidth(width + 10, maxWidth);
+  if (key === 'ArrowRight') return clampRightPanelWidth(width - 10, maxWidth);
   if (key === 'Home') return RIGHT_PANEL_MIN_WIDTH;
-  if (key === 'End') return RIGHT_PANEL_MAX_WIDTH;
+  if (key === 'End') return maxWidth;
   return null;
 }
 

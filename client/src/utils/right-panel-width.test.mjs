@@ -7,6 +7,7 @@ import {
   RIGHT_PANEL_MAX_WIDTH,
   RIGHT_PANEL_MIN_WIDTH,
   clampRightPanelWidth,
+  getRightPanelMaxWidth,
   getRightPanelWidthFromKey,
   readStoredRightPanelWidth,
   storeRightPanelWidth,
@@ -24,12 +25,22 @@ function createStorage(initialValue = null) {
 test('右侧预览宽度限制在允许范围内并支持本地恢复', () => {
   assert.equal(clampRightPanelWidth(100), RIGHT_PANEL_MIN_WIDTH);
   assert.equal(clampRightPanelWidth(560), 560);
-  assert.equal(clampRightPanelWidth(1200), RIGHT_PANEL_MAX_WIDTH);
+  assert.equal(clampRightPanelWidth(1200), 1200);
+  assert.equal(clampRightPanelWidth(1600), 1440);
   assert.equal(clampRightPanelWidth(Number.NaN), RIGHT_PANEL_DEFAULT_WIDTH);
 
   const storage = createStorage();
   storeRightPanelWidth(640, storage);
   assert.equal(readStoredRightPanelWidth(storage), 640);
+});
+
+test('桌面预览受窗口宽度约束，预览设置计入面板总宽度', () => {
+  assert.equal(getRightPanelMaxWidth(1920, 0), 1440);
+  const maxWidth = getRightPanelMaxWidth(1280, 290);
+  assert.equal(maxWidth, 926);
+  assert.equal(clampRightPanelWidth(1440, maxWidth), maxWidth);
+  assert.equal(getRightPanelWidthFromKey(920, 'ArrowLeft', maxWidth), maxWidth);
+  assert.equal(getRightPanelWidthFromKey(420, 'End', maxWidth), maxWidth);
 });
 
 test('右侧边界的键盘方向与边界移动方向一致', () => {
@@ -48,10 +59,11 @@ test('右侧面板拖拽手柄接入统一焦点与宽度语义', () => {
   const store = fs.readFileSync(new URL('../stores/chat.ts', import.meta.url), 'utf8');
 
   assert.match(panel, /event\.currentTarget\.focus\(\{ preventScroll: true \}\)/);
-  assert.match(panel, /const onResize = \(\) => setIsMobile\(window\.innerWidth < 1024\);\s*onResize\(\);/);
+  assert.match(panel, /const isMobile = viewportWidth < 1024/);
+  assert.match(panel, /const onResize = \(\) => setViewportWidth\(window\.innerWidth\);\s*onResize\(\);/);
   assert.match(panel, /onKeyDown=\{handleResizeKeyDown\}/);
   assert.match(panel, /aria-valuemin=\{RIGHT_PANEL_MIN_WIDTH\}/);
-  assert.match(panel, /aria-valuemax=\{RIGHT_PANEL_MAX_WIDTH\}/);
+  assert.match(panel, /aria-valuemax=\{maxWidth\}/);
   assert.match(panel, /className="workspace-preview-resizer__grip"/);
   assert.match(readStyleSource(), /\.workspace-preview-resizer:focus-visible \.workspace-preview-resizer__grip\s*\{[^}]*background: var\(--color-focus-ring\)/s);
   assert.match(store, /rightPanelWidth: readStoredRightPanelWidth\(\)/);
