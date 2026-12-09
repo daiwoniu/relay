@@ -8,16 +8,11 @@ import {
 type RecordValue = Record<string, any>;
 export const ACP_FORM_ELICITATION_METHOD = 'elicitation/create';
 
-const ACP_ACTIONS: Record<string, InteractionAction> = {
-  allow_once: 'accept_once',
-  allow_always: 'accept_for_session',
-  reject_once: 'decline',
-};
-const ACTION_TO_ACP_KIND: Partial<Record<InteractionAction, string>> = {
-  accept_once: 'allow_once',
-  accept_for_session: 'allow_always',
-  decline: 'reject_once',
-};
+const ACP_PERMISSION_CHOICES = new Map<string, { action: InteractionAction; decision: string }>([
+  ['allow_once', { action: 'accept_once', decision: 'accept' }],
+  ['allow_always', { action: 'accept_for_session', decision: 'acceptForSession' }],
+  ['reject_once', { action: 'decline', decision: 'decline' }],
+]);
 
 const DEFAULT_COMMAND_TOOLS = /^(?:bash|shell|terminal|execute|command)$/i;
 const DEFAULT_FILE_TOOLS = /^(?:write|edit|multiedit|applypatch|notebookedit|createfile|deletefile|movefile)$/i;
@@ -29,6 +24,7 @@ export interface AcpInteractionOptions {
   fileTools?: RegExp;
   networkTools?: RegExp;
   toolKindMapping?: (kind: unknown) => Extract<NormalizedInteractionKind, 'command' | 'file' | 'permissions'> | undefined;
+  turnStoppingPermissionOptionId?: string;
 }
 
 function interactionKind(params: RecordValue, options: AcpInteractionOptions): {
@@ -51,6 +47,17 @@ function interactionKind(params: RecordValue, options: AcpInteractionOptions): {
 }
 
 export function createAcpInteractionAdapter(options: AcpInteractionOptions = {}): EngineInteractionAdapter {
+  function permissionOptions(value: unknown): Array<{ action: InteractionAction; decision: string; optionId: string }> {
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((option) => {
+      if (!option || typeof option !== 'object') return [];
+      const { kind, optionId } = option as RecordValue;
+      if (typeof kind !== 'string' || typeof optionId !== 'string' || optionId === options.turnStoppingPermissionOptionId) return [];
+      const choice = ACP_PERMISSION_CHOICES.get(kind);
+      return choice ? [{ ...choice, optionId }] : [];
+    });
+  }
+
   return {
     normalize(request) {
       if (request.method === ACP_FORM_ELICITATION_METHOD && request.params.mode === 'form') {
@@ -76,17 +83,10 @@ export function createAcpInteractionAdapter(options: AcpInteractionOptions = {})
             : toolName && (options.networkTools ?? DEFAULT_NETWORK_TOOLS).test(toolName)
               ? '需要授权访问网络'
               : '需要授权使用工具';
-        const availableOptions = Array.isArray(params.options) ? params.options.flatMap((option) => {
-          if (!option || typeof option !== 'object') return [];
-          const value = option as RecordValue;
-          return typeof value.kind === 'string' && typeof value.optionId === 'string' && ACP_ACTIONS[value.kind]
-            ? [{ kind: value.kind, optionId: value.optionId, ...(typeof value.name === 'string' ? { name: value.name } : {}) }]
-            : [];
-        }) : [];
-        const availableActions = [...new Set([
-          ...availableOptions.flatMap((option) => ACP_ACTIONS[option.kind] ? [ACP_ACTIONS[option.kind]] : []),
-          'cancel' as const,
-        ])] as InteractionAction[];
+        const availableOptions = permissionOptions(params.options);
+        const availableActions = [...new Set<InteractionAction>([
+          ...availableOptions.map(({ action }) => action), 'cancel',
+        ])];
         return defineNormalizedInteraction({
           requestId: request.requestId,
           kind,
@@ -97,7 +97,7 @@ export function createAcpInteractionAdapter(options: AcpInteractionOptions = {})
             toolName,
             rawInput: Object.fromEntries(Object.entries(rawInput).filter(([key, value]) => ['command', 'description', 'path', 'filePath'].includes(key) && ['string', 'number', 'boolean'].includes(typeof value))),
             networkApprovalContext: kind === 'permissions' && toolName && (options.networkTools ?? DEFAULT_NETWORK_TOOLS).test(toolName) ? { toolName } : undefined,
-            availableDecisions: [...availableOptions.map((option) => option.kind === 'allow_once' ? 'accept' : option.kind === 'allow_always' ? 'acceptForSession' : 'decline'), 'cancel'],
+            availableDecisions: [...availableOptions.map(({ decision }) => decision), 'cancel'],
           },
           availableActions,
         });
@@ -115,10 +115,8 @@ export function createAcpInteractionAdapter(options: AcpInteractionOptions = {})
       }
       if (request.method === 'session/request_permission') {
         if (command.action === 'cancel') return { outcome: { outcome: 'cancelled' } };
-        const requestedKind = ACTION_TO_ACP_KIND[command.action];
-        const optionsList = Array.isArray(request.params.options) ? request.params.options : [];
-        const selected = optionsList.find((option) => option && typeof option === 'object' && (option as RecordValue).kind === requestedKind && typeof (option as RecordValue).optionId === 'string') as RecordValue | undefined;
-        if (!requestedKind || !selected) throw new Error('该授权决定当前不可用');
+        const selected = permissionOptions(request.params.options).find(({ action }) => action === command.action);
+        if (!selected) throw new Error('该授权决定当前不可用');
         return { outcome: { outcome: 'selected', optionId: selected.optionId } };
       }
       if (request.method === 'session/request_user_input') {

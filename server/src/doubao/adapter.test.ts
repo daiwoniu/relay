@@ -9,6 +9,30 @@ import type { EngineEvent } from '../engine/adapter.js';
 import { extractReportedFileChanges } from '../messages/file-change-report.js';
 import { buildInteractionResponse, createInteractionItem, getPendingApprovalResolution } from '../ws/frontend-interactions.js';
 
+test('豆包授权只把普通拒绝映射为拒绝，不按选项顺序选中拒绝并停止', () => {
+  const { interactions } = new OpenCodeAdapter({ acpEngine: 'doubao' });
+  const stop = { kind: 'reject_once', optionId: 'reject_and_stop', name: 'Reject and stop' };
+  for (const optionId of ['reject', 'reject_once']) {
+    const request = {
+      requestId: 19,
+      method: 'session/request_permission',
+      params: { options: [stop, { kind: 'reject_once', optionId, name: 'Reject' }] },
+    };
+    const normalized = interactions.normalize(request);
+    assert.deepEqual(normalized.availableActions, ['decline', 'cancel']);
+    assert.deepEqual(normalized.snapshot.availableDecisions, ['decline', 'cancel']);
+    assert.deepEqual(interactions.buildResponse(request, { action: 'decline' }),
+      { outcome: { outcome: 'selected', optionId } });
+  }
+
+  const stopOnly = { requestId: 20, method: 'session/request_permission', params: { options: [stop] } };
+  assert.deepEqual(interactions.normalize(stopOnly).availableActions, ['cancel']);
+  assert.deepEqual(interactions.normalize(stopOnly).snapshot.availableDecisions, ['cancel']);
+  assert.throws(() => interactions.buildResponse(stopOnly, { action: 'decline' }), /该授权决定当前不可用/);
+  assert.deepEqual(interactions.buildResponse(stopOnly, { action: 'cancel' }),
+    { outcome: { outcome: 'cancelled' } });
+});
+
 test('豆包经 Relay 引擎注册表创建和续接会话，并经 ACP 流式回复和接收权限选择', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const protocol = new EventEmitter();
@@ -55,7 +79,14 @@ test('豆包经 Relay 引擎注册表创建和续接会话，并经 ACP 流式�
             { type: 'content', content: { type: 'text', text: '读取结果' } },
           ] });
           update({ sessionUpdate: 'plan', entries: [{ content: '读取说明', status: 'completed' }] });
-          publish({ id: 'permission', method: 'session/request_permission', params: { sessionId: 'doubao-native', options: [] } });
+          publish({ id: 'permission', method: 'session/request_permission', params: {
+            sessionId: 'doubao-native',
+            options: [
+              { kind: 'allow_once', optionId: 'allow_once', name: 'Allow once' },
+              { kind: 'reject_once', optionId: 'reject_and_stop', name: 'Reject and stop' },
+              { kind: 'reject_once', optionId: 'reject', name: 'Reject' },
+            ],
+          } });
           publish({ id: 'other-session', method: 'elicitation/create', params: { sessionId: 'another-session', mode: 'form' } });
           protocol.once('confirmation-response', () => {
             const marker = message.params.prompt[0].text.match(/<relay_file_changes_([^>]+)>/);
@@ -97,8 +128,12 @@ test('豆包经 Relay 引擎注册表创建和续接会话，并经 ACP 流式�
     const connection = connect(externalSessionId);
     try {
       const turnStart = streamed.length;
-      events.once('server_request', ({ requestId }) => {
-        connection.respondToInteraction(requestId, { outcome: { outcome: 'cancelled' } });
+      events.once('server_request', request => {
+        const normalized = adapter.interactions.normalize(request);
+        connection.respondToInteraction(request.requestId, buildInteractionResponse(adapter.interactions, request, {
+          type: 'respond_interaction', sessionId: 'relay-session', operationId: 'permission-response',
+          interactionId: normalized.id, action: 'decline',
+        }));
         events.once('server_request', request => {
           const normalized = adapter.interactions.normalize(request);
           assert.deepEqual(normalized.availableActions, ['submit', 'decline', 'cancel']);
@@ -143,7 +178,10 @@ test('豆包经 Relay 引擎注册表创建和续接会话，并经 ACP 流式�
   assert.deepEqual(savedIds, ['doubao-native', 'doubao-native']);
   assert.deepEqual(requests.filter(request => request.method?.startsWith('session/')).map(request => request.method),
     ['session/new', 'session/set_config_option', 'session/prompt', 'session/load', 'session/prompt']);
-  assert.equal(requests.filter(request => request.id === 'permission' && request.result).length, 2);
+  assert.deepEqual(requests.filter(request => request.id === 'permission').map(request => request.result), [
+    { outcome: { outcome: 'selected', optionId: 'reject' } },
+    { outcome: { outcome: 'selected', optionId: 'reject' } },
+  ]);
   assert.deepEqual(requests.filter(request => request.id === 'other-session').map(request => request.error?.code), [-32602, -32602]);
   for (const request of requests.filter(request => request.method === 'initialize')) {
     assert.deepEqual(request.params.clientCapabilities.elicitation, { form: {} });

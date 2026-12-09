@@ -26,7 +26,7 @@ import { validateEngineConcurrencyResource, type EngineConcurrencyContext } from
 import { discoverOpenCodeModels, parseOpenCodeModelCatalog } from './model-catalog.js';
 import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
-import { ACP_FORM_ELICITATION_METHOD, createAcpInteractionAdapter } from '../engine/acp/interactions.js';
+import { ACP_FORM_ELICITATION_METHOD, createAcpInteractionAdapter, type AcpInteractionOptions } from '../engine/acp/interactions.js';
 import { readAcpText } from '../engine/acp/content.js';
 import { AcpFileChangeReport } from '../engine/acp/file-changes.js';
 import { RELAY_FILE_CHANGE_REPORT_TOOL } from '../messages/file-change-report.js';
@@ -39,8 +39,15 @@ export const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 20 * 60_000;
 type RecordValue = Record<string, any>;
 type OpenCodeUsage = Extract<EngineEvent, { type: 'token_usage' }>['usage'];
 
-export const openCodeInteractionAdapter: EngineInteractionAdapter = createAcpInteractionAdapter({
+const acpInteractionOptions = {
   toolKindMapping: (kind) => kind === 'execute' ? 'command' : kind === 'edit' ? 'file' : 'permissions',
+} satisfies AcpInteractionOptions;
+
+export const openCodeInteractionAdapter: EngineInteractionAdapter = createAcpInteractionAdapter(acpInteractionOptions);
+const doubaoInteractionAdapter = createAcpInteractionAdapter({
+  ...acpInteractionOptions,
+  // 豆包同时用 reject_once 标注普通拒绝和结束整轮的选项。
+  turnStoppingPermissionOptionId: 'reject_and_stop',
 });
 
 interface ActiveOpenCodePrompt {
@@ -140,11 +147,12 @@ export class OpenCodeAdapter implements EngineAdapter {
       defaultMaxActiveTurns: 4,
     }),
   };
-  readonly interactions = openCodeInteractionAdapter;
+  readonly interactions: EngineInteractionAdapter;
   readonly recovery = { restartMode: 'interrupt' as const };
 
   constructor(options: OpenCodeAdapterOptions = {}) {
     this.id = options.acpEngine ?? 'opencode';
+    this.interactions = this.id === 'doubao' ? doubaoInteractionAdapter : openCodeInteractionAdapter;
     this.descriptor = ENGINE_CATALOG[this.id];
     this.manager = options.manager ?? openCodeProcessManager;
     this.getCurrentAvailability = options.getAvailability ?? (() => ({
