@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
-import { AI_USAGE_ENGINES, type AiUsageDays, type AiUsageReport, type AiUsageRow } from '../../../../server/src/analytics/ai-usage-contract';
+import type { AiUsageDays, AiUsageReport, AiUsageRow } from '../../../../server/src/analytics/ai-usage-contract';
 import { featureAction } from '../../analytics/features';
 import { requestJson } from '../../api/client';
-import { getEnginePresentation } from '../../engine/catalog';
+import { ENGINE_PRESENTATION_LIST, getEnginePresentation } from '../../engine/catalog';
 import type { EngineId } from '../../generated/relay-contracts';
 import RelayLogo from '../brand/RelayLogo';
 import Tooltip from '../ui/Tooltip';
-import { buildBuckets, compact, exact, group, modelKey, modelName, percent, shortDate, sum, usageOptions, type UsageOption } from './usage-model';
+import { buildBuckets, compact, group, modelKey, modelName, percent, shortDate, sum, usageOptions, type UsageOption } from './usage-model';
 import './ai-usage.css';
 
 const engineColor = (id: EngineId) => getEnginePresentation(id).badgeColor;
 const engineName = (id: EngineId) => getEnginePresentation(id).label;
-const usageEngines = AI_USAGE_ENGINES.map(getEnginePresentation);
 const track = (action: string) => featureAction('ai_usage', action, 'admin');
 const ioColors = { input: '#2357ad', output: '#789ecf' };
 
@@ -41,10 +40,10 @@ function Numbers({ report, rows, total }: { report: AiUsageReport; rows: AiUsage
   return <section className="usage-overview" aria-labelledby="usage-overview-heading">
     <div><h2 id="usage-overview-heading">用量总览</h2><p className="usage-muted">{shortDate(report.days[0])} – {shortDate(report.days[report.days.length - 1])} · 北京时间</p></div>
     <div className="usage-totals">
-      <div className="usage-number-row"><span>总 Tokens</span><strong title={exact(total)}>{compact(total)}</strong></div>
+      <div className="usage-number-row"><span>总 Tokens</span><strong>{compact(total)}</strong></div>
       <Composition scale={input + output} parts={[{ id: 'input', value: input, color: ioColors.input }, { id: 'output', value: output, color: ioColors.output }]} />
-      <div className="usage-io"><span>输入 <b title={exact(input)}>{compact(input)}</b></span><span>输出 <b title={exact(output)}>{compact(output)}</b></span></div>
-      {covered > 0 && <small>已记录缓存读取 <b title={exact(cached)}>{compact(cached)}</b></small>}
+      <div className="usage-io"><span>输入 <b>{compact(input)}</b></span><span>输出 <b>{compact(output)}</b></span></div>
+      {covered > 0 && <small>已记录缓存读取 <b>{compact(cached)}</b></small>}
     </div>
     <div className="usage-cache">
       <div className="usage-inline">缓存读取占输入比例 <Info label="缓存读取比例说明" text={'缓存读取是复用已处理过的输入，仍计入输入 Tokens。\n比例按有缓存记录的输入计算。'} /></div>
@@ -100,7 +99,7 @@ export default function AiUsagePage() {
   const remembered = buckets.findIndex(bucket => selected && bucket.days.includes(selected.day));
   const activeIndex = remembered < 0 ? peak : remembered;
   const active = buckets[activeIndex];
-  const chartEngines = usageEngines.filter(engine => !filters.engine || engine.id === filters.engine);
+  const chartEngines = ENGINE_PRESENTATION_LIST.filter(engine => !filters.engine || engine.id === filters.engine);
   const rememberedEngine = selected?.engine;
   const selectedEngine = remembered >= 0 && rememberedEngine && chartEngines.some(engine => engine.id === rememberedEngine) ? rememberedEngine : '';
   const scopeEngine = selectedEngine || filters.engine;
@@ -115,7 +114,7 @@ export default function AiUsagePage() {
 
   function filter(key: keyof Filters, value: string) {
     if (key === 'engine') {
-      const engine = usageEngines.find(item => item.id === value)?.id ?? '';
+      const engine = ENGINE_PRESENTATION_LIST.find(item => item.id === value)?.id ?? '';
       if (engine === filters.engine) return;
       setFilters(previous => ({ ...previous, engine }));
     } else {
@@ -154,7 +153,7 @@ export default function AiUsagePage() {
       {values.map((value, index) => {
         const on = index === activeIndex && engine === selectedEngine;
         const amount = max ? value / max : 0;
-        const label = `${name}，${buckets[index].label}，${exact(value)} Tokens`;
+        const label = `${name}，${buckets[index].label}，${compact(value)} Tokens`;
         const style = { '--engine-color': color, '--heat': `${[0, 14, 30, 50, 74, 100][Math.ceil(amount * 5)]}%` } as CSSProperties;
         return <button type="button" className={`usage-cell${engine ? (value ? ' usage-heat' : '') : ' usage-bar'}`} data-cell={`${rowIndex}-${index}`} data-column={index === activeIndex} aria-pressed={on} aria-label={label} title={label} style={style} tabIndex={on ? 0 : -1} key={buckets[index].days[0]} onClick={() => pick(index, engine)} onKeyDown={event => move(event, rowIndex, index)}>
           {!engine && <i style={{ height: `${amount * 100}%` }} />}
@@ -176,7 +175,7 @@ export default function AiUsagePage() {
         <div className="usage-filters">
           <Choice label="时间范围" value={String(range)} change={value => { track('range'); setRange(value === '7' ? 7 : 30); setDetailLimit(PAGE); setRankLimit(PAGE); }}><option value="30">近 30 天</option><option value="7">近 7 天</option></Choice>
           <Choice label="项目" value={project} change={value => filter('project', value)}><option value="">全部项目</option>{[...projects].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Choice>
-          <Choice label="引擎" value={filters.engine} change={value => filter('engine', value)}><option value="">全部引擎</option>{usageEngines.map(engine => <option key={engine.id} value={engine.id}>{engine.label}</option>)}</Choice>
+          <Choice label="引擎" value={filters.engine} change={value => filter('engine', value)}><option value="">全部引擎</option>{ENGINE_PRESENTATION_LIST.map(engine => <option key={engine.id} value={engine.id}>{engine.label}</option>)}</Choice>
           <Choice label="模型" value={model} change={value => filter('model', value)}><option value="">全部模型</option>{[...models].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Choice>
         </div>
         {!current && <p role="status" className="usage-muted">正在读取用量记录…</p>}
@@ -196,10 +195,10 @@ export default function AiUsagePage() {
           <section className="usage-details" aria-labelledby="usage-details-heading">
             <div className="usage-heading"><h2 id="usage-details-heading">选中时段明细</h2><span className="usage-muted" aria-live="polite">{active.label} · {scopeEngine ? engineName(scopeEngine) : '全部引擎'}</span></div>
             <div className="usage-detail-body">
-              <div className="usage-slice"><small>总 Tokens</small><strong title={exact(detailTotal)}>{compact(detailTotal)}</strong>{detailTotal > 0 && <><small>{scopeEngine ? '输入与输出' : '按引擎构成'}</small><Composition scale={scopeEngine ? detailInput + detailOutput : detailTotal} parts={detailParts} /><ul>{detailParts.map(part => <li key={part.id}><i style={{ backgroundColor: part.color }} /><span>{part.name}</span><b>{compact(part.value)}</b></li>)}</ul></>}</div>
+              <div className="usage-slice"><small>总 Tokens</small><strong>{compact(detailTotal)}</strong>{detailTotal > 0 && <><small>{scopeEngine ? '输入与输出' : '按引擎构成'}</small><Composition scale={scopeEngine ? detailInput + detailOutput : detailTotal} parts={detailParts} /><ul>{detailParts.map(part => <li key={part.id}><i style={{ backgroundColor: part.color }} /><span>{part.name}</span><b>{compact(part.value)}</b></li>)}</ul></>}</div>
               <div className="usage-table-wrap"><table className="usage-table"><thead><tr><th scope="col">项目</th><th scope="col">引擎</th><th scope="col">模型</th><th scope="col">Tokens</th></tr></thead><tbody>
                 {details.length === 0 && <tr><td colSpan={4}>该时段没有符合筛选的用量</td></tr>}
-                {details.slice(0, detailLimit).map(detail => { const row = detail.items[0]; return <tr key={detail.id}><td><button onClick={() => filter('project', row.projectId)}>{row.project}</button></td><td><button onClick={() => filter('engine', row.engine)}>{engineName(row.engine)}</button></td><td><button onClick={() => filter('model', modelKey(row.model))}>{modelName(row.model)}</button></td><td>{exact(detail.total)}</td></tr>; })}
+                {details.slice(0, detailLimit).map(detail => { const row = detail.items[0]; return <tr key={detail.id}><td><button onClick={() => filter('project', row.projectId)}>{row.project}</button></td><td><button onClick={() => filter('engine', row.engine)}>{engineName(row.engine)}</button></td><td><button onClick={() => filter('model', modelKey(row.model))}>{modelName(row.model)}</button></td><td>{compact(detail.total)}</td></tr>; })}
               </tbody></table>{details.length > detailLimit && <button type="button" className="usage-more" onClick={() => { track('paginate'); setDetailLimit(limit => limit + PAGE); }}>显示更多明细</button>}</div>
             </div>
           </section>
@@ -212,13 +211,13 @@ export default function AiUsagePage() {
         </div>
         <div className="usage-ranking">{ranking.slice(0, rankLimit).map(entry => {
           const grouped = group(entry.items, row => row.engine);
-          const parts = usageEngines.flatMap(engine => { const found = grouped.find(part => part.id === engine.id); return found ? [{ id: engine.id, color: engine.badgeColor, value: found.total }] : []; });
-          return <button key={entry.id} type="button" className="usage-rank" aria-label={`筛选 ${rankingName(entry.id)}，${exact(entry.total)} Tokens，占 ${percent(entry.total, total)}。${parts.map(part => `${engineName(part.id)} ${exact(part.value)}`).join('，')}`} onClick={() => filter(dimension, entry.id)}>
+          const parts = ENGINE_PRESENTATION_LIST.flatMap(engine => { const found = grouped.find(part => part.id === engine.id); return found ? [{ id: engine.id, color: engine.badgeColor, value: found.total }] : []; });
+          return <button key={entry.id} type="button" className="usage-rank" aria-label={`筛选 ${rankingName(entry.id)}，${compact(entry.total)} Tokens，占 ${percent(entry.total, total)}。${parts.map(part => `${engineName(part.id)} ${compact(part.value)}`).join('，')}`} onClick={() => filter(dimension, entry.id)}>
             <strong>{rankingName(entry.id)}</strong><Composition parts={parts} scale={ranking[0].total} /><span>{compact(entry.total)} <small>{percent(entry.total, total)}</small></span>
           </button>;
         })}</div>
         {ranking.length > rankLimit && <button type="button" className="usage-more" onClick={() => { track('paginate'); setRankLimit(limit => limit + PAGE); }}>显示更多排行</button>}
-        <div className="usage-key">{usageEngines.filter(engine => rows.some(row => row.engine === engine.id)).map(engine => <span key={engine.id}><i style={{ backgroundColor: engine.badgeColor }} />{engine.label}</span>)}</div>
+        <div className="usage-key">{ENGINE_PRESENTATION_LIST.filter(engine => rows.some(row => row.engine === engine.id)).map(engine => <span key={engine.id}><i style={{ backgroundColor: engine.badgeColor }} />{engine.label}</span>)}</div>
       </section>}
     </main>
   </div>;

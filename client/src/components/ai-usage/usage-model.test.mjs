@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildBuckets, group, modelKey, percent, usageOptions } from './usage-model.ts';
+import { buildBuckets, compact, group, modelKey, percent, usageOptions } from './usage-model.ts';
+
+test('用量数字按中文万和亿缩写，较小的数字保留原值', () => {
+  assert.equal(compact(9_999), '9,999');
+  assert.equal(compact(10_000), '1万');
+  assert.equal(compact(1_250_000), '125万');
+  assert.equal(compact(99_999_999), '1亿');
+  assert.equal(compact(1_500_000_000), '15亿');
+});
 
 test('按北京时间日期划分周一至周日，保留没有用量的日期', () => {
   const days = ['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01'];

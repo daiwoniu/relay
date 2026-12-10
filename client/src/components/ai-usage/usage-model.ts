@@ -4,8 +4,9 @@ import type { EngineId } from '../../generated/relay-contracts';
 export const modelKey = (model: string | null) => model === null ? 'unknown' : `model:${model}`;
 export const modelName = (model: string | null) => model ?? '未记录模型';
 export const shortDate = (day: string) => day.slice(5).split('-').map(Number).join('/');
-export const exact = new Intl.NumberFormat('zh-CN').format;
-export const compact = (value: number) => value >= 1e9 ? `${(value / 1e9).toFixed(2)}B` : value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : exact(value);
+export const compact = new Intl.NumberFormat('zh-CN', {
+  notation: 'compact', maximumFractionDigits: 2, useGrouping: true,
+}).format;
 export const percent = (part: number, total: number) => total ? `${(part / total * 100).toFixed(1)}%` : '—';
 
 export type UsageOption = { value: string; label: string };
