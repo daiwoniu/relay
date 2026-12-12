@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { unifyTaskEntries, representedMatterIds, selectMatterEntries, trackingItemsForMatters,workbenchTaskLanes,workbenchEndedAt } from './workspace-matters.ts';
+import { unifyTaskEntries, representedMatterIds, selectMatterEntries, selectFeishuMattersWithoutLocalLedger, trackingItemsForMatters,workbenchTaskLanes,workbenchEndedAt } from './workspace-matters.ts';
 import { taskEntryLane, taskEntryConflict, projectTaskCardDetails, buildWorkspaceConsoleView, buildTaskEntries, trackedParticipationLabel } from './workspace-console-view-model.ts';
 const root={workItemId:'7064669599',typeKey:'story',title:'人员筛选',mySubtasks:[],myNodes:[{phase:'upcoming',name:'全量上线'}],currentNodeNames:['测试验收'],localTaskIds:['old'],flowFinished:false};
 const report={sourceProjectKey:'space',items:[],workbenchItems:[root]};
@@ -108,6 +108,21 @@ test('association filtering preserves the current native action instead of recla
   const filtered=selectMatterEntries(matters,[old]);
   assert.equal(filtered.length,1);assert.equal(taskEntryLane(filtered[0]),'unstarted');assert.equal(filtered[0].members.length,2);
   assert.equal(taskEntryConflict(filtered[0]),null);
+});
+test('the no-ledger filter keeps standalone and grouped Feishu cards only when the whole card has no ledger', () => {
+  const child = { id: '101', localTaskIds: ['report-only'], phase: 'current', passed: false };
+  const linkedParent = { ...root, mySubtasks: [child] };
+  const unlinkedParent = { ...root, workItemId: '102', mySubtasks: [], localTaskIds: ['missing-ledger'] };
+  const direct = { ...issue().item, workItemId: '103', linkedStoryIds: [] };
+  const unlinkedIssue = { ...direct, workItemId: '104' };
+  const project = item => ({ kind: 'project', key: `project:${item.workItemId}`, item });
+  const parent = item => ({ kind: 'parent', key: `parent:${item.workItemId}`, item, personalState: 'current' });
+  const ledgers = [local('report-only', []), local('multi-ref', ['103', '105']), local('local-only', [])];
+  const source = { ...report, workbenchItems: [linkedParent, unlinkedParent], items: [direct, unlinkedIssue] };
+  const cards = unifyTaskEntries([...ledgers, parent(linkedParent), parent(unlinkedParent), project(direct), project(unlinkedIssue)], source);
+  const filtered = selectFeishuMattersWithoutLocalLedger(cards, ledgers.map(entry => entry.task), source);
+  assert.deepEqual(filtered.map(entry => entry.key).sort(), ['matter:space:102', 'project:104']);
+  assert.deepEqual(workbenchTaskLanes(filtered).unstarted.map(entry => entry.key).sort(), ['matter:space:102', 'project:104']);
 });
 test('ambiguous multi-root ledgers cannot hide tracking cards for all their references',()=>{
   assert.equal(representedMatterIds([local('many',[root.workItemId,'7064735043'])]).size,0);

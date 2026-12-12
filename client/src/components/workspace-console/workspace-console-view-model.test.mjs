@@ -485,7 +485,8 @@ test('a later own child reopens its parent group and keeps its independent NEW i
 
 
 test('an unfinished child of an ended Feishu node stays in the ordinary pending lane', () => {
-  const ended = { ...parent('9001000033', 'u', [child('9001000034', false, 'completed')], 'done'), flowFinished: true };
+  const ended = { ...parent('9001000033', 'u', [child('9001000034', false, 'completed')], 'done'),
+    flowFinished: true, reasons: ['unfinished_subtask_in_completed_node'] };
   const group = viewModel.groupTaskEntries(buildTaskEntries(buildWorkspaceConsoleView(
     { ...dashboard, tasks: [] }, workbenchReport([ended]),
   )))[0];
@@ -1143,14 +1144,14 @@ test('directory numbers never create task associations or responsibility members
  const view=buildWorkspaceConsoleView({...dashboard,tasks:[local]},report);
  assert.deepEqual(projectItemsForTask(local,report),[]);
  assert.deepEqual(buildTaskEntries(view,'local').map(e=>e.key),['local:local']);
- assert.deepEqual(buildTaskEntries(view,'uncertain'),[]);
  assert.deepEqual(buildTaskEntries(view,'feishu').map(e=>e.key),['project:9001000011']);
 });
 
-test('failed explicit verification remains visible in uncertain deliveries',()=>{
+test('failed explicit verification still counts as a recorded association for the local-only filter',()=>{
  const report={...responsibility,items:[],workbenchItems:[],localAssociated:[{workItemId:'33',localTaskIds:['a'],verified:false,error:'unresolved'}]};
  const view=buildWorkspaceConsoleView({...dashboard,tasks:[task('a','waiting',['33'])]},report);
- assert.deepEqual(buildTaskEntries(view,'uncertain').map(e=>e.key),['local:a']);
+ assert.deepEqual(buildTaskEntries(view,'local'),[]);
+ assert.deepEqual(buildTaskEntries(view,'feishu').map(e=>e.key),['local:a']);
 });
 
 test('supplemental details do not invent personal participation',()=>{

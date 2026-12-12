@@ -378,9 +378,16 @@ test('completed personal nodes resolve a known role on an open workflow without 
 
   const child = { work_item_id: detail.id, node_id: 'mine',
     sub_task: { id: '1000000002', owners: ['me'], passed: false } };
-  const unresolved = projectResponsibility(detail, [child], client, catalog, space, definitions);
-  assert.equal(hasUnverifiedResponsibility(unresolved), true);
-  assert.ok(unresolved.reasons.includes('unfinished_subtask_in_completed_node'));
+  const withPendingChild = projectResponsibility(detail, [child], client, catalog, space, definitions);
+  assert.equal(withPendingChild.actionability, 'noncurrent');
+  assert.equal(hasUnverifiedResponsibility(withPendingChild), false);
+  assert.deepEqual(withPendingChild.reasons, []);
+  assert.equal(withPendingChild.mySubtasks[0]?.phase, 'completed');
+  assert.equal(withPendingChild.mySubtasks[0]?.passed, false);
+
+  const unknownNode = projectResponsibility(detail, [{ ...child, node_id: 'missing' }], client, catalog, space, definitions);
+  assert.equal(hasUnverifiedResponsibility(unknownNode), true);
+  assert.ok(unknownNode.reasons.includes('unknown_subtask_node'));
 });
 
 test('optional role metadata failure preserves native responsibility and its unresolved label diagnostic',async()=>{
@@ -456,7 +463,8 @@ test('responsibility separates creator/roles and respects passed, completed/upco
   const child = { work_item_id: '1000000001', node_id: 'node', sub_task: { id: '1000000002', name: '子任务', owners: ['me'], passed: true, finish_time: '2026-11-19T10:00:00+08:00' } };
   const fact = projectResponsibility(completed, [child], client, catalog, space);
   assert.equal(fact.actionability, 'noncurrent'); assert.equal(fact.mySubtasks[0].finishedAt, '2026-11-19T02:00:00.000Z');
-  child.sub_task.passed = false; assert.equal(projectResponsibility(completed, [child], client, catalog, space).actionability, 'unverified');
+  child.sub_task.passed = false;
+  assert.equal(projectResponsibility(completed, [child], client, catalog, space).actionability, 'noncurrent');
   assert.throws(() => projectResponsibility(completed, [child, child], client, catalog, space), /重复/);
   assert.throws(() => timestamp(1234), /时间/);
   const missingWorkflow=projectResponsibility(item({workflow_infos:undefined}),[],client,catalog,space);

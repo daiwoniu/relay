@@ -19,7 +19,7 @@ export type TaskGroup = { kind: 'group'; key: string; parent: WorkbenchItem; mem
 export type TaskDisplayEntry = TaskEntry | TaskGroup;
 export type GroupedTaskEntry = TaskGroup | Extract<TaskEntry, { kind: 'local' | 'project' }>;
 export type TaskEntryFilter = 'all' | 'unfinished' | 'doing' | 'waiting' | 'completed' | 'recent' | 'paused' | 'project';
-export type TaskAssociationFilter = 'all' | 'feishu' | 'local' | 'uncertain';
+export type TaskAssociationFilter = 'all' | 'feishu' | 'local' | 'feishu_without_ledger';
 export type TaskLane = 'unstarted' | 'doing' | 'completed';
 export type PersonalResponsibilityState = 'completed' | 'current' | 'future' | 'shared' | 'unknown';
 
@@ -75,10 +75,20 @@ export function workbenchParticipationLabel(item: WorkbenchItem, userKey: string
     ? '本人参与' : '待核实';
 }
 
+export function responsibilityEvidenceReasons(item: Pick<WorkbenchItem, 'reasons'>): string[] {
+  // Existing snapshots may still carry the old diagnostic for an ended node.
+  return item.reasons?.filter(reason => reason !== 'unfinished_subtask_in_completed_node') ?? [];
+}
+
 export function responsibilityClassificationNotice(report: (Pick<WorkspaceConsoleResponsibilityDto, 'complete' | 'unverifiedCount'> & Partial<Pick<WorkspaceConsoleResponsibilityDto, 'workbenchItems'>>) | null): string | null {
   if (!report || report.complete) return null;
-  const count = report.unverifiedCount;
-  const uncertain = report.workbenchItems?.filter(item => item.reasons?.length) ?? [];
+  const reportedCount = report.unverifiedCount;
+  const itemsWithReasons = report.workbenchItems?.filter(item => item.reasons?.length) ?? [];
+  const uncertain = itemsWithReasons.map(item => ({ ...item, reasons: responsibilityEvidenceReasons(item) }))
+    .filter(item => item.reasons.length);
+  const obsoleteCount = itemsWithReasons.length - uncertain.length;
+  if (obsoleteCount > 0 && reportedCount === obsoleteCount) return null;
+  const count = typeof reportedCount === 'number' && reportedCount > obsoleteCount ? reportedCount - obsoleteCount : reportedCount;
   if (uncertain.length && uncertain.length === count && uncertain.every(item => item.reasons?.every(reason => reason === 'unmapped_role'))) {
     const ended = uncertain.filter(item => item.isArchivedState === true || item.flowFinished === true).length;
     return `有 ${count} 项参与角色尚未取得飞书角色定义（${ended} 项流程已结束，${count - ended} 项仍在流转或状态待核实）。这不是待办数量；已保留事项，可重试刷新；仍无法取得定义时再核对飞书角色配置或接口权限。`;
@@ -707,17 +717,15 @@ export function buildObservationCards(
   };
 }
 
-export function buildTaskEntries(view: ReturnType<typeof buildWorkspaceConsoleView>, filter: TaskAssociationFilter = 'all'): TaskEntry[] {
+export function buildTaskEntries(view: ReturnType<typeof buildWorkspaceConsoleView>, filter: Exclude<TaskAssociationFilter, 'feishu_without_ledger'> = 'all'): TaskEntry[] {
   const items = [...view.responsibility.current, ...view.responsibility.stateResponsibility, ...view.responsibility.upcoming];
   const futureIds = new Set(futureFeishuItems({sourceUserKey:view.sourceUserKey ?? '',items,workbenchItems:view.workbenchItems ?? []}, view.tasks).map((entry) => entry.item.workItemId));
   const reportedItems = [...items, ...view.localAssociated];
   const associatedTaskIds = new Set(reportedItems.flatMap((item) => item.localTaskIds));
-  const uncertainTaskIds=new Set(view.localAssociated.filter(item=>item.verified===false).flatMap(item=>item.localTaskIds));
   const local: TaskEntry[] = view.tasks
     .filter((task) => {
       const linked = associatedTaskIds.has(task.id) || task.feishuWorkItemIds.length > 0;
-      return filter === 'feishu' ? linked : filter === 'local' ? !linked
-        : filter === 'uncertain' ? uncertainTaskIds.has(task.id)||!!task.diagnostics?.length : true;
+      return filter === 'feishu' ? linked : filter === 'local' ? !linked : true;
     })
     .map((task) => ({ kind: 'local', key: `local:${task.id}`, task }));
   const participating=(view.workbenchItems??[]).filter(item=>item.participated!==false);
@@ -725,15 +733,15 @@ export function buildTaskEntries(view: ReturnType<typeof buildWorkspaceConsoleVi
   const stateItemIds=new Set(items.filter(item=>item.actionability==='state_responsibility').map(item=>item.workItemId));
   const project: TaskEntry[] = items
     .filter((item) => {
-      if (filter === 'local' || filter === 'uncertain' || futureIds.has(item.workItemId)) return false;
+      if (filter === 'local' || futureIds.has(item.workItemId)) return false;
       return stateItemIds.has(item.workItemId)||!workbenchIds.has(item.workItemId);
     })
     .map((item) => ({ kind: 'project', key: `project:${item.workItemId}`, item }));
-  const workbench: TaskEntry[] = filter === 'local' || filter === 'uncertain' ? [] : participating.filter((parent) =>
+  const workbench: TaskEntry[] = filter === 'local' ? [] : participating.filter((parent) =>
     !futureIds.has(parent.workItemId)&&!stateItemIds.has(parent.workItemId)).flatMap((parent) => {
     // A child action is represented by that child; it must not reopen every delivery linked to its parent.
     const personalState=workbenchPersonalState({...parent,mySubtasks:[]},parent.myNodes===undefined?items.find(item=>item.workItemId===parent.workItemId)?.actionability:undefined);
-    const hasParentTarget=parent.myNodes===undefined||parent.myNodes.length>0||parent.mySubtasks.length===0||parent.reasons?.some(reason=>reason!=='unmapped_role');
+    const hasParentTarget=parent.myNodes===undefined||parent.myNodes.length>0||parent.mySubtasks.length===0||responsibilityEvidenceReasons(parent).some(reason=>reason!=='unmapped_role');
     return [
     ...((isWorkbenchItemOwner(parent, view.sourceUserKey) || parent.myNodes?.length) && hasParentTarget && personalState !== 'shared'
       ? [{ kind: 'parent' as const, key: `parent:${parent.workItemId}`, item: parent,

@@ -51,16 +51,22 @@ export async function readWorkspaceRuns(root = FIXED_WORKSPACE_PATH): Promise<Wo
     for (const runEntry of runEntries) {
       if (!runEntry.isDirectory()) continue;
       const runPath = path.join(root, 'tasks', taskEntry.name, 'runs', runEntry.name);
-      let raw: Record<string, unknown> = {};
-      try { raw = JSON.parse(await readWorkspaceFile(root, path.join(runPath, 'status.json'))) as Record<string, unknown>;
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) raw = {}; }
-      catch { raw = {}; }
-      let metadata: Record<string, unknown> | null = null;
-      try {
-        const parsed: unknown = JSON.parse(await readWorkspaceFile(root, path.join(runPath, 'run-meta.json')));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
-      } catch { /* Metadata is optional. */ }
       const evidenceFiles = (await readWorkspaceDirectory(root, runPath)).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
+      const availableNames = process.platform === 'win32' ? evidenceFiles.map(name => name.toLowerCase()) : evidenceFiles;
+      let raw: Record<string, unknown> = {};
+      if (availableNames.includes('status.json')) {
+        try {
+          const parsed: unknown = JSON.parse(await readWorkspaceFile(root, path.join(runPath, 'status.json')));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>;
+        } catch { /* An interrupted run may only have metadata. */ }
+      }
+      let metadata: Record<string, unknown> | null = null;
+      if (availableNames.includes('run-meta.json')) {
+        try {
+          const parsed: unknown = JSON.parse(await readWorkspaceFile(root, path.join(runPath, 'run-meta.json')));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
+        } catch { /* Metadata is optional. */ }
+      }
       // runs/ also holds screenshots, probes and build artifacts. A directory
       // alone is not an execution; preserve interrupted runs with valid metadata.
       const hasStatus = typeof raw.status === 'string' || typeof raw.state === 'string';

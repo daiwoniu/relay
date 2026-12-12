@@ -4,6 +4,7 @@ import Tooltip from '../ui/Tooltip';
 import FailureNotice from '../ui/FailureNotice';
 import { workbenchParticipationLabel } from './workspace-console-view-model';
 import WorkspaceResponsibilityNotice from './WorkspaceResponsibilityNotice';
+import { responsibilityEvidenceReasons } from './workspace-console-view-model';
 import FeishuIdentity from './FeishuIdentity';
 import { workItemCurrentNodeLines } from './workspace-console-view-model';
 import DeliveryFeishuNotice from './DeliveryFeishuNotice';
@@ -12,7 +13,7 @@ import NewBadge from './NewBadge';
 import {snapshotTaskIdentityKeys,retainNewTaskKeys} from './workspace-console-view-model';
 import type {CardRelation} from './task-card-model';
 import {invalidateWorkspaceDashboard} from './workspace-console-cache';
-import { unifyTaskEntries, trackingItemsForMatters, selectMatterEntries,workbenchTaskLanes,isWorkbenchTaskVisible,workbenchEndedAt } from './workspace-matters';
+import { unifyTaskEntries, trackingItemsForMatters, selectMatterEntries, selectFeishuMattersWithoutLocalLedger,workbenchTaskLanes,isWorkbenchTaskVisible,workbenchEndedAt } from './workspace-matters';
 import { runTimestamp } from '../../../../scripts/lib/workbench-run-time.mjs';
 import { compareFeishuListTimes, feishuListTime, localLedgerTime } from './workspace-console-view-model';
 import RunRow from './WorkspaceRunRow';
@@ -515,9 +516,15 @@ export default function WorkspaceConsolePage() {
     try { window.sessionStorage.setItem(taskKeysStorageKey(userId), JSON.stringify(knownKeys)); } catch { /* Session storage may be disabled. */ }
   }, [allEntries, snapshotReady, dashboard, responsibility, userId]);
   const newTaskKeys = highlightedTasks.userId === userId ? highlightedTasks.keys : new Set<string>();
-  const entries = useMemo(() => (associationFilter !== 'local' && associationFilter !== 'uncertain') || comparisonReady
-    ? buildTaskEntries(model, associationFilter) : [], [model, associationFilter, comparisonReady]);
-  const displayEntries = useMemo(() => selectMatterEntries(allMatters, entries), [allMatters, entries]);
+  const needsAssociationComparison = associationFilter === 'local' || associationFilter === 'feishu_without_ledger';
+  const displayEntries = useMemo(() => {
+    if (needsAssociationComparison && !comparisonReady) return [];
+    if (associationFilter === 'all') return allMatters;
+    if (associationFilter === 'feishu_without_ledger') {
+      return selectFeishuMattersWithoutLocalLedger(allMatters, model.tasks, responsibility);
+    }
+    return selectMatterEntries(allMatters, buildTaskEntries(model, associationFilter));
+  }, [allMatters, associationFilter, comparisonReady, model, needsAssociationComparison, responsibility]);
   const visibleEntries = useMemo(() => filterTaskEntries(displayEntries, 'all', search), [displayEntries, search]);
   const summaryStatusIndex = useMemo(() => buildSummaryStatusIndex(displayEntries, responsibility), [displayEntries, responsibility]);
   const laneStatusOptions = useMemo(() => {
@@ -851,12 +858,12 @@ export default function WorkspaceConsolePage() {
         <section id="task-search" aria-labelledby="all-heading" className="workspace-workbench__task-list min-w-0 scroll-mt-3 rounded-2xl border border-white/10 bg-[#111927]">
           <div className="shrink-0 space-y-3 border-b border-white/10 p-4">
             <h2 id="all-heading" className="font-semibold">任务列表 <span className="ml-1 text-xs font-normal text-slate-400">{visibleTaskCount} / {displayEntries.filter(isWorkbenchTaskVisible).length} 项</span><WorkspaceHelpBadge label="任务列表" content={`同一事项的父项、子项和明确关联台账合为一张卡，三个列表互不重复。${taskLaneOrder.map(({title,note})=>`${title}：${note}`).join('；')}。计数为筛选后显示数 / 总数；焦点与底部流转跟踪不另计任务数。`} /></h2>
-            <div className="flex min-w-0 flex-col gap-2 sm:flex-row"><select aria-label="任务关联筛选" value={associationFilter} onChange={(event) => { featureAction('workbench','filter','workbench');setAssociationFilter(event.target.value as TaskAssociationFilter); setLaneStatusFilters({ unstarted: '', doing: '', completed: '' }); }} className="w-full shrink-0 rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-slate-100 sm:w-52"><option value="all">全部</option><option value="feishu">飞书任务及关联台账</option><option value="local">未关联飞书的台账</option><option value="uncertain">关联待确认的台账</option></select><input aria-label="搜索任务" onBlur={()=>commitSearch(search)} onKeyDown={event=>{if(event.key==='Enter')commitSearch(search);}} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索标题或 ID" enterKeyHint="search" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-slate-100" /></div>
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row"><select aria-label="任务关联筛选" value={associationFilter} onChange={(event) => { featureAction('workbench','filter','workbench');setAssociationFilter(event.target.value as TaskAssociationFilter); setLaneStatusFilters({ unstarted: '', doing: '', completed: '' }); }} className="w-full shrink-0 rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-slate-100 sm:w-52"><option value="all">全部</option><option value="feishu">飞书任务及关联台账</option><option value="local">未关联飞书的台账</option><option value="feishu_without_ledger">未关联本地台账</option></select><input aria-label="搜索任务" onBlur={()=>commitSearch(search)} onKeyDown={event=>{if(event.key==='Enter')commitSearch(search);}} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索标题或 ID" enterKeyHint="search" className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-950 px-3 py-2 text-xs text-slate-100" /></div>
             <div className="flex gap-1.5 lg:hidden" aria-label="任务状态列表">{taskLaneOrder.map(({ key, title }) => <button key={key} type="button" onClick={() => {if(mobileTaskLane!==key)featureAction('workbench','mode','workbench');setMobileTaskLane(key);}} aria-pressed={mobileTaskLane === key} className={`min-h-10 min-w-0 flex-1 rounded-md border px-2 py-2 text-[13px] font-normal sm:text-sm ${mobileTaskLane === key ? 'border-cyan-300/40 bg-cyan-300/10 text-cyan-200' : 'border-white/10 text-slate-400'}`}>{title} <span className="tabular-nums">{taskLanes[key].length}</span></button>)}</div>
           </div>
            <div className="workspace-workbench__task-lanes grid min-w-0 gap-3 p-3 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1.15fr)_minmax(260px,0.75fr)]">
-            {(associationFilter === 'local' || associationFilter === 'uncertain') && !comparisonReady && <p role="status" className="col-span-full rounded-lg border border-amber-300/20 bg-amber-300/5 p-3 text-xs text-amber-100">需本地台账与飞书工作项均成功读取，才能判断台账关联状态。</p>}
-            {associationFilter === 'all' && !localLoading && !projectLoading && entries.length === 0 && !dashboard?.sourceAvailable.registry && !responsibility && <p className="col-span-full p-3 text-sm text-slate-400">任务来源暂不可用。</p>}
+            {needsAssociationComparison && !comparisonReady && <p role="status" className="col-span-full rounded-lg border border-amber-300/20 bg-amber-300/5 p-3 text-xs text-amber-100">需本地台账与飞书工作项均成功读取，才能判断台账关联状态。</p>}
+            {associationFilter === 'all' && !localLoading && !projectLoading && displayEntries.length === 0 && !dashboard?.sourceAvailable.registry && !responsibility && <p className="col-span-full p-3 text-sm text-slate-400">任务来源暂不可用。</p>}
              {taskLaneOrder.map(({ key, title, note, titleTone, headerTone }) => <section key={key} id={`task-lane-${key}`} aria-label={`${title}任务`} data-mobile-active={mobileTaskLane === key} className="workspace-workbench__task-lane min-w-0 rounded-xl border border-white/10 bg-slate-950/40 p-2.5 scroll-mt-4">
               <div className={`mb-3 ${laneStatusOptions[key].length > 1 ? 'flex' : 'hidden'} min-w-0 items-center justify-between lg:flex lg:min-h-14 lg:gap-2 lg:rounded-lg lg:border lg:px-2.5 lg:py-2 ${headerTone} ${key === 'doing' ? 'workspace-workbench__lane-doing' : ''}`}>
                 <div className="hidden shrink-0 items-center lg:flex"><h3 className={`whitespace-nowrap text-sm font-semibold ${titleTone}`}>{title} <span className="ml-1 font-normal tabular-nums text-slate-400">{taskLanes[key].length}</span></h3><WorkspaceHelpBadge label={title} content={`${note}。筛选按卡片右上角汇总状态；只有一种状态时不显示筛选。`} /></div>
@@ -873,7 +880,7 @@ export default function WorkspaceConsolePage() {
                 </div>}
               </div>
             </section>)}
-            {(localLoading || projectLoading) && entries.length === 0 && <p className="p-3 text-sm text-slate-400">正在读取任务…</p>}
+            {(localLoading || projectLoading) && displayEntries.length === 0 && <p className="p-3 text-sm text-slate-400">正在读取任务…</p>}
           </div>
         </section>
         <details aria-label="我参与的流转中事项" className="min-w-0 rounded-2xl border border-white/10 bg-[#111927]">
@@ -1119,7 +1126,7 @@ function FeishuBusinessSummary({item}:{item:Pick<WorkbenchItem,'release'|'applic
 }
 function FeishuContextAlerts({items}:{items:Array<Pick<WorkbenchItem,'reasons'|'release'|'applicationCoverage'>>}) {
   const messages=[...new Set(items.flatMap(item=>[
-    ...(item.reasons?.some(reason=>reason!=='unmapped_role')?['部分责任证据待核实，详见来源信息。']:[]),
+    ...(responsibilityEvidenceReasons(item).some(reason=>reason!=='unmapped_role')?['部分责任证据待核实，详见来源信息。']:[]),
     ...(item.release?.error?[`发布信息未核实：${item.release.error}`]:[]),
     ...(item.release?.conflict?['关联发布字段存在冲突。']:[]),
     ...(item.applicationCoverage==='partial'?['关联申请信息尚未全部核实。']:[]),
@@ -1128,9 +1135,10 @@ function FeishuContextAlerts({items}:{items:Array<Pick<WorkbenchItem,'reasons'|'
 }
 
 function FeishuContext({ item }: { item: Pick<WorkbenchItem, 'typeKey' | 'reasons' | 'release' | 'applications' | 'applicationCoverage'> }) {
+  const reasons = responsibilityEvidenceReasons(item);
   return <div className="space-y-1 text-xs text-slate-400">
     {item.typeKey && <p>原生类型：{item.typeKey}</p>}
-    {!!item.reasons?.length && <p className="text-amber-300">{item.reasons.every(reason => reason === 'unmapped_role') ? '参与角色名称尚未取得；原生节点、子任务和流程状态分别保留。' : `证据待核实：${item.reasons.map(reason=>reason==='unverified_role_responsibility'?'角色已识别，当前处理责任尚未核实':reason).join('、')}`}</p>}
+    {reasons.length > 0 && <p className="text-amber-300">{reasons.every(reason => reason === 'unmapped_role') ? '参与角色名称尚未取得；原生节点、子任务和流程状态分别保留。' : `证据待核实：${reasons.map(reason=>reason==='unverified_role_responsibility'?'角色已识别，当前处理责任尚未核实':reason).join('、')}`}</p>}
     {item.release && <p>发布：{item.release.mode === 'canary' ? '金丝雀' : '普通'} · {item.release.version || '版本未核实'}{item.release.source === 'linked_story' && ' · 来自关联需求'}{item.release.conflict && ' · 发布字段冲突'}{item.release.error && ' · ' + item.release.error}</p>}
     {item.applicationCoverage && <p>申请覆盖：{{not_configured:'未配置',not_queried:'未查询',complete:'已核实',partial:'部分未核实'}[item.applicationCoverage]}</p>}
     {item.applications?.map(app => <p key={app.workItemId}>申请：{app.title} · {app.workItemId} · {app.status} · {app.source === 'native_relation' ? '原生关联' : '台账绑定'}{app.finishedAt && ' · 完成 ' + formatTime(app.finishedAt)}{app.reconciliationRequired && ' · 申请已完成，请核对需求发布节点'}{app.unfinishedSubtasks.length > 0 && ' · 未完子任务：' + app.unfinishedSubtasks.map(task => task.name).join('、')}</p>)}

@@ -42,16 +42,18 @@ export function requireWorkspaceRoot(root = WORKSPACE_ROOT, configuration: { con
   return root;
 }
 function requireWorkspaceEntry(root: string, segments: string[], directory: boolean): string {
-  const base = fs.realpathSync(requireWorkspaceRoot(root)), filename = path.resolve(root, ...segments);
+  const base = fs.realpathSync.native(requireWorkspaceRoot(root)), filename = path.resolve(root, ...segments);
   const relative = path.relative(path.resolve(root), filename);
   if (relative.startsWith('..') || path.isAbsolute(relative)) throw new ServiceError(422, '工作台文件越过业务根目录', 'WORKSPACE_FILE_INVALID');
   let current = path.resolve(root);
   for (const part of relative.split(path.sep)) {
     current = path.join(current, part);
-    if (!fs.existsSync(current)) throw new ServiceError(422, `工作台业务仓库缺少必要文件：${segments.join('/')}`, 'WORKSPACE_FILE_MISSING');
-    if (fs.lstatSync(current).isSymbolicLink()) throw new ServiceError(422, '工作台不读取链接目录或文件', 'WORKSPACE_FILE_INVALID');
+    const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!entry) throw new ServiceError(422, `工作台业务仓库缺少必要文件：${segments.join('/')}`, 'WORKSPACE_FILE_MISSING');
+    if (entry.isSymbolicLink()) throw new ServiceError(422, '工作台不读取链接目录或文件', 'WORKSPACE_FILE_INVALID');
+    if (current !== filename && !entry.isDirectory()) throw new ServiceError(422, `工作台业务仓库缺少必要文件：${segments.join('/')}`, 'WORKSPACE_FILE_MISSING');
   }
-  const resolved = fs.realpathSync(filename), actual = path.relative(base, resolved);
+  const resolved = fs.realpathSync.native(filename), actual = path.relative(base, resolved);
   if (actual.startsWith('..') || path.isAbsolute(actual) || (directory ? !fs.statSync(resolved).isDirectory() : !fs.statSync(resolved).isFile())) throw new ServiceError(422, '工作台文件边界或类型无效', 'WORKSPACE_FILE_INVALID');
   return filename;
 }

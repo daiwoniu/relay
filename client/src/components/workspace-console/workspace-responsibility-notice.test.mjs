@@ -5,7 +5,7 @@ import ts from 'typescript';
 import React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { responsibilityClassificationNotice } from './workspace-console-view-model.ts';
+import { responsibilityClassificationNotice, responsibilityEvidenceReasons } from './workspace-console-view-model.ts';
 import { loadWorkbenchDetailSnapshot } from './workspace-task-detail.ts';
 
 const compiled = ts.transpileModule(fs.readFileSync(new URL('./WorkspaceResponsibilityNotice.tsx', import.meta.url), 'utf8'), {
@@ -14,7 +14,7 @@ const compiled = ts.transpileModule(fs.readFileSync(new URL('./WorkspaceResponsi
 const module = { exports: {} };
 new Function('require', 'module', 'exports', compiled)(name => {
   if (name === 'react/jsx-runtime') return jsx;
-  if (name === './workspace-console-view-model.ts') return { responsibilityClassificationNotice };
+  if (name === './workspace-console-view-model.ts') return { responsibilityClassificationNotice, responsibilityEvidenceReasons };
   throw new Error(`Unexpected dependency: ${name}`);
 }, module, module.exports);
 const render = responsibility => renderToStaticMarkup(React.createElement(module.exports.default, { responsibility }));
@@ -47,4 +47,26 @@ test('全局责任数量只出现在主列表，单项详情不重复全局警�
   assert.equal((page.match(/<WorkspaceResponsibilityNotice responsibility=\{responsibility\}/g) ?? []).length, 1);
   assert.equal((page.match(/<WorkspaceResponsibilityNotice responsibility=\{detailResponsibility\}/g) ?? []).length, 0);
   assert.doesNotMatch(page, /responsibilityClassificationNotice\(/);
+});
+
+test('旧快照忽略已结束节点的未完子任务，仍列出确实缺少状态证据的工作项', () => {
+  const endedNode = { workItemId: '124', title: '已过验收的工作项', reasons: ['unfinished_subtask_in_completed_node'] };
+  assert.equal(render({ complete: false, unverifiedCount: 1, relationCoverage: 'complete', workbenchItems: [endedNode] }), '');
+  const html = render({ complete: false, unverifiedCount: 2, relationCoverage: 'complete',
+    items: [{ workItemId: '789' }],
+    workbenchItems: [
+      endedNode,
+      { workItemId: '123', title: '接口回归验证', reasons: ['unknown_subtask_node'],
+        mySubtasks: [
+          { id: '456', title: '回归测试', nodeName: '测试验收', phase: 'unknown', passed: false },
+          { id: '457', title: '已验收子任务', phase: 'completed', passed: true },
+        ] },
+      { workItemId: '789', title: '已分类事项', reasons: ['unmapped_role'] },
+    ],
+  });
+  assert.match(html, /还有 1 个候选待核实/);
+  assert.match(html, /接口回归验证（工作项 123）/);
+  assert.match(html, /未完成子任务的所属节点状态待核实/);
+  assert.match(html, /子任务「回归测试」（456） · 节点「测试验收」/);
+  assert.doesNotMatch(html, /已过验收的工作项|已验收子任务|已分类事项/);
 });

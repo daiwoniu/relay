@@ -70,8 +70,9 @@ function resolveRoleDefinitions(fact: FeishuFact, definitions: FlowRoleDefinitio
   if (hasNativeClassification(fact)) {
     fact.reasons.splice(index, 1);
   } else if (fact.reasons.length === 1 && fact.myNodes.length
-    && fact.myNodes.every(node => node.phase === 'completed') && fact.mySubtasks.every(task => task.passed)) {
-    // A workflow may still be open for other people after all of my assigned work is complete.
+    && fact.myNodes.every(node => node.phase === 'completed')
+    && fact.mySubtasks.every(task => task.passed || task.phase === 'completed')) {
+    // Work on ended nodes does not make the open workflow a current responsibility.
     fact.actionability = 'noncurrent';
     fact.reasons.splice(index, 1);
   } else {
@@ -118,7 +119,6 @@ export function projectResponsibility(item: Row, subtasks: Row[], client: Feishu
     if (!taskOwners.includes(user)) { if (!task.passed) throw new Error('未完成子任务候选负责人不匹配'); continue; }
     const node = nodes.find(node => String(node.id) === nodeId), taskPhase = phase(node?.status);
     if (!task.passed && taskPhase === 'unknown') reasons.push('unknown_subtask_node');
-    if (!task.passed && taskPhase === 'completed') reasons.push('unfinished_subtask_in_completed_node');
     mySubtasks.push({ id: taskId, title: String(task.name || `飞书子任务 ${taskId}`), owners: taskOwners, passed: task.passed,
       createdAt:orderingTimestamp(task.created_at),updatedAt:orderingTimestamp(task.updated_at),
       finishedAt: timestamp(task.finish_time ?? task.finished_at), nodeId, nodeName: typeof node?.name === 'string' ? node.name : null, phase: taskPhase });

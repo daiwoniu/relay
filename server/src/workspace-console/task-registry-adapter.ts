@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { readTaskRegistry,readTaskDirectoryTitle, type TaskRegistryProjection } from './task-registry-reader.js';
 import { readWorkspaceRuns } from './workspace-runs-reader.js';
+import type { WorkspaceRunProjection } from './run-projection.js';
 import { readObservedTaskActivity } from './activity-duration.js';
 import type { FlowRoleDefinition } from '../integrations/feishu/client.js';
 
@@ -12,6 +13,7 @@ export function taskRegistryResponsibilityRoles(type: string, definitions: FlowR
 /** First supported repository format. External objects never determine local delivery identity. */
 export class TaskRegistryAdapter {
   private pending: Promise<TaskRegistryProjection> | null = null;
+  private pendingRuns: Promise<WorkspaceRunProjection[]> | null = null;
   constructor(readonly root: string, readonly workspaceId: string) {}
   registry(): Promise<TaskRegistryProjection> {
     if (!this.pending) this.pending = readTaskRegistry(this.root).finally(() => { this.pending = null; });
@@ -20,8 +22,16 @@ export class TaskRegistryAdapter {
   associations(): Promise<TaskRegistryProjection> {
     return readTaskRegistry(this.root, {includeEvidence:false});
   }
-  async runs() {
-    const [registry, runs] = await Promise.all([this.registry(), readWorkspaceRuns(this.root)]);
+  runs(): Promise<WorkspaceRunProjection[]> {
+    if (!this.pendingRuns) this.pendingRuns = this.readRuns().finally(() => { this.pendingRuns = null; });
+    return this.pendingRuns;
+  }
+  private async readRuns() {
+    const [registryResult, runsResult] = await Promise.allSettled([this.registry(), readWorkspaceRuns(this.root)]);
+    if (registryResult.status === 'rejected') throw registryResult.reason;
+    if (runsResult.status === 'rejected') throw runsResult.reason;
+    const registry = registryResult.value;
+    const runs = runsResult.value;
     const byDirectory = new Map<string, string | null>();
     for (const task of registry.tasks) if (task.taskPath) {
       const key = path.resolve(this.root, task.taskPath).toLowerCase();

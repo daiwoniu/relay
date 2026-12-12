@@ -1,4 +1,4 @@
-import type { WorkspaceConsoleResponsibilityDto } from '../../generated/relay-contracts';
+import type { WorkspaceConsoleDashboardDto, WorkspaceConsoleResponsibilityDto } from '../../generated/relay-contracts';
 import { primaryFeishuWorkItemId } from './workspace-task-identity.ts';
 import { groupTaskEntries, groupTaskEntriesByLane, localTaskLane, pendingTaskUpdatedAt, selectGroupPrimaryEntry, taskDisplayEntryUpdatedAt, taskEntryLane, taskEntryProgressAt, trackedOpenFeishuItems, type TaskEntry, type TaskGroup, type GroupedTaskEntry, type TaskLane } from './workspace-console-view-model.ts';
 
@@ -97,4 +97,28 @@ export function trackingItemsForMatters(report: WorkspaceConsoleResponsibilityDt
 export function selectMatterEntries(matters: GroupedTaskEntry[], selected: TaskEntry[]): GroupedTaskEntry[] {
   const keys=new Set(selected.map(entry=>entry.key));
   return matters.filter(entry=>entry.kind==='group'?entry.members.some(member=>keys.has(member.key)):keys.has(entry.key));
+}
+
+export function selectFeishuMattersWithoutLocalLedger(
+  matters: GroupedTaskEntry[],
+  tasks: WorkspaceConsoleDashboardDto['tasks'],
+  report: WorkspaceConsoleResponsibilityDto | null,
+): GroupedTaskEntry[] {
+  const ledgerIds = new Set(tasks.map(task => task.id));
+  const linkedFeishuIds = new Set(tasks.flatMap(task => task.feishuWorkItemIds));
+  for (const item of [...(report?.items ?? []), ...(report?.localAssociated ?? []), ...(report?.workbenchItems ?? [])]) {
+    if (item.localTaskIds?.some(id => ledgerIds.has(id))) linkedFeishuIds.add(item.workItemId);
+  }
+  for (const parent of report?.workbenchItems ?? []) {
+    for (const child of parent.mySubtasks) {
+      if (child.localTaskIds?.some(id => ledgerIds.has(id))) linkedFeishuIds.add(child.id);
+    }
+  }
+  return matters.filter(entry => {
+    if (entry.kind === 'local' || cardLocalTasks(entry).length > 0) return false;
+    if (entry.kind === 'project') return !linkedFeishuIds.has(entry.item.workItemId);
+    return !linkedFeishuIds.has(entry.parent.workItemId)
+      && !entry.parent.mySubtasks.some(child => linkedFeishuIds.has(child.id))
+      && !entry.members.some(member => member.kind === 'project' && linkedFeishuIds.has(member.item.workItemId));
+  });
 }

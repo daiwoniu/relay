@@ -2,7 +2,7 @@ import { requestJson } from './client';
 import type { WorkspaceConsoleDashboardDto, WorkspaceConsoleResponsibilityDto, WorkspaceOperationRecordsDto, WorkspaceTaskSessionLinkResponseDto } from '../generated/relay-contracts';
 
 export function getWorkspaceConsoleDashboard(signal?: AbortSignal, force = false): Promise<WorkspaceConsoleDashboardDto> {
-  return requestJson<WorkspaceConsoleDashboardDto>(`/api/admin/workspace-console/dashboard${force ? '?refresh=1' : ''}`, { signal, timeoutMs: 12_000, cache: 'no-store' });
+  return requestJson<WorkspaceConsoleDashboardDto>(`/api/admin/workspace-console/dashboard${force ? '?refresh=1' : ''}`, { signal, timeoutMs: 60_000, cache: 'no-store' });
 }
 
 export type ResponsibilityRefreshTrigger = 'open' | 'auto' | 'retry' | 'manual' | 'detail';
