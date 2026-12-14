@@ -63,7 +63,8 @@ test('引擎维护使用桌面双列、移动单列和状态驱动渐进披露',
   assert.match(source, /getEngineMaintenancePresentation/);
   assert.match(source, /版本与安装详情/);
   assert.match(source, /更多维护操作/);
-  assert.match(source, /lg:hidden/);
+  assert.match(source, /全部检查更新/);
+  assert.match(source, /onCheck=\{\(\) => void state\.checkLatest\(engine\.engineId\)/);
   assert.match(source, /lg:flex-row/);
   assert.doesNotMatch(source, /Readiness<\/dt>/);
 });
@@ -97,18 +98,30 @@ test('引擎维护执行中展示统一动态进度，终态保留静态结果',
   assert.match(source, /state\.operation\?\.status === 'completed'/);
   assert.match(source, /state\.operation\?\.status === 'failed'/);
   // 停滞的操作保持可交互与可关闭；只有活跃提交、中止和正常跟踪期间锁交互。
-  assert.match(source, /interactionLocked = state\.submitting \|\| state\.aborting \|\| \(state\.tracking && !stalled\)/);
+  assert.match(source, /interactionLocked = state\.submitting \|\| state\.aborting;/);
+  assert.match(source, /maintenanceBusy = interactionLocked \|\| state\.tracking/);
+  assert.match(source, /onClick=\{state\.resume\}/);
+  assert.match(hookSource, /if \(operationAbortRef\.current\) return/);
   // stalled 不依赖 tracking：轮询超时后操作仍在后台，提示与中止入口必须保留。
   assert.match(source, /stalled = state\.operation\?\.status === 'processing' && state\.operation\.stalled === true/);
   assert.match(source, /output=\{state\.operationOutput\}/);
   assert.match(source, /!state\.tracking && state\.operationOutput/);
 });
 
-test('引擎维护停滞时展示长时间无进展提示与继续等待、中止回退操作', () => {
+test('维护停滞时说明中止影响，不承诺自动回退', () => {
   assert.match(source, /长时间无进展/);
-  assert.match(source, /中止并回退/);
+  assert.match(source, /请求中止/);
+  assert.doesNotMatch(source, /中止并回退/);
+  assert.match(source, /可能需要重新安装/);
   assert.match(source, /关闭面板继续等待/);
   assert.match(source, /void state\.abort\(\)/);
+  assert.match(hookSource, /await abortEngineMaintenanceOperation[\s\S]*finally[\s\S]*if \(!tracking && !operationAbortRef\.current\) void trackOperation\(operation, true\)/);
+  assert.match(hookSource, /clearExpiredOperation\(next,[\s\S]*setOperation\(null\)[\s\S]*await refresh\(\)/);
+});
+
+test('仅确认 npm 来源且空闲时显示豆包全局更新命令', () => {
+  assert.match(source, /engine\.installSource === 'official_npm_global' && !engine\.activeInstanceCount && !engine\.activeTaskCount &&\s*<MaintenanceCommand label="更新/);
+  assert.match(source, /按原安装方式更新/);
 });
 
 test('引擎维护临时错误只属于当前打开的引擎面板', () => {
@@ -144,4 +157,10 @@ test('引擎维护轮询超时或异常后解除本地跟踪锁定', () => {
   assert.match(hookSource, /setTracking\(true\)[\s\S]*pollEngineMaintenanceOperation/);
   assert.match(hookSource, /finally \{[\s\S]*operationAbortRef\.current === controller[\s\S]*setTracking\(false\)/);
   assert.match(hookSource, /return \{[^}]*tracking,/);
+});
+
+test('轮询结束和重开面板恢复终态共用维护同步逻辑', () => {
+  assert.match(hookSource, /await syncCompleted\(terminal, controller.signal\)/);
+  assert.match(hookSource, /setOperation\(remembered\)[\s\S]*syncCompleted\(remembered, controller.signal\)/);
+  assert.match(hookSource, /before.concurrencyByResourceKey !== current.concurrencyByResourceKey/);
 });

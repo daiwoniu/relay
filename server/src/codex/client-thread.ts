@@ -1,4 +1,6 @@
 import { RELAY_FILE_CHANGE_REPORT_TOOL_SPEC } from '../messages/file-change-report.js';
+import { hostTools } from '../engine/host-tools.js';
+import { actionSpec } from '../engine/tool-bridge.js';
 import { DESKTOP_ACTION_TOOL_SPEC, DESKTOP_BROWSER_TOOL_SPEC } from './desktop-browser.js';
 
 export interface ThreadOpenRequest {
@@ -35,9 +37,10 @@ export function buildThreadOpenRequest(threadId?: string | null, cwd?: string, m
   if (threadId) params.excludeTurns = true;
   if (cwd) params.cwd = cwd;
   if (!threadId && modelId) params.model = modelId;
-  if (!threadId) params.dynamicTools = desktopBrowser
-    ? [RELAY_FILE_CHANGE_REPORT_TOOL_SPEC, DESKTOP_BROWSER_TOOL_SPEC, DESKTOP_ACTION_TOOL_SPEC]
-    : [RELAY_FILE_CHANGE_REPORT_TOOL_SPEC];
+  if (!threadId) params.dynamicTools = [
+    ...(hostTools.codex.fileReport === 'dynamic' ? [RELAY_FILE_CHANGE_REPORT_TOOL_SPEC] : []),
+    ...(desktopBrowser && hostTools.codex.desktop === 'dynamic' ? [DESKTOP_BROWSER_TOOL_SPEC, DESKTOP_ACTION_TOOL_SPEC, actionSpec] : []),
+  ];
   return {
     method: threadId ? 'thread/resume' : 'thread/start',
     params,

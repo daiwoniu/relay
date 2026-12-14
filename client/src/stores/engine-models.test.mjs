@@ -79,3 +79,25 @@ test('失效后只重新加载指定引擎目录并保留模型偏好草稿', as
     ['codex', false],
   ]);
 });
+
+test('维护失效后，旧请求的成功和失败均不会覆盖新目录或清除新请求', async () => {
+  const pending = [];
+  const store = createEngineModelsStore(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  const { load, invalidate } = store.getState();
+  const first = load('codex');
+  invalidate('codex');
+  const second = load('codex');
+  invalidate('codex');
+  const latest = load('codex');
+  assert.equal(pending.length, 3);
+  pending[0].resolve(catalog());
+  await first;
+  assert.equal(store.getState().byEngine.codex.status, 'loading');
+  assert.equal(load('codex'), latest);
+  pending[2].resolve({ ...catalog(), fetchedAt: 3 });
+  await latest;
+  pending[1].reject(new Error('expired'));
+  await assert.rejects(second, /expired/);
+  assert.equal(store.getState().byEngine.codex.status, 'ready');
+  assert.equal(store.getState().byEngine.codex.catalog.fetchedAt, 3);
+});

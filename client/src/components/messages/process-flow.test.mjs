@@ -865,7 +865,9 @@ test('完成流程不把交互问题记录当最终回复，也不跨会话或�
   const flows=buildCompletedFlows([message('wrong','user','t1',{session_id:'s2'}),message('orphan','user',''),message('question','assistant','t1',{phase:'interaction'}),message('done','assistant','t1',{phase:'final_answer'}),message('legacy','assistant','')],new Map(),project);
   assert(!flows.has('question')); assert.equal(flows.get('done').root.positionKnown,false);
   assert.equal(flows.get('legacy').root.positionKnown,false);
-  assert.equal(buildCompletedFlows([message('cb','assistant','t1',{modelInfo:{engineId:'codebuddy'}})],new Map(),project).size,0);
+  for (const engineId of ['codebuddy', 'opencode', 'zcode']) {
+    assert.equal(buildCompletedFlows([message('cb','assistant','t1',{modelInfo:{engineId}})],new Map(),project).size,1);
+  }
 });
 
 test('项目资源区分同名仓库、跨项目操作和非文件来源，单个事件不重复计数', () => {

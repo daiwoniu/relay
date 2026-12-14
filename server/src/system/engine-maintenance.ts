@@ -70,7 +70,7 @@ export function createEngineMaintenanceService(dependencies: EngineMaintenanceSe
   let active: { user:Pick<EngineMaintenanceUser,'id'|'role'>;operationId: string; engineId: EngineId; action: EngineMaintenanceAction; startedAt: number; confirmInterrupt?:boolean; confirming?:boolean; committed?:boolean;commitAttempted?:boolean } | null = null;
   let cancelExpiry: (() => void) | null = null;
   const operations = new Map<string, EngineMaintenanceOperationDto>();
-  const processingStartedAt = new Map<string, number>();
+  const lastProgressAt = new Map<string, number>();
   const unavailableEngines = new Set<EngineId>();
   const quotaDeferredEngines = new Set<EngineId>();
   const createOperationId = dependencies.createOperationId ?? randomUUID;
@@ -88,14 +88,14 @@ export function createEngineMaintenanceService(dependencies: EngineMaintenanceSe
     settle(operation.operationId,safeToRelease);
     remember(operation);
     if (active?.operationId === operation.operationId) active = null;
-    processingStartedAt.delete(operation.operationId);
+    lastProgressAt.delete(operation.operationId);
     cancelExpiry?.(); cancelExpiry = null;
   };
   // 停滞只是提示：不改变操作状态，也不释放闸门，由用户决定继续等待或中止回退。
   const projectStalled = (operation: EngineMaintenanceOperationDto): EngineMaintenanceOperationDto => {
     if (operation.status !== 'processing') return operation;
-    const startedAt = processingStartedAt.get(operation.operationId);
-    return startedAt !== undefined && now() - startedAt >= STALLED_OPERATION_MS
+    const progressAt = lastProgressAt.get(operation.operationId);
+    return progressAt !== undefined && now() - progressAt >= STALLED_OPERATION_MS
       ? { ...operation, stalled: true }
       : operation;
   };
@@ -202,7 +202,7 @@ export function createEngineMaintenanceService(dependencies: EngineMaintenanceSe
     cancelExpiry?.(); cancelExpiry = null;
     const current = operations.get(operationId);
     if (current) {
-      processingStartedAt.set(operationId, now());
+      lastProgressAt.set(operationId, now());
       remember({ ...current, status: 'processing', message: '维护操作正在执行' });
     }
     return true;
@@ -266,7 +266,15 @@ export function createEngineMaintenanceService(dependencies: EngineMaintenanceSe
     },
     abortOperation,
     getOperationOutput: async (operationId: string) => {
-      try { return await dependencies.getOperationOutput?.(operationId) ?? null; } catch { return null; }
+      try {
+        const output = await dependencies.getOperationOutput?.(operationId) ?? null;
+        const previous = lastProgressAt.get(operationId);
+        if (previous !== undefined && output?.operationId === operationId && output.lines.length
+          && output.updatedAt > previous && output.updatedAt <= now()) {
+          lastProgressAt.set(operationId, output.updatedAt);
+        }
+        return output;
+      } catch { return null; }
     },
     reserve, confirm, complete,
     isOperationInProgress: () => active !== null,

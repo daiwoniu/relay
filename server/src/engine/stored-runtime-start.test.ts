@@ -5,6 +5,10 @@ import { createSessionRuntimeState } from './runtime.js';
 import { fixture } from '../storage/storage-fixture.test-support.js';
 import { StorageWorkerClient } from '../storage/worker-client.js';
 import type { EngineEventEnvelope } from './events.js';
+import { codexEventSource, toEngineEvent } from '../codex/adapter.js';
+import type { RelayWSMessage } from '../codex/protocol.js';
+import { projectStoredRuntimeMetrics } from '../ws/stored-runtime-metrics.js';
+import { finishStoredAssistant } from '../ws/stored-assistant-terminal.js';
 
 const event=(turnId='turn'):EngineEventEnvelope=>({engineId:'codex',payload:{type:'turn_start',turnId},
   meta:{source:'realtime',sequence:1,observedAt:100,eventId:`start:${turnId}`,externalSessionId:'thread',externalTurnId:turnId}});
@@ -50,6 +54,51 @@ test('durable stop intent wins even if an intervening projection reset the statu
     assert.equal(h.f.scalar('SELECT count(*) FROM engine_resource_leases'),1);
   }finally{await h.close();}
 });
+test('Codex retries switch only the active external turn and commit one answer and one lease', async () => {
+  const h = await setup();
+  let sequence = 0;
+  async function route(message: RelayWSMessage) {
+    const payload = toEngineEvent(message);
+    assert.ok(payload);
+    const meta = { source: codexEventSource(payload), sequence: ++sequence, observedAt: Date.now(),
+      externalSessionId: 'thread', externalTurnId: 'turnId' in payload ? payload.turnId : undefined };
+    await h.bound.route({ engineId: 'codex', payload, meta }, async (envelope, context) => {
+      if (payload.type === 'message_complete') {
+        await finishStoredAssistant(h.runtime, payload, context, { messageId: 'answer', now: Date.now(), fileChanges: {} });
+      } else await projectStoredRuntimeMetrics(h.runtime, envelope, context);
+    });
+  }
+  try {
+    await route({ type: 'capacity_observation', observation: { type: 'request_retry' } });
+    await route({ type: 'turn_start', turnId: 'first' });
+    const startedAt = h.runtime.turnStartTime;
+    for (const [previous, next] of [['first', 'second'], ['second', 'third']]) {
+      await route({ type: 'capacity_observation', observation: { type: 'completion_retry' } });
+      await route({ type: 'turn_start', turnId: next, retryOfTurnId: previous });
+      assert.equal(h.runtime.currentTurnId, next);
+      assert.equal(h.runtime.turnStartTime, startedAt);
+      assert.equal(h.f.scalar('SELECT active_turn_id FROM sessions'), next);
+    }
+    await route({ type: 'message_complete', turnId: 'third', content: 'done' });
+    assert.equal(h.f.scalar("SELECT turn_id FROM messages WHERE id='answer'"), 'third');
+    assert.equal(h.f.scalar('SELECT count(*) FROM engine_resource_leases'), 0);
+    for (const [type, count] of [['request_retry', 1], ['completion_retry', 2], ['start_accepted', 1]]) {
+      assert.equal(h.f.scalar(`SELECT count(*) FROM engine_capacity_events WHERE event_type='${type}'`), count);
+    }
+  } finally { await h.close(); }
+});
+
+test('a retry marker alone cannot authorize replacing an active turn', async () => {
+  const h = await setup();
+  try {
+    await h.bound.route(event(), () => {});
+    const replacement = event('replacement');
+    replacement.payload = { type: 'turn_start', turnId: 'replacement', retryOfTurnId: 'turn' };
+    await assert.rejects(h.bound.route(replacement, () => assert.fail('unexpected replacement')));
+    assert.equal(h.f.scalar('SELECT active_turn_id FROM sessions'), 'turn');
+  } finally { await h.close(); }
+});
+
 test('a different turn cannot overwrite a turn already running for the same attempt',async()=>{
   const h=await setup();try{await h.bound.route(event(),()=>{});await assert.rejects(h.bound.route(event('replacement'),()=>assert.fail('must not publish replacement')));
     assert.equal(h.f.scalar('SELECT active_turn_id FROM sessions'),'turn');assert.equal(h.runtime.currentTurnId,'turn');

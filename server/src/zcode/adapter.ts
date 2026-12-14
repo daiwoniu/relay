@@ -29,6 +29,8 @@ export const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 20 * 60_000;
  * 只由第一个看到的连接应答一次,避免向 app-server 重复回包。
  */
 const answeredServerRequests = new WeakMap<object, Set<string | number>>();
+const retiredTransports = new WeakSet<object>();
+const connectionCounts = new WeakMap<object, number>();
 
 type RecordValue = Record<string, any>;
 type ZcodeUsage = Extract<EngineEvent, { type: 'token_usage' }>['usage'];
@@ -241,14 +243,13 @@ export function parseZcodeTodoPlan(value: unknown): Array<{ step: string; status
 
 interface ActiveZcodePrompt {
   turnId: string;
-  completed: boolean;
+  sendRequestId?: string | number;
+  providerTurnId?: string;
   finalContent: string;
   processContent: string;
-  latestUsage: ZcodeUsage | null;
   cancelRequested: boolean;
   started: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
-  rejectStall: (error: Error) => void;
   promise: Promise<void>;
 }
 
@@ -516,9 +517,13 @@ export class ZcodeAdapter implements EngineAdapter {
     let externalSessionId = options.externalSessionId;
     let readyPromise: Promise<void>;
     let activePrompt: ActiveZcodePrompt | null = null;
-    /** send 受理后 activePrompt 会被 finally 清空;终态 turn.completed 用它投影 message_complete。 */
-    let lastPrompt: ActiveZcodePrompt | null = null;
+    let detached = false;
+    let sessionCatalog: EngineModelCatalog | undefined;
     const recentCompletedNotices = new Set<string>();
+    const rememberCompletion = (identity: string) => {
+      recentCompletedNotices.add(identity);
+      if (recentCompletedNotices.size > 128) recentCompletedNotices.delete(recentCompletedNotices.values().next().value!);
+    };
     let currentModelId: string | null = null;
     let currentReasoningLevel: string | null = null;
     /** turn.completed 不带 contextWindow;从 create/resume result 与 session.updated 事件跟踪。 */
@@ -531,7 +536,6 @@ export class ZcodeAdapter implements EngineAdapter {
     let lastContextTokens: number | null = null;
     /** 最后一步模型请求的单步用量(session.updated);turn.completed 的 usage 是回合累计计费口径。 */
     let lastStepUsage: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningOutputTokens: number } | null = null;
-    let activeRequestCount = 0;
     const pendingRequests = new Map<string | number, {
       resolve: (value: RecordValue) => void;
       reject: (error: Error) => void;
@@ -552,18 +556,18 @@ export class ZcodeAdapter implements EngineAdapter {
       emit({ type: 'error', diagnostic: mapZcodeError(error) }, source);
     };
 
-    const transport = this.manager.acquire(options.sessionId, options.cwd);
+    let transport = this.manager.acquire(options.sessionId, options.cwd);
+    connectionCounts.set(transport, (connectionCounts.get(transport) ?? 0) + 1);
     const touchProcess = () => this.manager.touch(options.cwd);
 
     const request = (method: string, params: RecordValue, timeoutMs: number = this.requestTimeoutMs): Promise<RecordValue> => {
       // id 由 transport 进程级发号:多会话共享进程时 id 全进程唯一,应答不会命中其他连接的 pending 表。
       const id = transport.nextRequestId();
-      activeRequestCount += 1;
+      if (method === 'session/send' && activePrompt) activePrompt.sendRequestId = id;
       const effectiveTimeout = timeoutMs > 0 ? timeoutMs : null;
       return new Promise<RecordValue>((resolve, reject) => {
         const timer = effectiveTimeout === null ? null : setTimeout(() => {
           pendingRequests.delete(id);
-          activeRequestCount -= 1;
           reject(new Error(`${method} 请求超时（${effectiveTimeout}ms）`));
         }, effectiveTimeout);
         timer?.unref?.();
@@ -573,24 +577,42 @@ export class ZcodeAdapter implements EngineAdapter {
         } catch (error) {
           if (timer) clearTimeout(timer);
           pendingRequests.delete(id);
-          activeRequestCount -= 1;
           reject(error instanceof Error ? error : new Error(String(error)));
         }
       });
     };
 
+    const announcedInteractions = new Map<string, { id: string | number; settled: boolean }>();
+    const finishPrompt = (prompt: ActiveZcodePrompt) => {
+      if (activePrompt !== prompt) return;
+      activePrompt = null;
+      if (prompt.idleTimer) clearTimeout(prompt.idleTimer);
+      announcedInteractions.clear();
+      if (prompt.sendRequestId !== undefined) {
+        const pending = pendingRequests.get(prompt.sendRequestId);
+        pendingRequests.delete(prompt.sendRequestId);
+        // A terminal notification can precede the send receipt. Ignore any late acknowledgement.
+        pending?.resolve({});
+      }
+      if (prompt.providerTurnId) rememberCompletion(JSON.stringify(['turn', prompt.providerTurnId]));
+    };
     const refreshPromptActivity = () => {
       const prompt = activePrompt;
       if (!prompt?.started) return;
       if (prompt.idleTimer) clearTimeout(prompt.idleTimer);
       prompt.idleTimer = setTimeout(() => {
-        prompt.rejectStall(new ZcodePromptStalledError(this.promptIdleTimeoutMs));
+        if (closed || activePrompt !== prompt) return;
+        finishPrompt(prompt);
+        if (!prompt.cancelRequested) {
+          void request('session/stop', { sessionId: externalSessionId }, this.cancelConfirmationTimeoutMs).catch(() => {});
+        }
+        emitError(new ZcodePromptStalledError(this.promptIdleTimeoutMs));
+        closeConnection(true);
       }, this.promptIdleTimeoutMs);
       prompt.idleTimer.unref?.();
     };
 
-    const announcedInteractions = new Map<string, { id: string | number; settled: boolean }>();
-    const offTransportMessage = transport.onMessage((message) => {
+    const onTransportMessage: Parameters<ZcodeStdioTransport['onMessage']>[0] = (message) => {
       if (message.method && message.id !== undefined && message.id !== null) {
         // 反向交互交给会话，宿主请求直接按协议应答。
         // 共享进程的多个连接都会收到广播,只有第一个看到的连接应答并去重。
@@ -610,8 +632,14 @@ export class ZcodeAdapter implements EngineAdapter {
         }
         if (answered.has(message.id)) return;
         answered.add(message.id);
+        // 旧传输即使只剩一个会话，也可能收到已退出会话的迟到请求。
+        const ambiguous = !messageSessionId && (connectionCounts.get(transport) !== 1 || retiredTransports.has(transport));
+        if (interactive && (detached || ambiguous || activePrompt?.cancelRequested)) {
+          transport.send({ id: message.id, error: { code: -32602, message: 'ZCode 交互缺少明确的活动会话归属' } });
+          return;
+        }
         touchProcess();
-        refreshPromptActivity();
+        if (messageSessionId || interactive) refreshPromptActivity();
         if (interactive) {
           const logicalId = typeof messageParams.requestId === 'string' ? messageParams.requestId : undefined;
           const key = logicalId ? `interaction:${logicalId}` : `wire:${typeof message.id}:${message.id}`;
@@ -642,7 +670,6 @@ export class ZcodeAdapter implements EngineAdapter {
         if (!entry) return;
         if (entry.timer) clearTimeout(entry.timer);
         pendingRequests.delete(message.id);
-        activeRequestCount -= 1;
         if (message.error) {
           const errorText = typeof message.error.message === 'string' ? message.error.message : 'ZCode 请求失败';
           entry.reject(Object.assign(new Error(errorText), { rpcCode: message.error.code }));
@@ -652,11 +679,9 @@ export class ZcodeAdapter implements EngineAdapter {
         return;
       }
       if (message.method === 'session/event') {
-        touchProcess();
-        refreshPromptActivity();
         handleEvent(message.params as RecordValue);
       }
-    });
+    };
 
     const handleEvent = (params: RecordValue) => {
       if (!params || params.sessionId !== externalSessionId) return;
@@ -664,17 +689,21 @@ export class ZcodeAdapter implements EngineAdapter {
       const payload = params.payload && typeof params.payload === 'object' ? params.payload as RecordValue : {};
       const turnId = typeof params.turnId === 'string' ? params.turnId : undefined;
       const eventId = typeof params.eventId === 'string' ? params.eventId : undefined;
-      const completionIdentity = type === 'turn.completed' && (turnId || eventId)
-        ? createHash('sha256').update(JSON.stringify(turnId ? ['turn', turnId] : ['event', eventId])).digest('hex')
-        : undefined;
-      // Remember subscription replays before a prompt starts, so delayed copies cannot settle a later prompt.
-      if (completionIdentity) {
-        if (recentCompletedNotices.has(completionIdentity)) return;
-        recentCompletedNotices.add(completionIdentity);
-        if (recentCompletedNotices.size > 128) recentCompletedNotices.delete(recentCompletedNotices.values().next().value!);
+      const identity = turnId ? JSON.stringify(['turn', turnId]) : eventId ? JSON.stringify(['event', eventId]) : undefined;
+      if (identity && recentCompletedNotices.has(identity)) return;
+
+      if (turnId && activePrompt?.providerTurnId && activePrompt.providerTurnId !== turnId) return;
+      if (turnId && activePrompt?.started && (type === 'turn.started' || type === 'model.streaming')) {
+        activePrompt.providerTurnId = turnId;
       }
+      const completionIdentity = type === 'turn.completed' && identity
+        ? createHash('sha256').update(identity).digest('hex') : undefined;
+      // Remember subscription replays before a prompt starts, so delayed copies cannot settle a later prompt.
+      if (type === 'turn.completed' && identity) rememberCompletion(identity);
       // Subscribe/resume may replay old events while a new prompt is still being prepared.
       if(activePrompt&&!activePrompt.started&&['session.updated','model.streaming','tool.updated','turn.completed'].includes(type))return;
+      touchProcess();
+      refreshPromptActivity();
       // session.updated(模型每步流结束)携带权威 contextWindow 与单步上下文占用,供终态
       // token_usage 投影与压缩检测。占用较上次观测骤降过半(且上次至少 5 万 token,排除正常
       // 波动)判定 ZCode 在后台自动压缩了一次上下文,投影 context_compaction 通知驱动前端计数。
@@ -711,13 +740,15 @@ export class ZcodeAdapter implements EngineAdapter {
         const kind = typeof payload.kind === 'string' ? payload.kind : '';
         const assistantMessageId = typeof payload.assistantMessageId === 'string' ? payload.assistantMessageId : stableId(options.sessionId, 'msg', ++sequence);
         if (kind === 'text_delta' && typeof payload.delta === 'string' && payload.delta) {
-          const prompt=activePrompt??lastPrompt;if(!prompt?.started||prompt.completed)return;
+          const prompt = activePrompt;
+          if (!prompt?.started) return;
           prompt.finalContent += payload.delta;
           emit({ type: 'delta', itemId: assistantMessageId, content: payload.delta, phase: 'final_answer' }, 'realtime', eventId);
           return;
         }
         if (kind === 'reasoning_delta' && typeof payload.delta === 'string' && payload.delta) {
-          const prompt=activePrompt??lastPrompt;if(!prompt?.started||prompt.completed)return;
+          const prompt = activePrompt;
+          if (!prompt?.started) return;
           prompt.processContent += payload.delta;
           emit({ type: 'delta', itemId: `${assistantMessageId}:commentary`, content: payload.delta, phase: 'commentary' }, 'realtime', eventId);
           return;
@@ -826,7 +857,7 @@ export class ZcodeAdapter implements EngineAdapter {
         return;
       }
       if (type === 'turn.completed') {
-        const prompt=activePrompt??lastPrompt;if(prompt?.completed)return;
+        const prompt = activePrompt;
         announcedInteractions.clear();
         const usage = payload.usage && typeof payload.usage === 'object' ? payload.usage as RecordValue : {};
         // turn.completed 的 usage 是整回合累计计费口径(每步全量 input 重复计入,长回合远超窗口),
@@ -868,7 +899,6 @@ export class ZcodeAdapter implements EngineAdapter {
           }
           lastContextTokens = contextUsage.totalTokens;
         }
-        if (activePrompt) activePrompt.latestUsage = latestUsage;
         const consumption = prompt?.started && completionIdentity ? readTokenConsumption({
           source: 'zcode_turn', turnId: prompt.turnId, providerIdentity: completionIdentity,
           inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens,
@@ -878,10 +908,8 @@ export class ZcodeAdapter implements EngineAdapter {
         }) : undefined;
         emit({ type: 'token_usage', usage: contextUsage, ...(consumption ? { consumption } : {}) }, 'request_response', eventId);
         const content = typeof payload.response === 'string' ? payload.response : '';
-        // session/send 受理应答早于 turn.completed;activePrompt 可能在 finally 里已被清空,
-        // 终态改用最近的回合上下文投影,保证 message_complete 不丢。
         if (prompt?.started) {
-          prompt.completed=true;
+          finishPrompt(prompt);
           emit({
             type: 'message_complete',
             turnId: prompt.turnId,
@@ -894,28 +922,37 @@ export class ZcodeAdapter implements EngineAdapter {
             },
           }, 'request_response', eventId);
         }
-        if(lastPrompt===prompt)lastPrompt = null;
         return;
       }
       // turn.started 无需独立事件;模型请求 started/completed 噪声忽略,provider_request_sent 由 send 时发出。
     };
 
+    const attach = () => {
+      const offMessage = transport.onMessage(onTransportMessage);
+      const offError = transport.onError(error => emitError(error, 'process_exit'));
+      const offClose = transport.onClose(() => closeConnection(true));
+      return () => { offMessage(); offError(); offClose(); };
+    };
+    let unsubscribe = attach();
+    const detach = () => {
+      if (detached) return;
+      detached = true;
+      unsubscribe();
+      connectionCounts.set(transport, (connectionCounts.get(transport) ?? 1) - 1);
+      this.manager.release(options.sessionId);
+    };
     const closeConnection = (notifyRuntimeLater: boolean) => {
       if (closed) return;
       closed = true;
-      offTransportMessage();
+      if (activePrompt) finishPrompt(activePrompt);
+      detach();
       for (const [, entry] of pendingRequests) {
         if (entry.timer) clearTimeout(entry.timer);
         entry.reject(new Error('ZCode app-server 连接已断开'));
       }
       pendingRequests.clear();
-      activeRequestCount = 0;
-      this.manager.release(options.sessionId);
       if (notifyRuntimeLater) setTimeout(() => options.onClosed(), 0);
     };
-
-    transport.onError((error) => emitError(error, 'process_exit'));
-    transport.onClose(() => { if (!closed) closeConnection(true); });
 
     const waitForOpen = () => new Promise<void>((resolve, reject) => {
       if (transport.state === 'open') return resolve();
@@ -926,8 +963,9 @@ export class ZcodeAdapter implements EngineAdapter {
       const cleanup = () => { offOpen(); offError(); offClose(); };
     });
 
-    readyPromise = (async () => {
+    const initialize = async (resuming: boolean) => {
       await waitForOpen();
+      if (closed) return;
       options.onPerformanceMilestone?.('transport_opened');
       const params: RecordValue = externalSessionId
         ? { sessionId: externalSessionId, workspace: { workspacePath: options.cwd, workspaceKey: options.cwd } }
@@ -937,14 +975,16 @@ export class ZcodeAdapter implements EngineAdapter {
         ? result.projection.sessionId
         : result?.session?.sessionId ?? null;
       if (!sessionId) throw new Error('ZCode 未返回 sessionId');
+      if (externalSessionId && sessionId !== externalSessionId) throw new Error('ZCode 恢复会话标识不一致');
       externalSessionId = sessionId;
       // 订阅事件流:不订阅则 send 后收不到任何 session/event(流式与终态都依赖它)。
       await request('session/subscribe', { sessionId: externalSessionId, deliveryKind: 'desktop-continuous' });
       options.onPerformanceMilestone?.('external_session_ready');
-      try { await options.onSessionReady(externalSessionId!); }
+      try { if (!resuming) await options.onSessionReady(externalSessionId!); }
       catch { throw new Error('ZCode 外部会话标识保存失败'); }
       if (closed) throw new Error('ZCode 连接已失效');
       const catalog = parseZcodeModelCatalog(result);
+      sessionCatalog = catalog;
       this.modelProviders = new Map((Array.isArray(result?.settings?.model?.available) ? result.settings.model.available : []).flatMap((entry: RecordValue) => {
         const modelId = entry?.ref?.modelId;
         const providerId = entry?.ref?.providerId;
@@ -964,30 +1004,41 @@ export class ZcodeAdapter implements EngineAdapter {
       if (Number.isFinite(Number(currentEntry?.contextWindow)) && Number(currentEntry?.contextWindow) > 0) {
         lastObservedContextWindow = Number(currentEntry.contextWindow);
       }
-    })();
+    };
+    readyPromise = initialize(false);
     readyPromise.catch((error) => emitError(error));
 
     const send = (content: string, turnOptions?: EngineTurnOptions) => {
-      if (activePrompt || lastPrompt?.started&&!lastPrompt.completed) {
+      if (activePrompt) {
         emit({ type: 'error', diagnostic: {
           code: 'ZCODE_PROVIDER_ERROR', phase: 'send', retryable: false,
           userMessage: 'ZCode 会话已有任务正在执行', providerClass: 'unknown',
         } });
         return;
       }
+      if (closed) throw new Error('ZCode 连接已关闭');
+      if (detached) {
+        const fresh = this.manager.acquire(options.sessionId, options.cwd!);
+        if (fresh === transport) {
+          this.manager.release(options.sessionId);
+          throw new Error('ZCode 无法隔离旧回合');
+        }
+        transport = fresh;
+        detached = false;
+        connectionCounts.set(transport, (connectionCounts.get(transport) ?? 0) + 1);
+        unsubscribe = attach();
+        currentModelId = currentReasoningLevel = null;
+        readyPromise = initialize(true);
+        readyPromise.catch(error => { emitError(error); closeConnection(true); });
+      }
       emit({ type: 'request_forwarded' }, 'local');
-      let rejectStall!: (error: Error) => void;
-      const stall = new Promise<never>((_resolve, reject) => { rejectStall = reject; });
       const prompt: ActiveZcodePrompt = {
         turnId: `zcode-turn:${randomUUID()}`,
-        completed: false,
         finalContent: '',
         processContent: '',
-        latestUsage: null,
         cancelRequested: false,
         started: false,
         idleTimer: null,
-        rejectStall,
         promise: Promise.resolve(),
       };
       activePrompt = prompt;
@@ -997,12 +1048,13 @@ export class ZcodeAdapter implements EngineAdapter {
           const desiredModelId = turnOptions
             ? turnOptions.preferences.modelId ?? currentModelId
             : currentModelId;
-          // 偏好为空不等于"跟随 provider 默认":上游可能要求显式等级(如 glm-5.3-flash),
-          // 用模型目录 defaultOptionId 兜底,确保 setModel 始终下发 reasoningLevel。
-          const desiredReasoning = turnOptions?.preferences.reasoningEffort
-            ?? currentReasoningLevel
-            ?? this.defaultReasoningFor(desiredModelId);
           const modelChanged = desiredModelId && desiredModelId !== currentModelId;
+          const reasoning = sessionCatalog?.models.find(model => model.id === desiredModelId)?.reasoning;
+          const requested = turnOptions?.preferences.reasoningEffort;
+          const supported = requested && (!reasoning || reasoning.options.some(option => option.id === requested));
+          const fallback = reasoning ? reasoning.defaultOptionId : this.defaultReasoningFor(desiredModelId);
+          const desiredReasoning = supported ? requested
+            : turnOptions || modelChanged ? fallback : currentReasoningLevel ?? fallback;
           const reasoningChanged = desiredReasoning && desiredReasoning !== currentReasoningLevel;
           if (modelChanged || (desiredModelId && reasoningChanged)) {
             const result = await request('session/setModel', {
@@ -1013,9 +1065,10 @@ export class ZcodeAdapter implements EngineAdapter {
                 ...(desiredReasoning ? { options: { reasoningLevel: desiredReasoning } } : {}),
               },
             });
-            if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
+            if (closed || activePrompt !== prompt) return;
             currentModelId = desiredModelId!;
-            currentReasoningLevel = desiredReasoning ?? currentReasoningLevel;
+            currentReasoningLevel = desiredReasoning ?? (modelChanged ? null : currentReasoningLevel);
+            if (prompt.cancelRequested) return;
             void result;
           }
           if (currentModelId) {
@@ -1028,47 +1081,43 @@ export class ZcodeAdapter implements EngineAdapter {
           options.onPerformanceMilestone?.('provider_request_sent');
           emit({ type: 'turn_start', turnId: prompt.turnId });
           await request('session/send', { sessionId: externalSessionId!, content }, 0);
+          if (activePrompt !== prompt) return;
+          refreshPromptActivity();
           options.onInputAccepted?.(prompt.turnId, content);
           // 终态由 turn.completed 事件承载;send 应答只代表受理。timeoutMs<=0 视为不限时。
         } catch (error) {
-          if (!prompt.cancelRequested) {
-            if (error instanceof ZcodePromptStalledError) emitError(error);
-            else emitError(error);
-          }
-        } finally {
-          if (prompt.idleTimer) clearTimeout(prompt.idleTimer);
-          prompt.idleTimer = null;
+          if (activePrompt !== prompt) return;
+          finishPrompt(prompt);
+          if (!prompt.cancelRequested || prompt.started) emitError(error);
         }
-      }).catch((error) => {
-        if (!prompt.cancelRequested) emitError(error);
       }).finally(() => {
-        if (activePrompt === prompt) activePrompt = null;
-        // turn.completed 晚于 send 受理应答;保留回合上下文供终态投影。
-        if(prompt.started&&!prompt.completed)lastPrompt = prompt;
-        else if(lastPrompt===prompt)lastPrompt=null;
-      });
+        if (!prompt.started) finishPrompt(prompt);
+      }).catch(() => { /* readyPromise already reports handshake errors. */ });
       prompt.promise = task;
     };
 
     return {
       send,
       cancel: async () => {
-        const preparing = activePrompt;
-        if (preparing && !preparing.started) {
-          preparing.cancelRequested = true;
-          await preparing.promise;
+        const prompt = activePrompt;
+        if (!prompt) return 'terminal';
+        prompt.cancelRequested = true;
+        if (!prompt.started) {
+          await prompt.promise;
           return;
         }
-        await readyPromise;
-        // send 受理后 activePrompt 已被 finally 清空,而 zcode 侧回合仍在跑;
-        // 按 activePrompt 判断会跳过 session/stop,导致"中断后再发送报 A prompt is already running"。
-        // 协议对空闲会话 stop 无害(返回 {}),只要外部会话存在就发送。
-        const prompt = activePrompt;
-        if (prompt) prompt.cancelRequested = true;
-        if (!externalSessionId) return;
         try {
           await request('session/stop', { sessionId: externalSessionId }, this.cancelConfirmationTimeoutMs);
+          if (activePrompt !== prompt) return 'terminal';
+          finishPrompt(prompt);
+          if (!prompt.providerTurnId) {
+            // 旧回合没有可过滤的 ID，输入文本也可能完全相同。续聊时必须使用另一条传输。
+            retiredTransports.add(transport);
+            this.manager.retire(transport);
+            detach();
+          }
         } catch (error) {
+          if (activePrompt !== prompt && !closed) return 'terminal';
           try{this.diagnostic(mapZcodeError(error, { phase: 'cancel' }).code ?? '');}catch{/* Diagnostic only. */}
           throw new Error('ZCODE_CANCEL_UNCONFIRMED');
         }

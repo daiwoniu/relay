@@ -40,9 +40,25 @@ test('theme save is own-account, uses server time, retains v1 storage and return
     assert.deepEqual(JSON.parse(String(p.f.scalar('SELECT result_json FROM _relay_storage_operations LIMIT 1'))),{userId:'owner'});
   }finally{await p.cleanup();}
 });
+test('账号标题经主题接口保存，旧客户端保留、空白清除且不同账号隔离', async () => {
+  const p = await prepared();
+  try {
+    const response = await p.send(p.app(), { ...p.input(), browserTitle: '  我的工作台  ' });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as any).settings.browserTitle, '我的工作台');
+    assert.equal((await p.read('other')).browserTitle, undefined);
+    for (const settings of [projectThemeSettingsV1(p.input()), p.input()]) {
+      assert.equal((await p.port.execute(p.request({ ...settings, updatedAt: (await p.read()).updatedAt }))).state, 'committed');
+      assert.equal((await p.read()).browserTitle, '我的工作台');
+    }
+    assert.equal((await p.port.execute(p.request({ ...await p.read(), browserTitle: '   ' }))).state, 'committed');
+    assert.equal((await p.read()).browserTitle, undefined);
+  } finally { await p.cleanup(); }
+});
+
 test('v1 compatibility preserves existing color style and scale while normalizing linked profiles',async()=>{
   const p=await prepared();try{await p.port.execute(p.request({...p.input(),colorStyle:'aurora',textScale:'large'}));
-    const v1=projectThemeSettingsV1({...p.input(),linkedProfiles:true,desktop:{...p.input().desktop,blur:10},mobile:{...p.input().mobile,blur:2}});
+    const v1=projectThemeSettingsV1({...await p.read(),linkedProfiles:true,desktop:{...p.input().desktop,blur:10},mobile:{...p.input().mobile,blur:2}});
     assert.equal((await p.port.execute(p.request(v1))).state,'committed');const value=await p.read();assert.equal(value.colorStyle,'aurora');assert.equal(value.textScale,'large');assert.equal(value.mobile.blur,10);
   }finally{await p.cleanup();}
 });
@@ -51,7 +67,7 @@ test('theme references require an existing own asset and retain unreferenced met
     const withAsset=(id:string)=>({...p.input(),desktop:{...p.input().desktop,backgroundKind:'asset',backgroundValue:id}});
     for(const id of [foreign,randomUUID()]){const result=await p.port.execute(p.request(withAsset(id)));assert.equal(result.state,'rejected');if(result.state==='rejected')assert.equal(result.code,'NOT_FOUND');}
     assert.equal((await p.port.execute(p.request(withAsset(own)))).state,'committed');assert.equal((await p.read()).desktop.backgroundValue,own);
-    assert.equal((await p.port.execute(p.request(p.input()))).state,'committed');assert.equal(p.f.scalar('SELECT count(*) FROM user_theme_assets'),2);
+    assert.equal((await p.port.execute(p.request({...p.input(),updatedAt:(await p.read()).updatedAt}))).state,'committed');assert.equal(p.f.scalar('SELECT count(*) FROM user_theme_assets'),2);
   }finally{await p.cleanup();}
 });
 test('theme receipt failure rolls settings back and exact retry is safe',async()=>{
@@ -75,9 +91,28 @@ test('theme semantic background validation rejects unknown presets and invalid n
     assert.equal(p.f.scalar('SELECT count(*) FROM user_theme_settings'),0);
   }finally{await p.cleanup();}
 });
+test('另一设备更改标题后，旧版和新版草稿都不能覆盖；重新加载后允许提交', async () => {
+  const p = await prepared();
+  try {
+    const app = p.app();
+    const first = await p.read();
+    assert.equal((await p.send(app, { ...first, browserTitle: 'alpha' })).status, 200);
+    const stale = await p.read();
+    assert.equal((await p.send(app, { ...stale, browserTitle: 'beta', colorStyle: 'pine' })).status, 200);
+    const current = await p.read();
+    assert.ok(current.updatedAt > stale.updatedAt);
+    for (const draft of [first, projectThemeSettingsV1(stale), { ...stale, textScale: 'large' }]) {
+      assert.equal((await p.send(app, draft)).status, 409);
+      assert.deepEqual(await p.read(), current);
+    }
+    assert.equal((await p.send(app, { ...current, textScale: 'large' })).status, 200);
+    assert.equal((await p.read()).browserTitle, 'beta');
+  } finally { await p.cleanup(); }
+});
+
 test('theme HTTP uses current projections on old replay and rejects changed exact intent',async()=>{
   const p=await prepared();try{const app=p.app(),settings=p.input(),key=randomUUID();
-    assert.equal((await p.send(app,settings,key)).status,200);assert.equal((await p.send(app,{...settings,textScale:'large'})).status,200);
+    assert.equal((await p.send(app,settings,key)).status,200);assert.equal((await p.send(app,{...await p.read(),textScale:'large'})).status,200);
     const replay=await p.send(app,settings,key);assert.equal(replay.status,200);assert.equal((await replay.json() as any).settings.textScale,'large');assert.equal(replay.headers.get('cache-control'),'private, no-store');
     assert.equal((await p.send(app,{...settings,basePreference:'dark'},key)).status,409);
   }finally{await p.cleanup();}
@@ -92,8 +127,15 @@ test('theme HTTP enforces auth, Origin, schema, body budget and private scope',a
 });
 test('theme settings broadcast current value to both owner devices and no other account',async()=>{
   const p=await prepared();try{const one=await p.client(),two=await p.client(),other=await p.client('other');const app=p.app();
-    assert.equal((await p.send(app,{...p.input(),textScale:'large'})).status,200);
-    for(const c of [one,two]){assert.equal(c.messages.length,1);assert.equal(c.messages[0].type,'theme_settings_updated');assert.equal(c.messages[0].settings.textScale,'large');}assert.deepEqual(other.messages,[]);
+    assert.equal((await p.send(app,{...p.input(),textScale:'large',colorStyle:'pine',browserTitle:'松间工作台'})).status,200);
+    for (const c of [one,two]) {
+      assert.equal(c.messages.length,1);
+      assert.equal(c.messages[0].type,'theme_settings_updated');
+      assert.equal(c.messages[0].settings.textScale,'large');
+      assert.equal(c.messages[0].settings.colorStyle,'pine');
+      assert.equal(c.messages[0].settings.browserTitle,'松间工作台');
+    }
+    assert.deepEqual(other.messages,[]);
   }finally{await p.cleanup();}
 });
 test('theme publisher rechecks recipient login after loading; push failure retains durable settings',async()=>{

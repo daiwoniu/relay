@@ -1,3 +1,4 @@
+import { ProcessViewAccount } from '../components/messages/process-view-preference';
 import { usePreviewPreferences } from '../stores/preview-preferences';
 import { useProjectConversationDefaults } from '../stores/project-conversation-defaults';
 import { tracker } from '../analytics/tracker';
@@ -152,7 +153,9 @@ export function AuthProvider({ children, skipInitialCheck = false }: { children:
   }, []);
 
   const value = useMemo(() => ({ status, user, initialError, retryInitialCheck, login, logout, updateUser, finishPasswordChange: becomeGuest }), [status, user, initialError, retryInitialCheck, login, logout, updateUser, becomeGuest]);
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={value}>
+    <ProcessViewAccount.Provider value={user?.id ?? null}>{children}</ProcessViewAccount.Provider>
+  </AuthContext.Provider>;
 }
 
 export function useAuth(): AuthContextValue {

@@ -19,7 +19,7 @@ import { createInteractionResponseManager } from './interaction-response';
 import { createPendingSendManager, verifyPendingSend } from './pending-send';
 import { getFrontendErrorDisposition, shouldKeepLocalSendFeedback } from './frontend-error-policy';
 import { applyNotificationPreferencesUpdate } from './useNotificationPreferences';
-import { publishThemeSettingsUpdate } from '../theme/theme-sync';
+import { notifyThemeConnected, publishThemeSettingsUpdate } from '../theme/theme-sync';
 import { PROCESSING_RESYNC_DELAYS_MS, shouldResyncBlankProcessing } from './processing-resync';
 import { hasVisibleProcessPresentation } from '../stores/process-step-visibility';
 import { isCurrentWebSocketConnection } from './websocket-generation';
@@ -319,6 +319,7 @@ export function useRelayWebSocket() {
           void useProjectConversationDefaults.getState().load();
         }
         hasCompletedProtocolHandshakeRef.current = true;
+        notifyThemeConnected();
         usePendingApprovalStore.getState().setConnectionAvailable(true);
         return;
       }

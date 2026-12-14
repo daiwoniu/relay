@@ -1,3 +1,4 @@
+import { featureAction } from '../../analytics/features';
 import Tooltip from '../ui/Tooltip';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -56,14 +57,19 @@ const FlowNodeCard = memo(function FlowNodeCard({ node, context, renderDetail, c
   const source = categoryMode || ['input', 'assistant'].includes(node.category) ? '' : getFlowSourceLabel(node.source);
   const [expanded, setExpanded] = useState(() => bodyOnly || context.ui.details[node.id] || false);
   const childKey = `children:${node.id}`;
-  const [childrenExpanded, setChildrenChoice] = useState(() => Boolean(context.ui.expanded[childKey]));
+  const [childrenExpanded, setChildrenChoice] = useState(() => context.ui.expanded[childKey] ?? Boolean(node.children?.some(child => child.id === context.ui.selectedNodeId || child.state === 'waiting' || child.state === 'running' || child.state === 'failed')));
   const [childWindow, setChildWindow] = useState<{ start?: number; limit: number }>({ limit: 20 });
   const selectedChild = node.children?.findIndex(child => child.id === context.ui.selectedNodeId) ?? -1;
   const childFocus = selectedChild >= 0 ? selectedChild : node.children?.findIndex(child => child.state === 'running' || child.state === 'waiting') ?? -1;
   const childStart = Math.min(childWindow.start ?? Math.max(0, childFocus - childWindow.limit + 1), Math.max(0, (node.children?.length || 0) - 1));
   const status = node.state === 'running' ? 'processing' : node.state === 'waiting' ? 'awaiting_action'
     : node.state === 'unknown' ? 'interrupted' : node.state === 'failed' ? 'failed' : node.state === 'stopped' ? 'stopped' : 'completed';
-  const toggle = () => setExpanded(previous => { context.ui.details[node.id] = !previous; context.ui.selectedNodeId = node.id; return !previous; });
+  const toggle = () => {
+    featureAction('message', expanded ? 'close' : 'expand_details', 'message');
+    context.ui.details[node.id] = !expanded;
+    context.ui.selectedNodeId = expanded ? undefined : node.id;
+    setExpanded(!expanded);
+  };
   const connected = nextNode && canLinkFlowNode(nextNode);
   const card = <article className={`flow-node flow-node--${node.state}${bodyOnly ? ' flow-node--body-only' : ''}${!canLinkFlowNode(node) ? ' flow-node--unpositioned' : ''}`} data-flow-node={node.id} data-flow-category={node.category} data-flow-style={appearance} data-flow-placeholder={placeholder ? 'true' : undefined}>
     {!bodyOnly && <>
@@ -198,7 +204,7 @@ function FlowBranch({ group, context, renderDetail, abilityGroup = false, sectio
     {section === 'body' && <div className="flow-branch__connection" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}><span style={{ gridColumn: anchorColumn }} /></div>}
     {section === 'header' && <button type="button" className="flow-branch__heading" aria-expanded={expanded} onClick={onToggle}>
       <span className="flow-branch__toggle" aria-hidden="true"><ProcessActionIcon action={appearance} size={16} />{expanded ? '▾' : '▸'}</span>
-      <Tooltip overflowOnly content={group.title} asChild><span className="flow-branch__name">{title[0]}{title.length > 1 && <small className="flow-branch__location"> · {title.slice(1).join(' · ')}</small>}</span></Tooltip><Tooltip content={`${nested ? `${categories.length} 个${appearance === 'skill' ? '技能' : '类别'} · ` : ''}${capabilities.length} 个${appearance === 'skill' ? '能力' : '对象'} · ${group.nodes.length} 条记录`} asChild><span className="flow-branch__count">{nested ? `${categories.length}${appearance === 'skill' ? '技能' : '类'}` : `${capabilities.length}${appearance === 'skill' ? '能力' : '对象'}`} · {group.nodes.length}条</span></Tooltip>
+      <Tooltip overflowOnly content={group.title} asChild><span className="flow-branch__name">{title[0]}{title.length > 1 && <small className="flow-branch__location"> · {title.slice(1).join(' · ')}</small>}</span></Tooltip><Tooltip content={`${nested ? `${categories.length} 个${appearance === 'skill' ? '技能' : '类别'} · ` : ''}${capabilities.length} 个${appearance === 'skill' ? '能力' : '对象'} · ${group.nodes.length} 条记录`} asChild><span className="flow-branch__count">{group.nodes.length} 条记录</span></Tooltip>
       {summary !== '已结束' && <Tooltip overflowOnly content={summary} asChild><span className="flow-branch__state">{active.length > 0 && <ExecutionStatusIcon status={active.some(node => node.state === 'running') ? 'processing' : 'awaiting_action'} />}<span>{summary.replace(/项/g, '')}</span></span></Tooltip>}
     </button>}
     {section === 'body' && <div className="flow-capability-sections">
@@ -315,21 +321,21 @@ export default function ProcessFlow({ context, steps, timeline, mode, streaming,
     observer?.observe(element); window.addEventListener('resize', measure);
     return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
   }, [mode]);
-  const openCategory = (id: string) => { resetFlowCategoryExpansion(context.ui); const next = { [grouping]: id }; context.ui.categoryOpen = next; setOpenGroups(next); };
-  const nodes = useMemo(() => buildFlowNodes(context, steps, timeline, { streaming, narrativeStatus, outcome, finalContent, finalRecordedAt, answeredIds }), [context, steps, timeline, streaming, narrativeStatus, outcome, finalContent, finalRecordedAt, answeredIds]);
-  const recentNodes = useMemo(() => nodes.slice(-5), [nodes]);
+  const openCategory = (id: string) => { context.ui.selectedNodeId = undefined; const next = { ...context.ui.categoryOpen, [grouping]: id }; context.ui.categoryOpen = next; setOpenGroups(next); };
+  const recordedNodes = useMemo(() => buildFlowNodes(context, steps, timeline, { streaming, narrativeStatus, outcome, finalContent, finalRecordedAt, answeredIds }), [context, steps, timeline, streaming, narrativeStatus, outcome, finalContent, finalRecordedAt, answeredIds]);
+  // The definitive answer already follows the panel. Keep terminal markers for turns without an answer.
+  const nodes = useMemo(() => finalContent?.trim()
+    ? recordedNodes.filter(node => node.id !== 'terminal:' + context.id)
+    : recordedNodes, [recordedNodes, finalContent, context.id]);
+  const selectedId = context.ui.selectedNodeId;
+  const recentNodes = useMemo(() => nodes.filter((node, index) => index >= nodes.length - 5 ||
+    [node, ...(node.children ?? [])].some(item => item.id === selectedId ||
+      item.state === 'running' || item.state === 'waiting' || item.state === 'failed')), [nodes, selectedId]);
   const earlierCount = nodes.length - recentNodes.length;
   const groups = useMemo(() => groupFlowNodes(mode === 'time' && !showEarlier ? recentNodes : nodes, mode, grouping), [nodes, recentNodes, mode, grouping, showEarlier]);
   const terminal = nodes[nodes.length - 1];
   const layout = `${mode}:${grouping}`;
-  const previousMode = useRef(layout);
-  useLayoutEffect(() => {
-    if (previousMode.current !== layout && context.ui.selectedNodeId) {
-      const target = [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-flow-node]') || [])].find(element => element.dataset.flowNode === context.ui.selectedNodeId);
-      target?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
-    }
-    previousMode.current = layout;
-  }, [layout, context.ui]);
+  const previousMode = useRef(selectedId ? '' : layout);
   const active = nodes.flatMap(node => [node, ...(node.children || [])]).filter(node => node.category !== 'input' && (node.state === 'running' || node.state === 'waiting'));
   const latest = [...active].reverse();
   const current = (runtimeStatus?.state === 'awaiting_action' && latest.find(node => node.category === 'interaction')) || latest.find(node => node.step || node.category === 'collaboration') || latest[0];
@@ -356,8 +362,7 @@ export default function ProcessFlow({ context, steps, timeline, mode, streaming,
     document.addEventListener('visibilitychange', update); update();
     return () => { observer?.disconnect(); document.removeEventListener('visibilitychange', update); };
   }, [streaming, toolbarTarget]);
-  const goToActive = () => {
-    const id = current?.id;
+  const focusNode = (id?: string) => {
     if (!id) return;
     if (mode === 'time' && !recentNodes.some(node => node.id === id || node.children?.some(child => child.id === id))) { context.ui.expanded['time:earlier'] = true; setShowEarlier(true); }
     context.ui.selectedNodeId = id;
@@ -385,13 +390,20 @@ export default function ProcessFlow({ context, steps, timeline, mode, streaming,
       (target || rootRef.current)?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     });
   };
-  const caption = mode === 'time' ? '首次记录顺序 · 非依赖、并发或完成顺序' : `${grouping === 'action' ? '按能力类别' : grouping === 'tool' ? '按执行通道' : '按项目/仓库'}汇总 · 展开查看每次记录`;
+  useLayoutEffect(() => {
+    if (previousMode.current !== layout && selectedId && nodes.some(node =>
+      node.id === selectedId || node.children?.some(child => child.id === selectedId))) focusNode(selectedId);
+    previousMode.current = layout;
+  }, [layout, selectedId]);
+  const failedNode = nodes.find(node => node.state === 'failed' || node.children?.some(child => child.state === 'failed'));
+  const failedId = failedNode?.children?.find(child => child.state === 'failed')?.id || failedNode?.id;
+  const caption = mode === 'time' ? '按首次记录排序' : `${grouping === 'action' ? '按能力类别' : grouping === 'tool' ? '按执行通道' : '按项目/仓库'}汇总 · 展开查看每次记录`;
   const header = <div className="process-flow__toolbar-content" data-flow-motion={headerMotion ? 'on' : 'off'}>
-    {mode === 'category' && <select className="process-flow__group-select" aria-label="查看方式" value={grouping} onChange={event => { const value = event.target.value as FlowGrouping; resetFlowCategoryExpansion(context.ui); context.ui.grouping = value; setOpenGroups({}); setGrouping(value); setWindows({}); }}><option value="action">按能力类别</option><option value="tool">按执行通道</option><option value="resource">按项目/仓库</option></select>}
+    {mode === 'category' && <select className="process-flow__group-select" aria-label="查看方式" value={grouping} onChange={event => { const value = event.target.value as FlowGrouping; featureAction('message','mode','message'); context.ui.grouping = value; setGrouping(value); setWindows({}); }}><option value="action">按能力类别</option><option value="tool">按执行通道</option><option value="resource">按项目/仓库</option></select>}
     <div className="process-flow__caption"><Tooltip overflowOnly content={caption} asChild><span>{caption}</span></Tooltip></div>
-    <FlowActivity title={streaming ? activityTitle : terminal?.title || ''} detail={streaming ? activityDetail : terminal?.subtitle || ''} settled={!streaming} outcome={outcome} waiting={streaming && Boolean(waiting)} motion={headerMotion} steps={steps} timeline={timeline} finalContent={finalContent} runtimeState={runtimeStatus?.state} action={active.length > 0 ? <button type="button" onClick={goToActive}>{streaming ? '回到当前' : '查看待答'}</button> : undefined} />
+    {(streaming || active.length > 0 || failedId) && <FlowActivity title={streaming ? activityTitle : active.length ? '仍有问题待答' : '部分步骤失败'} detail={streaming ? activityDetail : current?.title || failedNode?.title || ''} settled={!streaming} outcome={!streaming && failedId && !active.length ? 'failed' : outcome} waiting={streaming && Boolean(waiting)} motion={headerMotion} steps={steps} timeline={timeline} finalContent={finalContent} runtimeState={runtimeStatus?.state} action={current || failedId ? <button type="button" onClick={() => { featureAction('message','expand_details','message'); focusNode(current?.id || failedId); }}>{current ? streaming ? '回到当前' : '查看待答' : '查看失败'}</button> : undefined} />}
   </div>;
-  return <div ref={rootRef} className={`process-flow process-flow--${mode}`} data-flow-motion={motion && streaming ? 'on' : 'off'} aria-label={mode === 'time' ? '时间流' : '分类流'} onClickCapture={event => {
+  return <div ref={rootRef} className={`process-flow process-flow--${mode}`} data-flow-motion={motion && streaming ? 'on' : 'off'} aria-label={mode === 'time' ? '时间线' : '概览'} onClickCapture={event => {
     const heading = event.target instanceof Element ? event.target.closest('.flow-branch__heading, .flow-capability__heading, .flow-node__summary') : null;
     if (event.detail > 0 && heading && hasFlowTextSelection(window.getSelection(), heading)) { event.preventDefault(); event.stopPropagation(); }
   }}>

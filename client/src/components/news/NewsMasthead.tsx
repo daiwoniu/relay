@@ -1,17 +1,11 @@
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
-export function NewsMasthead({ title, tabTitle = 'AI 情报 · Relay', meta, children }: {
+export function NewsMasthead({ title, meta, children }: {
   title: string;
-  tabTitle?: string;
   meta?: ReactNode;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    const previous = document.title;
-    document.title = tabTitle;
-    return () => { if (document.title === tabTitle) document.title = previous; };
-  }, [tabTitle]);
   return <header className="news-header">
     <div className="news-header-inner">
       <div className="news-masthead-nav">

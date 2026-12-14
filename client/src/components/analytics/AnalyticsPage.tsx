@@ -45,7 +45,6 @@ export default function AnalyticsPage(){
   const data=summary.data,totals=featureTotals(features.data),{topFailure}=totals,q=quality.data?.server;
   const submits=features.data?.messageSubmits??features.data?.operations.find(row=>row.registrationId==='composer.submit')?.count??null;
   const qualityAbnormal=q?[q.queueDropped,q.writeFailed,q.observationsDropped,q.validationRejected,q.rateLimited].some(value=>value>0):false;
-  useEffect(()=>{const previous=document.title;document.title='访问统计 · Relay';return()=>{document.title=previous;};},[]);
   useEffect(()=>{if(!cooling)return;const timer=setTimeout(()=>setCooling(false),5000);return()=>clearTimeout(timer);},[cooling]);
   useEffect(()=>{if(customOpen)customStartRef.current?.focus();},[customOpen]);
   const reload=()=>{featureAction('analytics',failed?'retry':'refresh','admin');setRefresh(value=>value+1);setCooling(true);};

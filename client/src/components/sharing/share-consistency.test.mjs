@@ -103,7 +103,7 @@ test('在线只读过程具有三视图，导出保留列表且无授权表单',
   const context = buildShareFlows(data).get('reply');
   context.ui.panelExpanded = true;
   const html = render(compiled.exports.Assistant, { content: '最终结果', readOnly: true, flowContext: context });
-  for (const label of ['普通列表', '时间流', '分类流', '已拒绝']) assert(html.includes(label), label);
+  for (const label of ['精简', '时间线', '概览', '已拒绝']) assert(html.includes(label), label);
   assert.doesNotMatch(html, /<input|<textarea|提交回答|仅会话所有人可回答/);
   const exported = render(compiled.exports.List, { snapshot: data, full: true });
   assert.match(exported, /已拒绝/);

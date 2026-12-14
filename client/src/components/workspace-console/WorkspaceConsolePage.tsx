@@ -97,10 +97,6 @@ const readTaskKeys = (userId: string): string[] | null => {
 
 export default function WorkspaceConsolePage() {
   useFeatureView('workbench',true,'sidebar');
-  useEffect(() => {
-    document.title = '任务工作台 · Relay';
-    return () => { document.title = 'Relay'; };
-  }, []);
 
   const { user } = useAuth();
   const userId = user?.id ?? '';

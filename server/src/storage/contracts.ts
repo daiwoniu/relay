@@ -202,7 +202,7 @@ export interface CoreCommandInputs {
   'approvalTrust.set': { scope: 'project' | 'session'; scopeId: string; mode: 'trusted' | 'manual'; duration: 'one_hour' | 'eight_hours' | 'permanent' };
   'approvalTrust.clear': { scope: 'project' | 'session'; scopeId: string };
   'turn.appendFact': { fact: EngineTurnFact };
-  'turn.projectStarted': { sessionId: string; factId: string; externalTurnId: string };
+  'turn.projectStarted': { sessionId: string; factId: string; externalTurnId: string; retryOfTurnId?: string };
   'turn.finishFromFact': { sessionId: string; factId: string; message: CoreCommandInputs['turn.projectTerminal']['message'] };
   'turn.projectTerminal': {
     decision: EngineTerminalDecision;

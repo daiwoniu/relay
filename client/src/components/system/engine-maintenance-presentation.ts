@@ -68,9 +68,8 @@ export function formatEngineReleaseTime(timestamp: number | null | undefined): s
 function getStatus(engine: EngineMaintenanceStatusDto): { statusLabel: string; statusTone: EngineMaintenanceStatusTone } {
   switch (engine.availabilityStage) {
     case 'not_installed': return { statusLabel: '尚未安装', statusTone: 'warning' };
-    case 'installed_auth_required':
-      if (engine.readiness !== 'failed') return { statusLabel: '需要登录', statusTone: 'warning' };
-      break;
+    case 'installed_auth_required': return { statusLabel: '需要登录', statusTone: 'warning' };
+    case 'readiness_stale': return { statusLabel: '等待复验', statusTone: 'warning' };
     case 'protocol_incompatible': return { statusLabel: '协议不兼容', statusTone: 'danger' };
     case 'readiness_failed': return { statusLabel: '运行异常', statusTone: 'danger' };
     case 'install_failed': return { statusLabel: '安装失败', statusTone: 'danger' };
@@ -79,16 +78,23 @@ function getStatus(engine: EngineMaintenanceStatusDto): { statusLabel: string; s
   if (engine.readiness === 'failed') return { statusLabel: '运行异常', statusTone: 'danger' };
   if (engine.readiness === 'stale') return { statusLabel: '等待复验', statusTone: 'warning' };
   if (engine.readiness === 'unknown') return { statusLabel: '状态未知', statusTone: 'neutral' };
-  return { statusLabel: '运行正常', statusTone: 'success' };
+  return { statusLabel: '可用', statusTone: 'success' };
 }
 
 function getVersionHeadline(engine: EngineMaintenanceStatusDto): string {
-  if (!engine.installedVersion) return '等待安装';
+  if (engine.availabilityStage === 'not_installed') return '等待安装';
+  if (!engine.installedVersion) return '安装版本未知';
+  if (needsVersionRestart(engine)) return '运行版本与安装版本不同，重启后加载安装版本';
   if (engine.updateAvailable && engine.latestVersion) {
     return `${formatEngineMaintenanceVersion(engine.installedVersion)} → ${formatEngineMaintenanceVersion(engine.latestVersion)}`;
   }
   if (engine.updateAvailable === false && engine.latestCheckStatus === 'success') return '已是最新版本';
-  return `当前 ${formatEngineMaintenanceVersion(engine.installedVersion)}`;
+  return engine.latestCheckStatus === 'error' ? '检查失败' : '尚未检查更新';
+}
+
+export function needsVersionRestart(engine: EngineMaintenanceStatusDto) {
+  return engine.engineId === 'codex' && engine.activeInstanceCount > 0 && !!engine.runningVersion
+    && !!engine.installedVersion && engine.runningVersion !== engine.installedVersion;
 }
 
 export function getEngineMaintenancePresentation(engine: EngineMaintenanceStatusDto): {
@@ -99,9 +105,9 @@ export function getEngineMaintenancePresentation(engine: EngineMaintenanceStatus
   primaryAction: EngineMaintenanceActionDto | null;
   secondaryActions: EngineMaintenanceActionDto[];
 } {
-  const primaryAction = engine.recommendedAction
-    ? engine.actions.find((item) => item.action === engine.recommendedAction) ?? null
-    : null;
+  const recommended = engine.actions.find(item => item.action === engine.recommendedAction);
+  const restart = needsVersionRestart(engine) && engine.actions.find(item => item.action === 'restart' && item.enabled);
+  const primaryAction = recommended ?? (restart || null);
   const openInstallationDetails = engine.updateAvailable === true
     || engine.latestCheckStatus === 'error'
     || engine.installSource === 'unknown'

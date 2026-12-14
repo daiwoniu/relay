@@ -23,6 +23,7 @@ export interface ZcodeProcessManagerOptions {
 }
 
 interface ManagedEntry {
+  key: string | symbol;
   transport: ZcodeStdioTransport;
   cwd: string;
   /** 会话级引用:adapter connect 时 acquire,close 时 release。 */
@@ -38,7 +39,7 @@ interface ManagedEntry {
  * 进程,不同工作区各自持有独立进程,引用清空后按空闲超时逐进程回收。
  */
 export class ZcodeProcessManager {
-  private readonly entries = new Map<string, ManagedEntry>();
+  private readonly entries = new Map<string | symbol, ManagedEntry>();
   private readonly idleTimeoutMs: number;
   private readonly env: NodeJS.ProcessEnv;
   private readonly platform: NodeJS.Platform;
@@ -89,6 +90,7 @@ export class ZcodeProcessManager {
     if (existing) this.removeEntry(existing);
     const transport = this.createTransport(cwd);
     const entry: ManagedEntry = {
+      key: cwd,
       transport,
       cwd,
       refs: new Set([sessionId]),
@@ -100,6 +102,17 @@ export class ZcodeProcessManager {
     this.entries.set(cwd, entry);
     this.scheduleIdle(entry);
     return transport;
+  }
+
+  /** 不再分配带有未识别旧回合的传输。原有其他会话继续使用，最后一个退出时回收。 */
+  retire(transport: ZcodeStdioTransport): void {
+    for (const entry of this.entries.values()) {
+      if (entry.transport !== transport || typeof entry.key === 'symbol') continue;
+      this.entries.delete(entry.key);
+      entry.key = Symbol('retired');
+      this.entries.set(entry.key, entry);
+      return;
+    }
   }
 
   /** 活动信号:刷新指定工作区进程的空闲计时;未指定 cwd 时刷新全部(兼容旧语义)。 */
@@ -138,8 +151,12 @@ export class ZcodeProcessManager {
       entry.idleTimer = null;
       return;
     }
+    if (typeof entry.key === 'symbol') {
+      void this.closeEntry(entry).catch(() => undefined);
+      return;
+    }
     entry.idleTimer = setTimeout(() => {
-      if (this.entries.get(entry.cwd) !== entry) return;
+      if (this.entries.get(entry.key) !== entry) return;
       void this.closeEntry(entry).catch(() => undefined);
     }, this.idleTimeoutMs);
     entry.idleTimer.unref?.();
@@ -157,7 +174,7 @@ export class ZcodeProcessManager {
   }
 
   private removeEntry(entry: ManagedEntry): void {
-    if (this.entries.get(entry.cwd) === entry) this.entries.delete(entry.cwd);
+    if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.idleTimer = null;
     entry.removeCloseListener();

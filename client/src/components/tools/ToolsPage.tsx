@@ -74,11 +74,6 @@ function ToolsContent({ storageKey, signedIn, checking }: { storageKey: string; 
     title.current?.focus({ preventScroll: true });
   }, []);
 
-  useEffect(() => {
-    const previous = document.title;
-    document.title = '工具集 · Relay';
-    return () => { document.title = previous; };
-  }, []);
 
   useLayoutEffect(() => {
     if (active) {

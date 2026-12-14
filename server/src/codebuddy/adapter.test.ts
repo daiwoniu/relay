@@ -110,7 +110,7 @@ function createHarness(externalSessionId: string | null = null, requestTimeoutMs
   cancelConfirmationTimeoutMs?: number;
   promptIdleTimeoutMs?: number;
   listModels?: () => Promise<any>;
-} = {}) {
+} = {}, relayMcp?: import('../engine/adapter.js').EngineConnectionOptions['relayMcp']) {
   const transport = new FakeTransport();
   const busyStates: boolean[] = [];
   const manager = {
@@ -131,6 +131,7 @@ function createHarness(externalSessionId: string | null = null, requestTimeoutMs
     ...lifecycle,
   });
   const connection = adapter.runtime.connect({
+    relayMcp,
     sessionId: 'relay-session',
     cwd: 'D:/workspace',
     externalSessionId,
@@ -157,6 +158,18 @@ async function initialize(harness: ReturnType<typeof createHarness>, loaded = fa
   harness.transport.receive({ jsonrpc: '2.0', id: 2, result: loaded ? sessionResult : { sessionId: 'cb-session', ...sessionResult } });
   await tick();
 }
+
+test('Relay MCP 在 ACP 新建和恢复时都声明直接加载，保留管道参数', async () => {
+  const server = { name:'relay',command:process.execPath,args:['-e','fixture'],env:[{name:'mode',value:'test'}] };
+  for (const id of [null,'existing']) {
+    const h = createHarness(id,1000,{},Promise.resolve([server]));
+    try {
+      await initialize(h,!!id);
+      assert.deepEqual((h.transport.sent[1]!.params as any).mcpServers,
+        [{...server,_meta:{alwaysLoad:true,defer_loading:false}}]);
+    } finally { h.connection.close(); }
+  }
+});
 
 test('初始化、新建 session、流式回答与成功终态映射为统一事件', async () => {
   const harness = createHarness();
@@ -585,6 +598,8 @@ test('session/load 的历史 replay 不进入 Relay 事件，实时事件正常�
 test('工具、权限、取消和无正文映射为稳定公共事件', async () => {
   const harness = createHarness();
   await initialize(harness);
+  harness.connection.send('取消');
+  await tick();
   harness.transport.receive({ jsonrpc: '2.0', method: 'session/update', params: {
     sessionId: 'cb-session', update: { sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Bash', status: 'in_progress', rawInput: { command: 'echo ok' } },
   } });
@@ -595,8 +610,6 @@ test('工具、权限、取消和无正文映射为稳定公共事件', async ()
   assert.equal(harness.events.some((event) => event.type === 'server_request' && event.requestId === 9), true);
   harness.connection.respondToInteraction(9, { outcome: { outcome: 'selected', optionId: 'yes' } });
   assert.deepEqual(harness.transport.sent.at(-1), { jsonrpc: '2.0', id: 9, result: { outcome: { outcome: 'selected', optionId: 'yes' } } });
-  harness.connection.send('取消');
-  await tick();
   let cancelSettled = false;
   const cancelling = harness.connection.cancel().then(() => { cancelSettled = true; });
   await tick();

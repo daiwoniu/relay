@@ -91,7 +91,7 @@ export async function prepareDocumentationScene(scene) {
   if (scene.startsWith('assistant-')) {
     const trigger = await until(() => document.querySelector('.process-timeline__trigger'));
     if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
-    const label = { 'assistant-list': '普通列表', 'assistant-time': '时间流', 'assistant-category': '分类流' }[scene];
+    const label = { 'assistant-list': '精简', 'assistant-time': '时间线', 'assistant-category': '概览' }[scene];
     await clickText('.process-view-switch button', label);
     if (scene === 'assistant-list') {
       for (const button of document.querySelectorAll('.process-group__main[aria-expanded="false"]')) button.click();

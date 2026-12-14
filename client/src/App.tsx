@@ -1,4 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
+import { useTheme } from './hooks/useTheme';
+import { browserTitle } from './theme/browser-title';
+import { usePendingApprovalStore } from './stores/pending-approvals';
 import { Routes, Route, useLocation, useRoutes, type RouteObject } from 'react-router-dom';
 import { useAuth } from './auth/AuthContext';
 import AuthLoading from './components/auth/AuthLoading';
@@ -88,6 +91,14 @@ function RouteLoading() {
   return <InitializationScreen stage="page" error="页面资源加载时间较长" onRetry={() => window.location.reload()} retryLabel="刷新页面" />;
 }
 
+function BrowserTitle({ page }: { page: Page | null | undefined }) {
+  const { appliedSettings } = useTheme();
+  const count = usePendingApprovalStore(state => state.orderedIds.length);
+  const title = browserTitle(page, appliedSettings.browserTitle, count);
+  useLayoutEffect(() => { document.title = title; }, [title]);
+  return null;
+}
+
 function App() {
   const { status, user, initialError, retryInitialCheck } = useAuth();
   const { pathname, key } = useLocation();
@@ -112,6 +123,7 @@ function App() {
   }
   return (
     <OverlayProvider>
+      <BrowserTitle page={publicPage ?? page} />
       <PageTracker page={page} locationKey={key} userId={user?.id ?? 'guest'} />
       <ErrorBoundary fallback={<InitializationScreen stage="page" error="页面加载失败" onRetry={() => window.location.reload()} retryLabel="刷新页面" />}>
         <Suspense fallback={<RouteLoading />}>

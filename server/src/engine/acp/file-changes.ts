@@ -14,7 +14,7 @@ export class AcpFileChangeReport {
   }
 
   get instruction(): string {
-    return '【Relay 文件汇总】本轮若通过脚本、命令或编辑工具实际新增、修改、删除文件，请在最终回复正文之后另起一行附上结构化报告。列出本轮实际改动的项目相对文件路径，包括生成和复制的产物。只报告文件且操作须成功。changeType 可选 added、modified、deleted，移动请分别报告旧路径 deleted 和新路径 added。没有变更时省略。格式如下，不要加 Markdown 代码围栏：\n'
+    return '【Relay 文件汇总】仅本轮成功改动文件时在文末另起一行按下例报告项目相对路径，含脚本产物。类型 added/modified/deleted，移动记删旧增新。无变更省略，不用代码围栏。\n'
       + `${this.marker}{"version":1,"reportedFileChanges":[{"path":"output/example.mp4","changeType":"added"}]}${this.endMarker}`;
   }
 

@@ -392,6 +392,14 @@ function readFinalFileSize(
   }
 }
 
+export function deliverable(projectRoot: string | undefined, input: string): string | undefined {
+  if (!projectRoot || isAbsolutePath(input) || /[:<>"|?*]/.test(input)) return;
+  const file = normalizeChangedPath(input, projectRoot);
+  if (!file || file.split('/').some(part => part.startsWith('.') || /[. ]$/.test(part))
+    || /(?:^|\/)(?:node_modules|credentials)(?:\/|$)|\.(?:pem|key|pfx)$/i.test(file)) return;
+  return readFinalFileSize(projectRoot, file, 'modified') === undefined ? undefined : file;
+}
+
 function isMissingReportedPath(projectRoot: string, filePath: string): boolean {
   let realRoot: string;
   try {

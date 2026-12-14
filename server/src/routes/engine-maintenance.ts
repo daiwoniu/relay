@@ -38,7 +38,7 @@ export function createEngineMaintenanceRouter(dependencies: {
     if (!operation) return c.json(presentApiError('维护操作不存在或已过期', { code: 'ENGINE_MAINTENANCE_OPERATION_NOT_FOUND' }), 404);
     const output = await dependencies.service.getOperationOutput(operationId.data);
     return c.json(EngineMaintenanceOperationDtoSchema.parse({
-      ...operation,
+      ...(dependencies.service.getOperation(operationId.data) ?? operation),
       output: output === null ? null : MaintenanceOutputSnapshotDtoSchema.parse(output),
     }));
   });

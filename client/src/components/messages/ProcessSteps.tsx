@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, memo, lazy, Suspense, type ReactNode } from 'react';
+import { ProcessViewAccount, readProcessView, rememberProcessView } from './process-view-preference';
+import { countProcessChanges } from './process-file-resources';
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, memo, lazy, Suspense, type ReactNode } from 'react';
 import {featureAction} from '../../analytics/features';
 import { useSessionFollowupStore } from '../../stores/session-followups';
 import type { ProcessStep, ProcessTimelineEntry } from '../../stores/chat';
@@ -9,7 +11,7 @@ import ReadOnlyInteraction from './ReadOnlyInteraction';
 import { getEffectiveProcessOperationGroupExpanded, getProcessOperationGroupState } from './process-operation-group';
 import { getProcessStepDisclosureState } from './process-step-disclosure';
 import { buildProcessTimelineSections, getDefaultExpandedNarrativeItemId, getProcessNarrativeStatus, type ProcessExecutionSection } from './process-timeline';
-import { getProcessStepStatus, getProcessStepStatusCounts, isPendingProcessInteraction } from './process-step-status';
+import { getFlowStepState, getProcessStepStatus, getProcessStepStatusCounts, isPendingProcessInteraction } from './process-step-status';
 import { getCollabAgentStepInfo } from './collab-agent-step';
 import { getSubAgentActivityLabel, getSubAgentActivityStepInfo, hasSubAgentReportReference } from './sub-agent-activity';
 import SubAgentReport, { type SubAgentReportControl } from './SubAgentReport';
@@ -195,10 +197,19 @@ function getStepInfo(step: ProcessStep): StepInfo {
   }
 }
 
+const ProcessRowContext = createContext<{ outcome?: MessageOutcome; ui?: ProcessFlowContext['ui'] }>({});
+function isSelectedRow(step: ProcessStep, selected?: string) {
+  return selected === step.id || Boolean(step.type === 'collabAgentToolCall' && selected?.startsWith(step.id + ':agent:'));
+}
+
 /** 状态指示器 */
 function StepStatus({ step }: { step: ProcessStep }) {
   const details = step.details as StepDetails;
-  const failed = getProcessStepStatusCounts([step]).failedCount > 0;
+  const state = getFlowStepState(step, useContext(ProcessRowContext).outcome);
+  const failed = state === 'failed';
+  if (state === 'stopped' || state === 'unknown') {
+    return <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--color-text-secondary)]">{state === 'stopped' ? '已停止' : '结果未确认'}</span>;
+  }
   if (step.type === 'subAgentActivity' && !failed) return <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--color-text-tertiary)]">{getSubAgentActivityLabel(details)}</span>;
   if (getProcessStepStatus(step) === 'in_progress') {
     return (
@@ -220,11 +231,11 @@ function StepStatus({ step }: { step: ProcessStep }) {
     );
   }
   return (
-    <span className="process-step-status process-step-status--success shrink-0 flex items-center gap-1 whitespace-nowrap text-[11px] text-emerald-600 dark:text-emerald-400">
+    <span className="process-step-status process-step-status--success shrink-0 flex items-center gap-1 whitespace-nowrap text-[11px]">
       <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
         <path d="M3 8l3 3 7-7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
       </svg>
-      完成
+      <span className="sr-only">完成</span>
     </span>
   );
 }
@@ -238,6 +249,7 @@ interface Props {
   flowContext?: ProcessFlowContext;
   flowFinalContent?: string;
   flowFinalRecordedAt?: number;
+  confirmedFileCount?: number;
   flowOutcome?: MessageOutcome;
   steps: ProcessStep[];
   sessionId?: string;
@@ -409,10 +421,31 @@ function ProcessNarrativeRow({ content, detail, status, defaultExpanded, itemId,
   );
 }
 
+function compactOperations(steps: ProcessStep[]) {
+  const groups: { action: string; items: ProcessStep[] }[] = [];
+  for (const step of steps) {
+    // Group by action without processing large command output for hidden rows.
+    const action = getStepInfo(step.type === 'commandExecution'
+      ? { ...step, details: { ...step.details, aggregatedOutput: undefined, outputSummary: undefined } }
+      : step).action;
+    const last = groups[groups.length - 1];
+    if (last && last.action === action) last.items.push(step);
+    else groups.push({ action, items: [step] });
+  }
+  return groups;
+}
+
 function ProcessOperationGroup({ steps, searchTargetItemId, full, expandRunningOperations }: { steps: ProcessStep[]; searchTargetItemId?: string; full?: boolean; expandRunningOperations?: boolean }) {
-  const state = getProcessOperationGroupState(steps);
+  const { ui, outcome } = useContext(ProcessRowContext);
+  const progress = getProcessOperationGroupState(steps);
+  const state = outcome && progress.inProgressCount ? {
+    ...progress,
+    tone: progress.failedCount ? 'danger' : 'notice',
+    progressLabel: `${progress.inProgressCount} 项${outcome === 'stopped' ? '已停止' : '结果未确认'}${progress.failedCount ? ` · ${progress.failedCount} 项失败` : ''}`,
+  } : progress;
+  const [restoreSelection] = useState(() => steps.some(step => isSelectedRow(step, ui?.selectedNodeId)));
   const [manualExpansion, setExpanded] = useState<boolean | null>(null);
-  const expanded = manualExpansion ?? Boolean(expandRunningOperations && state.tone === 'processing');
+  const expanded = manualExpansion ?? (restoreSelection || state.failedCount > 0 || Boolean(expandRunningOperations && state.tone === 'processing'));
   const containsSearchTarget = Boolean(searchTargetItemId && steps.some((step) => step.id === searchTargetItemId));
   const effectiveExpanded = full || getEffectiveProcessOperationGroupExpanded(expanded, containsSearchTarget);
 
@@ -431,7 +464,7 @@ function ProcessOperationGroup({ steps, searchTargetItemId, full, expandRunningO
         <svg width="9" height="9" viewBox="0 0 12 12" fill="none" className={`shrink-0 transition-transform ${effectiveExpanded ? '' : '-rotate-90'}`} aria-hidden="true">
           <path d="M3 4.5l3 3 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <span className="min-w-0 flex-1 truncate font-medium text-[var(--color-text)]">{state.label}</span>
+        <span className="min-w-0 flex-1 truncate font-medium text-[var(--color-text)]">{getStepInfo(steps[0]).action} · {steps.length} 次</span>
         {state.tone === 'processing' ? (
           <span className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--color-status-processing)]">
             <span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
@@ -453,9 +486,10 @@ function ProcessOperationGroup({ steps, searchTargetItemId, full, expandRunningO
 }
 
 function ProcessSubtaskBlock({ step, searchTarget = false, full, report }: { step: ProcessStep; searchTarget?: boolean; full?: boolean; report?: ReactNode }) {
+  const { outcome } = useContext(ProcessRowContext);
   if (step.type === 'subAgentActivity') return <div className="px-2">{report || <ProcessStepRow step={step} searchTarget={searchTarget} full={full} />}</div>;
   return (
-    <section className={`process-group process-group--subtask process-group--${getProcessStepStatus(step) === 'in_progress' ? 'processing' : getProcessStepStatusCounts([step]).failedCount > 0 ? 'danger' : 'success'} overflow-hidden rounded-lg border border-[var(--color-border-light)] bg-transparent`}>
+    <section className={`process-group process-group--subtask process-group--${getProcessStepStatus(step) === 'in_progress' ? outcome ? 'notice' : 'processing' : getProcessStepStatusCounts([step]).failedCount > 0 ? 'danger' : 'success'} overflow-hidden rounded-lg border border-[var(--color-border-light)] bg-transparent`}>
       <ProcessStepRow step={step} searchTarget={searchTarget} full={full} />
     </section>
   );
@@ -487,14 +521,17 @@ function ProcessExecutionGroup({ sections, sessionId, onInteractionRespond, onAs
         if (section.type === 'subtask') {
           return <ProcessSubtaskBlock key={section.key} step={section.step} searchTarget={section.step.id === searchTargetItemId} full={full} report={renderSubtaskReport?.(section.step)} />;
         }
-        return <ProcessOperationGroup key={section.key} steps={section.steps} searchTargetItemId={searchTargetItemId} full={full} expandRunningOperations={expandRunningOperations} />;
+        return compactOperations(section.steps).map(({ items }) => items.length === 1
+          ? <ProcessStepRow key={items[0].id} step={items[0]} searchTarget={items[0].id === searchTargetItemId} full={full} />
+          : <ProcessOperationGroup key={items[0].id} steps={items} searchTargetItemId={searchTargetItemId} full={full} expandRunningOperations={expandRunningOperations} />);
       })}
     </div>
   );
 }
 
 function ProcessStepRow({ step, searchTarget = false, full, hideTiming = false, contentOnly = false, hideFileList = false, reportControl }: { step: ProcessStep; searchTarget?: boolean; full?: boolean; hideTiming?: boolean; contentOnly?: boolean; hideFileList?: boolean; reportControl?: SubAgentReportControl }) {
-  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const { ui, outcome } = useContext(ProcessRowContext);
+  const [detailsExpanded, setDetailsExpanded] = useState(() => Boolean(ui?.details[step.id]));
   const info = getStepInfo(step);
   const details = step.details as StepDetails;
   const duration = hideTiming ? null : formatDuration(details.durationMs ?? details.duration);
@@ -502,7 +539,7 @@ function ProcessStepRow({ step, searchTarget = false, full, hideTiming = false, 
   const fileReport = step.type === 'dynamicToolCall' && details.tool === 'relay_report_file_changes';
   const disclosure = getProcessStepDisclosureState(info);
   const stepTone = getProcessStepStatus(step) === 'in_progress'
-    ? 'running'
+    ? outcome ? 'notice' : 'running'
     : getProcessStepStatusCounts([step]).failedCount > 0
       ? 'failed'
       : step.type === 'subAgentActivity' ? 'notice' : 'success';
@@ -524,11 +561,18 @@ function ProcessStepRow({ step, searchTarget = false, full, hideTiming = false, 
     <div
       data-search-target={searchTarget ? `operation:${step.id}` : undefined}
       data-search-content={searchTarget ? true : undefined}
+      data-process-row={step.id}
       className={`process-step process-step--${stepTone} text-xs text-[var(--color-text-secondary)]`}
     >
       {!contentOnly && <button
         type="button"
-        onClick={() => {if(canExpand)featureAction('message',reportControl?'expand_report':'expand_details','message');return reportControl ? reportControl.onToggle() : disclosure.canExpand && setDetailsExpanded((value) => !value);}}
+        onClick={() => {
+          if (!canExpand) return;
+          featureAction('message', reportControl ? 'expand_report' : 'expand_details', 'message');
+          if (reportControl) return reportControl.onToggle();
+          if (ui) ui.details[step.id] = !detailsExpanded;
+          setDetailsExpanded(!detailsExpanded);
+        }}
         disabled={!canExpand}
         aria-expanded={canExpand ? effectiveDetailsExpanded : undefined}
         className={`process-step__main w-full min-w-0 flex items-center text-left ${canExpand ? 'cursor-pointer' : 'cursor-default'}`}
@@ -585,14 +629,21 @@ function FlowRawRecord({ step }: { step: ProcessStep }) {
   return <details className="flow-raw" onToggle={event => {if(event.currentTarget.open!==open)featureAction('message',event.currentTarget.open?'expand_details':'close','message');setOpen(event.currentTarget.open);}}><summary>原始记录</summary>{open && <pre>{JSON.stringify(step, null, 2)}</pre>}</details>;
 }
 
-function ProcessStepsComponent({ steps, sessionId, messageId, processContent, processContentDetail, processTimeline, renderNarrativeDetail, defaultCollapsed = true, preserveExpandedOnSettle = false, expandRunningOperations = false, settled = true, narrativeStatus = 'completed', onInteractionRespond, onAsyncQuestionAnswer, answeredAsyncQuestionIds, asyncQuestionAnswers, canAnswerAsyncQuestion, searchTargetScope, searchTargetItemId, full, historicalRecords, historicalRecordCount = 0, flowContext, flowFinalContent, flowFinalRecordedAt, flowOutcome, flowRuntimeStatus, flowDetailsPending, onLoadFlowDetails, readOnly = false, renderReadOnlyInteractionActions }: Props) {
+function ProcessStepsComponent({ steps, sessionId, messageId, processContent, processContentDetail, processTimeline, renderNarrativeDetail, defaultCollapsed = true, preserveExpandedOnSettle = false, expandRunningOperations = false, settled = true, narrativeStatus = 'completed', onInteractionRespond, onAsyncQuestionAnswer, answeredAsyncQuestionIds, asyncQuestionAnswers, canAnswerAsyncQuestion, searchTargetScope, searchTargetItemId, full, historicalRecords, historicalRecordCount = 0, flowContext, flowFinalContent, flowFinalRecordedAt, confirmedFileCount, flowOutcome, flowRuntimeStatus, flowDetailsPending, onLoadFlowDetails, readOnly = false, renderReadOnlyInteractionActions }: Props) {
   const renderReadOnlyInteraction = readOnly ? (step: ProcessStep, key?: string) => <ReadOnlyInteraction key={key}
     step={step} settled={settled} actions={renderReadOnlyInteractionActions?.(step)} /> : undefined;
   const reportAvailable = Boolean(sessionId && messageId && !readOnly);
   const flowDisplayContext = useMemo(() => flowContext ? { ...flowContext, canReadSubAgentReports: reportAvailable } : undefined, [flowContext, reportAvailable]);
   const followups = useSessionFollowupStore(state => sessionId ? state.bySession[sessionId] : undefined);
   const [collapsed, setCollapsed] = useState(() => getInitialProcessPanelCollapsed(defaultCollapsed, settled, preserveExpandedOnSettle, flowContext?.ui));
-  const [view, setView] = useState<ProcessView>(flowContext?.ui.view || 'list');
+  const account = useContext(ProcessViewAccount);
+  const preference = flowContext && !readOnly && !full ? account : null;
+  const [view, setView] = useState<ProcessView>(() => flowContext?.ui.view || (collapsed ? 'list' : readProcessView(preference)));
+  const reading = useRef(flowContext?.ui.reading ?? false);
+  const markReading = (active: boolean) => {
+    reading.current = active;
+    if (flowContext) flowContext.ui.reading = active;
+  };
   const [flowToolbarTarget, setFlowToolbarTarget] = useState<HTMLDivElement | null>(null);
   const hasSearchTarget = searchTargetScope === 'process' || searchTargetScope === 'operation';
   const effectiveCollapsed = full ? false : hasSearchTarget ? false : collapsed;
@@ -601,9 +652,23 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
   const headerButtonRef = useRef<HTMLButtonElement>(null);
   const processContentRef = useRef<HTMLDivElement>(null);
   const pendingInteractionRef = useRef<HTMLDivElement>(null);
+  const previousView = useRef(view);
+  useLayoutEffect(() => {
+    const returning = previousView.current !== 'list' && view === 'list';
+    previousView.current = view;
+    const id = flowContext?.ui.selectedNodeId;
+    if (!returning || !id || hasSearchTarget || effectiveCollapsed) return;
+    const rows = processContentRef.current?.querySelectorAll<HTMLElement>('[data-process-row]');
+    const row = Array.from(rows ?? []).find(r => r.dataset.processRow === id || id.startsWith(r.dataset.processRow + ':agent:'));
+    if (!row) return;
+    row.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    row.dataset.processLocated = 'true';
+    const timer = window.setTimeout(() => { delete row.dataset.processLocated; }, 1400);
+    return () => { window.clearTimeout(timer); delete row.dataset.processLocated; };
+  }, [view, effectiveCollapsed, hasSearchTarget, flowContext?.ui]);
 
   useEffect(() => {
-    if (shouldAutoCollapseProcessPanel(wasSettledRef.current, settled) && !preserveExpandedOnSettle) {
+    if (shouldAutoCollapseProcessPanel(wasSettledRef.current, settled) && !preserveExpandedOnSettle && !reading.current) {
       setCollapsed(true);
     } else if (preserveExpandedOnSettle) {
       setCollapsed(false);
@@ -649,6 +714,7 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
   }, [effectiveCollapsed]);
 
   const collapseFromBottom = () => {
+    markReading(false);
     setCollapsed(true);
     requestAnimationFrame(() => headerButtonRef.current?.focus({ preventScroll: true }));
   };
@@ -681,6 +747,23 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
   };
   const pendingFlowIds = new Set(pendingFlowInteractions.map(step => step.id));
   const visibleSteps = allVisibleSteps.filter((step) => !isStructuredPlan(step) && !pendingFlowIds.has(step.id));
+  const summary = useMemo(() => {
+    const files = confirmedFileCount ?? countProcessChanges(allVisibleSteps, flowContext?.projectPath);
+    let commands = 0, failed = 0, running = 0;
+    let current: ProcessStep | undefined;
+    for (const step of allVisibleSteps) {
+      if (step.type === 'commandExecution') commands++;
+      const status = getProcessStepStatus(step);
+      if (status === 'incomplete') failed++;
+      if (!settled && status === 'in_progress' && step.type !== 'interaction' && step.type !== 'plan') {
+        running++;
+        current = step;
+      }
+    }
+    const info = current && getStepInfo(current);
+    return { files, commands, failed, running,
+      activity: info && current?.type !== 'reasoning' ? info.action + ' · ' + info.title : current ? '正在分析' : '' };
+  }, [allVisibleSteps, settled, confirmedFileCount, flowContext?.projectPath]);
   const normalizedProcessContent = processContent?.trim() || '';
 
   const timelineSections = processTimeline?.length
@@ -704,7 +787,11 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
   const renderSubtaskReport = (step: ProcessStep, inline = false) => reportAvailable && hasSubAgentReportReference(step)
     ? <SubAgentReport sessionId={sessionId!} messageId={messageId!} itemId={step.id} renderContent={renderNarrativeDetail} autoLoad={inline}
       renderTrigger={inline ? undefined : control => <ProcessStepRow step={step} searchTarget={searchTargetScope === 'operation' && searchTargetItemId === step.id} full={full} reportControl={control} />} /> : null;
-  const ordinaryContent = <>
+  const rowContext = useMemo(() => ({
+    outcome: settled ? (flowOutcome ?? 'completed' as const) : undefined,
+    ui: hasSearchTarget || full ? undefined : flowContext?.ui,
+  }), [settled, flowOutcome, hasSearchTarget, full, flowContext?.ui]);
+  const ordinaryContent = <ProcessRowContext.Provider value={rowContext}>
             {timelineSections ? timelineSections.map((section) => {
               if (section.type === 'narrative') {
                 const status = getProcessNarrativeStatus(processTimeline || EMPTY_FLOW_TIMELINE, section.itemId, settled, narrativeStatus);
@@ -716,7 +803,7 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
               {fallbackExecutionSection && <ProcessExecutionGroup sections={fallbackExecutionSection.sections} sessionId={sessionId} onInteractionRespond={onInteractionRespond} onAsyncQuestionAnswer={onAsyncQuestionAnswer} answeredAsyncQuestionIds={answeredAsyncQuestionIds} asyncQuestionAnswers={asyncQuestionAnswers} canAnswerAsyncQuestion={canAnswerAsyncQuestion} searchTargetItemId={searchTargetScope === 'operation' ? searchTargetItemId : undefined} full={full} renderReadOnlyInteraction={renderReadOnlyInteraction} renderSubtaskReport={renderSubtaskReport} expandRunningOperations={expandRunningOperations} />}
             </>}
             {historicalRecords}
-  </>;
+  </ProcessRowContext.Provider>;
   const renderFlowDetail = (step: ProcessStep, hasFilePreview = false) => {
     if (renderReadOnlyInteraction && step.type === 'interaction') return renderReadOnlyInteraction(step);
     if (step.type === 'userMessage' || step.type === 'agentMessage') return <FlowRawRecord step={step} />;
@@ -739,7 +826,14 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
       <button
         ref={headerButtonRef}
         type="button"
-        onClick={() => {featureAction('message',collapsed?'expand_process':'close','message');setCollapsed(!collapsed);}}
+        disabled={hasSearchTarget || Boolean(full)}
+        onClick={() => {
+          markReading(collapsed);
+          if (collapsed && preference && !flowContext?.ui.view) setView(readProcessView(preference));
+          if (collapsed && flowDetailsPending) onLoadFlowDetails?.();
+          featureAction('message', collapsed ? 'expand_process' : 'close', 'message');
+          setCollapsed(!collapsed);
+        }}
         aria-expanded={!effectiveCollapsed}
         className="process-timeline__trigger flex items-center gap-1.5 text-xs text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)] transition-colors"
       >
@@ -752,27 +846,44 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
           </svg>
         </span>
         处理过程{visibleSteps.length + narrativeCount + historicalRecordCount > 0 && ` (${visibleSteps.length + narrativeCount + historicalRecordCount}项)`}
+        {summary.files > 0 && <span>· 变更 {summary.files} 个文件</span>}
+        {summary.commands > 0 && <span>· {summary.commands} 条命令</span>}
+        {summary.failed > 0 && <strong className="text-[var(--color-status-danger)]">· {summary.failed} 项未完成</strong>}
         {plan && <span className="process-plan__summary">· 计划 {plan.completed}/{plan.entries.length}</span>}
       </button>
+      {summary.activity && !pendingKey && (!flowRuntimeStatus || flowRuntimeStatus.state === 'processing') && (effectiveCollapsed || view === 'list' || hasSearchTarget) &&
+        <div className="process-current" title={summary.activity}>
+          <span className="process-current-dot" aria-hidden="true" />
+          <span className="truncate">{summary.activity}</span>
+          {summary.running > 1 && <span className="shrink-0">{summary.running} 项进行中</span>}
+        </div>}
       {Boolean(pendingKey) && <button type="button" className="process-attention" onClick={openPendingInteraction}>
         <span className="process-attention__label">需要你处理 · {actionableFlowInteractions.length} 项回答或授权</span><span>查看并处理 →</span>
       </button>}
       {!effectiveCollapsed && (
         <div className="process-timeline__panel rounded-lg border border-[var(--color-border)]">
-          <div ref={processContentRef} className="process-timeline__content">
+          <div ref={processContentRef} className="process-timeline__content" onClickCapture={event => {
+            const target = event.target as Element;
+            if (target.closest('button,select,summary,a')) markReading(true);
+            const row = target.closest<HTMLElement>('[data-process-row]');
+            if (row && view === 'list' && flowContext && !hasSearchTarget) {
+              flowContext.ui.selectedNodeId = row.dataset.processRow;
+            }
+          }} onChangeCapture={() => markReading(true)}>
             {flowContext && !full && <div className="process-view-toolbar"><div className="process-view-switch" role="group" aria-label="处理过程展示方式">
-              {(['list', 'time', 'category'] as const).map(mode => <button key={mode} type="button" aria-pressed={(hasSearchTarget ? 'list' : view) === mode} onClick={() => {
-                if ((hasSearchTarget ? 'list' : view) !== mode) featureAction('message','mode','message');
-                flowContext.ui.view = mode; setView(mode); if (mode !== 'list' && flowDetailsPending) onLoadFlowDetails?.();
-              }}>{({ list: '普通列表', time: '时间流', category: '分类流' })[mode]}</button>)}
-            </div><div className="process-view-toolbar__extras" ref={setFlowToolbarTarget} /></div>}
+              {(['list', 'time', 'category'] as const).map(mode => <button key={mode} type="button" disabled={hasSearchTarget} aria-pressed={(hasSearchTarget ? 'list' : view) === mode} onClick={() => {
+                if (view === mode) return;
+                featureAction('message','mode','message');
+                flowContext.ui.view = mode; rememberProcessView(preference, mode); setView(mode); if (mode !== 'list' && flowDetailsPending) onLoadFlowDetails?.();
+              }}>{({ list: '精简', time: '时间线', category: '概览' })[mode]}</button>)}
+            </div>{hasSearchTarget && <span className="process-search-note">正在定位搜索结果，退出搜索后可切换</span>}<div className="process-view-toolbar__extras" ref={setFlowToolbarTarget} /></div>}
             {pendingFlowInteractions.map(step => <div key={step.id} ref={step.id === actionableFlowInteractions[0]?.id ? pendingInteractionRef : undefined} className={!settled ? 'process-pending-card' : undefined} data-search-target={searchTargetItemId === step.id ? `operation:${step.id}` : undefined}>
               {step.details.interactionKind === 'async_question'
                 ? <AsyncQuestionPanel step={step} sessionId={sessionId || ''} answered={false} answerContent={asyncQuestionAnswers?.get(step.id)} canAnswer={Boolean(canAnswerAsyncQuestion)} onAnswer={onAsyncQuestionAnswer} onRespond={onInteractionRespond} full />
                 : settled ? <div className="flow-node__detail"><p className="text-xs text-[var(--color-text-secondary)]">本次执行已结束，此请求未确认完成。</p><FlowRawRecord step={step} /></div>
                 : <InteractionPanel step={step} onRespond={onInteractionRespond} full />}
             </div>)}
-            {flowContext && view !== 'list' && !hasSearchTarget && !full ? <ErrorBoundary fallback={<><p className="text-xs text-[var(--color-text-secondary)]">流程图暂不可用，已回退普通记录。</p>{ordinaryContent}</>}>
+            {flowContext && view !== 'list' && !hasSearchTarget && !full ? <ErrorBoundary fallback={<><p className="text-xs text-[var(--color-text-secondary)]">过程视图暂不可用，已切换到精简记录。</p>{ordinaryContent}</>}>
               {flowDetailsPending ? <p className="process-flow__settled-note" role="status">处理详情尚未加载，请使用下方“加载详情”查看完整流程。</p> : <Suspense fallback={ordinaryContent}><ProcessFlow toolbarTarget={flowToolbarTarget} context={flowDisplayContext!} steps={flowSteps} timeline={processTimeline || EMPTY_FLOW_TIMELINE} mode={view} streaming={!settled} narrativeStatus={narrativeStatus} outcome={flowOutcome} finalContent={flowFinalContent} finalRecordedAt={flowFinalRecordedAt} answeredIds={answeredAsyncQuestionIds} renderDetail={renderFlowDetail} runtimeStatus={flowRuntimeStatus} /></Suspense>}
             </ErrorBoundary> : ordinaryContent}
             {flowContext && view !== 'list' && !hasSearchTarget && !full && historicalRecords}

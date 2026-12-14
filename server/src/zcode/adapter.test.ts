@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { EngineEventEnvelope } from '../engine/events.js';
 import type { EngineConnectionOptions } from '../engine/adapter.js';
 import { ZcodeAdapter, parseZcodeModelCatalog, zcodeInteractionAdapter } from './adapter.js';
-import type { ZcodeProcessManager } from './process-manager.js';
+import { ZcodeProcessManager } from './process-manager.js';
 
 const SESSION_FIXTURE_ID = 'sess_fixture_0001';
 
@@ -164,11 +164,15 @@ test('未知服务器请求归一化为 unknown 且动作列表为空', () => {
   assert.deepEqual(normalized.availableActions, []);
 });
 
-test('健康检查按安装探测', async () => {
-  const adapter = new ZcodeAdapter();
-  const health = await adapter.health.inspectLocal();
-  assert.equal(health.engineId, 'zcode');
-  assert.equal(health.available, typeof health.code === 'string');
+test('健康检查按安装探测，不把错误码当成已安装', async () => {
+  for (const available of [false, true]) {
+    const code = available ? 'AVAILABLE' : 'ZCODE_NOT_INSTALLED';
+    const adapter = new ZcodeAdapter({ getAvailability: () => ({ available, code }) });
+    const health = await adapter.health.inspectLocal();
+    assert.equal(health.engineId, 'zcode');
+    assert.equal(health.available, available);
+    assert.equal(health.code, code);
+  }
 });
 
 class FakeZcodeTransport {
@@ -216,6 +220,123 @@ class FakeZcodeTransport {
     for (const listener of this.closeListeners) listener();
   }
 }
+
+test('受理前后都保留空闲超时，其他会话活动不能延长当前回合', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const ack of [false, true]) {
+    const transport = new FakeZcodeTransport(method => {
+      if (method === 'session/create') return createCreateResultFixture();
+      if (method === 'session/send' && !ack) return undefined;
+      return {};
+    });
+    const events: EngineEventEnvelope[] = [];
+    const adapter = new ZcodeAdapter({ manager: fakeManagerWithTransport(transport), promptIdleTimeoutMs: 100 });
+    const connection = adapter.runtime.connect(baseConnectionOptions('D:/ws', e => events.push(e)));
+    connection.send('test');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(90);
+    transport.emitMessage({ method: 'session/event', params: { sessionId: 'other', type: 'model.streaming' } });
+    t.mock.timers.tick(11);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(events.filter(e => e.payload.type === 'error').length, 1);
+    assert.equal(transport.sent.filter(m => m.method === 'session/stop').length, 1);
+    connection.close();
+  }
+});
+
+test('停止、发送失败或提前完成后可以继续发消息，旧回合迟到事件不结束新回合', async () => {
+  for (const outcome of ['stop', 'failure', 'completed']) {
+    const transport = new FakeZcodeTransport(method => {
+      if (method === 'session/create') return createCreateResultFixture();
+      if (method === 'session/send' && outcome !== 'stop') return undefined;
+      return {};
+    });
+    const events: EngineEventEnvelope[] = [];
+    const adapter = new ZcodeAdapter({ manager: fakeManagerWithTransport(transport) });
+    const connection = adapter.runtime.connect(baseConnectionOptions('D:/ws', e => events.push(e)));
+    const notify = (type: string, turnId: string) => transport.emitMessage({ method: 'session/event',
+      params: { sessionId: SESSION_FIXTURE_ID, type, turnId, payload: { response: turnId } } });
+    connection.send('first');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const first = transport.sent.find(m => m.method === 'session/send');
+    notify('turn.started', 'old');
+    if (outcome === 'stop') await connection.cancel();
+    if (outcome === 'failure') transport.emitMessage({ id: first.id, error: { code: -32603, message: 'failed' } });
+    if (outcome === 'completed') notify('turn.completed', 'old');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const previous = events.length;
+    connection.send('second');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(transport.sent.filter(m => m.method === 'session/send').length, 2);
+    transport.emitMessage({ id: first.id, result: {} });
+    notify('turn.completed', 'old');
+    notify('turn.completed', 'new');
+    assert.deepEqual(events.slice(previous).flatMap(e => e.payload.type === 'message_complete' ? [e.payload.content] : []), ['new']);
+    connection.close();
+  }
+});
+
+for (const repeated of [true, false]) test(`提前停止后隔离旧传输，原会话续聊（相同输入：${repeated}）`, async () => {
+  const make = () => new FakeZcodeTransport(method =>
+    method === 'session/create' || method === 'session/resume' ? createCreateResultFixture() : {});
+  const old = make(), fresh = make();
+  const transports = [old, fresh];
+  const manager = new ZcodeProcessManager({ createTransport: () => transports.shift() as any });
+  const peer = manager.acquire('peer', 'D:/ws');
+  const events: EngineEventEnvelope[] = [];
+  const adapter = new ZcodeAdapter({ manager });
+  const connection = adapter.runtime.connect(baseConnectionOptions('D:/ws', e => events.push(e)));
+  const notify = (source: FakeZcodeTransport, type: string, turnId: string, input?: string) =>
+    source.emitMessage({ method: 'session/event', params: { sessionId: SESSION_FIXTURE_ID, type, turnId,
+      payload: { input, response: turnId, kind: 'text_delta', delta: turnId } } });
+  try {
+    connection.send('继续');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await connection.cancel();
+    connection.send(repeated ? '继续' : '下一轮');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(fresh.sent.find(m => m.method === 'session/resume')?.params.sessionId, SESSION_FIXTURE_ID);
+    assert.equal(fresh.sent.filter(m => m.method === 'session/send').length, 1);
+    assert.equal(manager.size, 2);
+    assert.equal(peer, old);
+    notify(old, 'turn.started', 'old', repeated ? '继续' : undefined);
+    notify(old, 'model.streaming', 'old');
+    notify(old, 'turn.completed', 'old');
+    notify(fresh, 'turn.started', 'new');
+    notify(fresh, 'turn.completed', 'new');
+    assert.deepEqual(events.flatMap(e => e.payload.type === 'message_complete' || e.payload.type === 'delta'
+      ? [e.payload.content] : []), ['new']);
+  } finally { connection.close(); manager.release('peer'); await manager.shutdown(); }
+});
+
+test('提前停止后，旧进程的匿名交互不得落到剩余会话，错误恢复 ID 不得发送输入', async () => {
+  let count = 0;
+  const old = new FakeZcodeTransport(method => method === 'session/create'
+    ? { projection: { sessionId: 'owner-' + ++count } } : {});
+  const fresh = new FakeZcodeTransport(method => method === 'session/resume'
+    ? { projection: { sessionId: 'wrong' } } : {});
+  const transports = [old, fresh];
+  const manager = new ZcodeProcessManager({ createTransport: () => transports.shift() as any });
+  const adapter = new ZcodeAdapter({ manager });
+  const events: EngineEventEnvelope[] = [];
+  const connect = (sessionId: string) => adapter.runtime.connect({
+    ...baseConnectionOptions('D:/ws', e => events.push(e)), sessionId, onSessionReady: () => undefined,
+  });
+  const first = connect('first'), peer = connect('peer');
+  try {
+    first.send('开始');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await first.cancel();
+    old.emitMessage({ id: 'late', method: 'interaction/requestPermission', params: {} });
+    assert.ok(old.sent.find(m => m.id === 'late')?.error);
+    assert.ok(!events.some(e => e.payload.type === 'server_request'));
+    first.send('继续');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(fresh.sent.some(m => m.method === 'session/resume'));
+    assert.ok(!fresh.sent.some(m => m.method === 'session/send'));
+    assert.ok(events.some(e => e.payload.type === 'error'));
+  } finally { first.close(); peer.close(); await manager.shutdown(); }
+});
 
 test('宿主输入受理回调绑定 session/send 请求应答，发送和通知本身不确认', async () => {
   const transport = new FakeZcodeTransport((method) => {
@@ -408,6 +529,9 @@ test('共享进程时授权反向请求按 sessionId 路由到归属会话', asy
     timer.unref?.();
   });
   await new Promise<void>((resolve) => queueMicrotask(resolve));
+  transport.emitMessage({ id: 'ambiguous', method: 'interaction/requestPermission', params: {} });
+  assert.equal(transport.sent.filter(m => m.id === 'ambiguous' && m.error?.code === -32602).length, 1);
+  assert.equal([...eventsA, ...eventsB].some(e => e.payload.type === 'server_request'), false);
   // B 会话的授权反向请求:A 连接必须跳过,不 emit、不应答。
   transport.emitMessage({
     id: 'server-perm-b',
@@ -492,7 +616,11 @@ test('偏好为空时 setModel 以目录默认推理等级兜底', async () => {
   // glm-5.3-flash 场景:上游 provider 要求显式 reasoningLevel,偏好为 null(UI 显示"模型默认")
   // 时也必须带上 defaultOptionId,否则上游拒绝"Reasoning level is required"。
   const transport = new FakeZcodeTransport((method, params) => {
-    if (method === 'session/create') return createCreateResultFixture();
+    if (method === 'session/create') {
+      const result = createCreateResultFixture();
+      result.settings.model.current.options = { reasoningLevel: 'high' };
+      return result;
+    }
     if (method === 'session/subscribe') return {};
     if (method === 'session/setModel') return { ok: true, requested: params.model };
     return undefined;

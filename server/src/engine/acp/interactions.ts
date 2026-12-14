@@ -1,4 +1,5 @@
 import type { EngineInteractionAdapter } from '../facets.js';
+import { DESKTOP_BROWSER_HANDOFF } from '../../browser/handoff-guidance.js';
 import {
   defineNormalizedInteraction,
   type InteractionAction,
@@ -60,6 +61,10 @@ export function createAcpInteractionAdapter(options: AcpInteractionOptions = {})
 
   return {
     normalize(request) {
+      if (request.method === DESKTOP_BROWSER_HANDOFF) return defineNormalizedInteraction({
+        requestId: request.requestId, kind: 'user_input', desktopAction: true,
+        snapshot: { title: '确认本次操作', message: request.params.message }, availableActions: ['submit','cancel'],
+      });
       if (request.method === ACP_FORM_ELICITATION_METHOD && request.params.mode === 'form') {
         return defineNormalizedInteraction({
           requestId: request.requestId,
@@ -108,6 +113,7 @@ export function createAcpInteractionAdapter(options: AcpInteractionOptions = {})
       return defineNormalizedInteraction({ requestId: request.requestId, kind: 'unknown', snapshot: { title: '需要处理客户端请求' }, availableActions: [] });
     },
     buildResponse(request, command) {
+      if (request.method === DESKTOP_BROWSER_HANDOFF) return { decision: command.action === 'submit' ? 'continue' : 'cancel' };
       if (request.method === ACP_FORM_ELICITATION_METHOD && request.params.mode === 'form') {
         if (command.action === 'submit') return { action: 'accept', content: command.formData ?? {} };
         if (command.action === 'decline' || command.action === 'cancel') return { action: command.action };

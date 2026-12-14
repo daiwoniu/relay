@@ -84,7 +84,10 @@ export class StoredRuntimeStop {
           attemptId:captured.attemptId,connectionId:captured.connectionId,runtimeVersion:captured.version}});this.current();
         if(!allowed||!owned()||!runtime.isRunning)throw new StorageContractError('CONFLICT');
         stage='provider';diagnostic('begin');
-        await connection.cancel();
+        if (await connection.cancel() === 'terminal') {
+          diagnostic('superseded');
+          return {state:'requested',confirmed:false};
+        }
         diagnostic('confirmed');
         // A different/new runtime cannot receive this old connection's completion.
         if(!owned()||!runtime.isRunning){diagnostic('superseded');return{state:'requested',confirmed:false};}

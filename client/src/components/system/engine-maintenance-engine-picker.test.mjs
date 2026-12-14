@@ -12,10 +12,11 @@ test('维护面板使用引擎状态选择器而不是横向 Tab', () => {
   assert.match(picker, /onSelect/);
 });
 
-test('选择器展示状态和版本并在维护进行中锁定切换', () => {
+test('选择器展示状态和版本并在提交或中止时锁定切换', () => {
   assert.match(picker, /summary\.statusLabel/);
   assert.match(picker, /summary\.versionLabel/);
   assert.match(picker, /disabled=\{disabled\}/);
+  assert.match(dialog, /selected=\{engineId\} disabled=\{interactionLocked\}/);
   assert.match(picker, /选择引擎/);
 });
 

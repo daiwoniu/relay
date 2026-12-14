@@ -1,3 +1,4 @@
+import { isThemeColorStyle } from './theme-styles.ts';
 import type { AccountThemeSettingsDto, ThemePreference, ThemeProfileDto } from '../generated/relay-contracts';
 import { THEME_PRESET_IDS } from './theme-presets.ts';
 
@@ -83,7 +84,9 @@ function isAccountThemeSettings(value: unknown): value is AccountThemeSettingsDt
   const settings = value as Record<string, unknown>;
   return settings.version === 2
     && (settings.basePreference === 'light' || settings.basePreference === 'dark' || settings.basePreference === 'system')
-    && (settings.colorStyle === 'neutral' || settings.colorStyle === 'aurora')
+    && isThemeColorStyle(settings.colorStyle)
+    && (settings.browserTitle === undefined || (typeof settings.browserTitle === 'string'
+      && settings.browserTitle.length <= 48 && !/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(settings.browserTitle)))
     && (settings.textScale === 'compact' || settings.textScale === 'standard' || settings.textScale === 'large')
     && typeof settings.linkedProfiles === 'boolean'
     && isThemeProfile(settings.desktop)

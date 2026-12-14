@@ -24,7 +24,7 @@ function run(executable, argv) {
     const keepWaiting = () => {};
     const signals = ['SIGINT', 'SIGBREAK'];
     for (const signal of signals) process.on(signal, keepWaiting);
-    const child = spawn(executable, argv, { stdio: 'inherit' });
+    const child = spawn(executable, argv, { stdio: 'inherit', windowsHide: process.env.RELAY_BACKGROUND_HOST === '1' });
     child.once('error', reject);
     child.once('close', code => {
       for (const signal of signals) process.off(signal, keepWaiting);

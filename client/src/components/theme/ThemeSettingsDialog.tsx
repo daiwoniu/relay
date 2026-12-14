@@ -8,11 +8,13 @@ import { createThemeImageVariants } from '../../theme/theme-image';
 import { getRemoteThemeDraftAction } from '../../theme/theme-draft';
 import { applyRecommendedThemeBackground } from '../../theme/theme-background-recommendations';
 import { THEME_BACKGROUND_PRESETS } from '../../theme/theme-presets.ts';
+import { THEME_STYLES, THEME_STYLE_IDS } from '../../theme/theme-styles';
 import {
   FormFeedback,
   formActionsClassName,
   formCheckboxClassName,
   formColorClassName,
+  formControlClassName,
   formRangeClassName,
   formSegmentedClassName,
   formSegmentedOptionClassName,
@@ -197,7 +199,7 @@ const ThemeSettingsDialog = forwardRef<ThemeSettingsDialogHandle, ThemeSettingsD
   const save = async () => {
     if (remoteConflict || theme.loading) return;
     try {
-      const saved = await theme.save(draft);
+      const saved = await theme.save({ ...draft, updatedAt: baseUpdatedAtRef.current });
       deleteAssets(getUnusedPendingThemeAssetIds(pendingAssetIdsRef.current, saved));
       replacePendingAssets([]);
       setDirty(false);
@@ -249,11 +251,34 @@ const ThemeSettingsDialog = forwardRef<ThemeSettingsDialogHandle, ThemeSettingsD
     <div className={`min-h-0 flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 ${theme.loading ? 'pointer-events-none opacity-60' : ''}`}>
       <section className="space-y-3">
         <div><div className="text-xs font-semibold tracking-wide text-[var(--color-text)]">全局外观</div><div className="mt-0.5 text-[11px] text-[var(--color-text-tertiary)]">应用到当前账号的所有设备</div></div>
+        <label className="block space-y-1 text-xs text-[var(--color-text-secondary)]">
+          <span>浏览器标签页标题</span>
+          <input className={formControlClassName} type="text" maxLength={48} placeholder="Relay" autoComplete="off"
+            value={draft.browserTitle ?? ''} disabled={busy}
+            onChange={event => {
+              const browserTitle = event.currentTarget.value.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu, '');
+              updateDraft(current => ({ ...current, browserTitle }));
+            }} />
+          <span className="block text-[11px]">留空使用 Relay。公开页面始终显示默认标题。</span>
+        </label>
         <div className="space-y-2"><div className="text-[11px] font-medium text-[var(--color-text-secondary)]">明暗模式</div><div className={`${formSegmentedClassName} ui-form-segmented--fill`}>
           {(['system', 'light', 'dark'] as ThemePreference[]).map((preference) => <button key={preference} type="button" aria-pressed={draft.basePreference === preference} onClick={() => updateDraft((current) => ({ ...current, basePreference: preference }))} className={`${formSegmentedOptionClassName} ${draft.basePreference === preference ? 'is-selected' : ''}`.trim()}>{preference === 'system' ? '跟随系统' : preference === 'light' ? '浅色' : '暗色'}</button>)}
         </div></div>
         <div className="space-y-2"><div className="text-[11px] font-medium text-[var(--color-text-secondary)]">色彩风格</div><div className="grid grid-cols-2 gap-2">
-          {([['neutral', '中性', '克制清晰'], ['aurora', '极光', '柔和灵动']] as const).map(([style, label, description]) => <button key={style} type="button" aria-pressed={draft.colorStyle === style} onClick={() => updateDraft((current) => ({ ...current, colorStyle: style }))} className={`theme-style-option ${draft.colorStyle === style ? 'is-selected' : ''}`.trim()}><span className={`theme-style-option__swatch theme-style-option__swatch--${style}`} aria-hidden="true" /><span><span className="block text-xs font-medium text-[var(--color-text)]">{label}</span><span className="mt-0.5 block text-[11px] text-[var(--color-text-tertiary)]">{description}</span></span></button>)}
+          {THEME_STYLE_IDS.map(style => {
+            const { label, description } = THEME_STYLES[style];
+            const selected = draft.colorStyle === style;
+            return <button key={style} type="button" aria-pressed={selected}
+              onClick={() => updateDraft(current => ({ ...current, colorStyle: style }))}
+              className={`theme-style-option${selected ? ' is-selected' : ''}`}>
+              <span className={`theme-style-option__swatch theme-style-option__swatch--${style}`} aria-hidden="true" />
+              <span>
+                <span className="block text-xs font-medium text-[var(--color-text)]">{label}</span>
+                <span className="mt-0.5 block text-[11px] text-[var(--color-text-secondary)]">{description}</span>
+              </span>
+              {selected && <span aria-hidden="true" className="theme-style-option__check">✓</span>}
+            </button>;
+          })}
         </div></div>
         <div className="space-y-2"><div><div className="text-[11px] font-medium text-[var(--color-text-secondary)]">内容字号</div><div className="mt-0.5 text-[11px] text-[var(--color-text-tertiary)]">调整消息、过程详情和文件预览，控件尺寸保持不变</div></div><div className={`${formSegmentedClassName} ui-form-segmented--fill`}>
           {([['compact', '紧凑'], ['standard', '标准'], ['large', '大号']] as const).map(([scale, label]) => <button key={scale} type="button" aria-pressed={draft.textScale === scale} onClick={() => updateDraft((current) => ({ ...current, textScale: scale }))} className={`${formSegmentedOptionClassName} ${draft.textScale === scale ? 'is-selected' : ''}`.trim()}>{label}</button>)}
@@ -284,7 +309,7 @@ const ThemeSettingsDialog = forwardRef<ThemeSettingsDialogHandle, ThemeSettingsD
       {remoteConflict && <div role="alert" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-status-warning)]/35 bg-[var(--color-warning-hover)] px-3 py-2 text-xs text-[var(--color-text-secondary)]"><span>其他设备已更新主题，请先加载最新设置再继续编辑。</span><button type="button" className={secondaryFormButtonClassName} onClick={loadLatestSettings}>加载最新设置</button></div>}
     </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] px-4 py-3 sm:px-5"><Tooltip coexist content="将明暗模式恢复为跟随系统、色彩风格恢复为中性、内容字号恢复为标准，清除桌面和移动端的背景与面板效果，并恢复两端同步；当前只更新预览草稿，保存后才会生效。"><button type="button" className={secondaryFormButtonClassName} disabled={theme.loading} onClick={() => updateDraft(() => createDefaultThemeSettings())}>恢复默认</button></Tooltip><div className={formActionsClassName}><button type="button" className={secondaryFormButtonClassName} disabled={theme.saving} onClick={closeAndRollback}>{embedded ? '放弃更改' : '取消'}</button><button type="button" className={primaryFormButtonClassName} disabled={theme.saving || uploading || theme.loading || remoteConflict} onClick={() => void save()}>{theme.saving ? '保存中…' : '保存主题'}</button></div></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] px-4 py-3 sm:px-5"><Tooltip coexist content="将明暗模式恢复为跟随系统、色彩风格恢复为中性、内容字号恢复为标准，标题恢复为 Relay，清除桌面和移动端的背景与面板效果，并恢复两端同步；当前只更新预览草稿，保存后才会生效。"><button type="button" className={secondaryFormButtonClassName} disabled={theme.loading} onClick={() => updateDraft(() => ({ ...createDefaultThemeSettings(), browserTitle: '' }))}>恢复默认</button></Tooltip><div className={formActionsClassName}><button type="button" className={secondaryFormButtonClassName} disabled={theme.saving} onClick={closeAndRollback}>{embedded ? '放弃更改' : '取消'}</button><button type="button" className={primaryFormButtonClassName} disabled={theme.saving || uploading || theme.loading || remoteConflict} onClick={() => void save()}>{theme.saving ? '保存中…' : '保存主题'}</button></div></div>
   </>;
 
   return <>

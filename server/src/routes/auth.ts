@@ -20,6 +20,7 @@ import { readNotificationPreferences, saveNotificationPreferences } from '../ser
 import { broadcastUserFrontendEvent } from '../ws/frontend.js';
 import { isAllowedOrigin, isSecureRelayRequest } from '../security.js';
 import { createThemeSettingsService } from '../services/theme-settings.js';
+import { ThemeRevisionConflict } from '../theme/theme-settings.js';
 import { MAX_THEME_ASSET_BYTES, validateThemeBackgroundUpload, type ThemeAssetVariant } from '../theme/theme-assets.js';
 import { loginSchema, profilePatchSchema, changePasswordSchema, changeUsernameSchema, adminResetPasswordSchema,
   createMemberSchema, userDisabledPatchSchema, userProjectPermissionPatchSchema, defaultProjectPatchSchema, defaultEnginePatchSchema, defaultModelPatchSchema, resolveLoginSessionPolicy } from '../auth/http-contracts.js';
@@ -408,6 +409,7 @@ auth.put('/theme-settings', async (c) => {
     broadcastUserFrontendEvent(user.id, { type: 'theme_settings_updated', settings });
     return c.json(AccountThemeSettingsResponseDtoSchema.parse({ settings }));
   } catch (error) {
+    if (error instanceof ThemeRevisionConflict) return c.json(presentApiError(error.message, { code: 'CONFLICT' }), 409);
     return c.json(presentApiError(error instanceof Error ? error.message : '主题设置格式无效'), 400);
   }
 });

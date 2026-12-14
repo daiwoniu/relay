@@ -245,7 +245,7 @@ const inputs = {
   'approvalTrust.clear': z.object({ scope: z.enum(['project', 'session']), scopeId: id }).strict(),
   'turn.appendFact': z.object({ fact }).strict(),
   'turn.checkpointProcess': z.object({ sessionId: id, turnId: id, sequence: nonnegative, snapshot: TurnProcessSnapshotSchema }).strict(),
-  'turn.projectStarted': z.object({ sessionId: id, factId: id, externalTurnId: id }).strict(),
+  'turn.projectStarted': z.object({ sessionId: id, factId: id, externalTurnId: id, retryOfTurnId: id.optional() }).strict(),
   'turn.finishFromFact': z.object({ sessionId: id, factId: id, message: z.object({ id, turnId: id, content: z.string(),
     items: z.string().nullable(), metadata: object.nullable(), durationMs: nonnegative.nullable() }).strict() }).strict(),
   'turn.projectTerminal': z.object({ decision, message: z.object({ id, turnId: id, content: z.string(),

@@ -5,7 +5,8 @@ import { describeCommandInvocation, describeCommandTarget, describeReadRange, de
 import { describeWebOperation, describeFileChanges } from '../../stores/process-event-summary.ts';
 import { getReasoningDisplayText, getProcessCommand, hasVisibleProcessStep } from '../../stores/process-step-visibility.ts';
 import { getFlowTimes } from './process-flow-time.ts';
-import { getProcessStepStatus } from './process-step-status.ts';
+import { getFlowStepState } from './process-step-status.ts';
+export { getFlowStepState };
 import { getProcessNarrativeStatus, type ProcessNarrativeStatus } from './process-timeline.ts';
 import { getSubAgentActivityLabel, getSubAgentActivityStepInfo } from './sub-agent-activity.ts';
 
@@ -42,7 +43,7 @@ export interface FlowInput {
   positionKnown: boolean;
   attachments?: (MessageAttachmentDto | MessageAttachmentSummaryDto)[];
 }
-export interface FlowUiState { expanded: Record<string, boolean>; details: Record<string, boolean>; panelExpanded?: boolean; panelSettled?: boolean; selectedNodeId?: string; grouping?: FlowGrouping; categoryOpen?: Partial<Record<FlowGrouping, string>>; view?: ProcessView }
+export interface FlowUiState { reading?: boolean; expanded: Record<string, boolean>; details: Record<string, boolean>; panelExpanded?: boolean; panelSettled?: boolean; selectedNodeId?: string; grouping?: FlowGrouping; categoryOpen?: Partial<Record<FlowGrouping, string>>; view?: ProcessView }
 export interface ProcessFlowContext {
   readOnly?: boolean;
   canReadSubAgentReports?: boolean;
@@ -208,16 +209,6 @@ function describeCommand(command: string, context: ResourceContext): Pick<FlowNo
   const git = invocation.label?.match(/^git(?:\.exe|\.cmd)?\s+(status|diff|log|show|add|commit|push|pull|fetch|switch|merge)\b/i);
   if (git) return { category: /^(status|diff|log|show)$/i.test(git[1]) ? 'reading' : 'execution', title: ({ status: '查看状态', diff: '检查差异', log: '查看历史', show: '查看提交', add: '暂存文件', commit: '提交代码', push: '推送代码', pull: '拉取代码', fetch: '获取更新', switch: '切换分支', merge: '合并代码' } as Record<string, string>)[git[1].toLowerCase()], subtitle: invocation.label || `git ${git[1]}`, source: 'Git · 终端' };
   return execution();
-}
-
-export function getFlowStepState(step: ProcessStep, outcome?: MessageOutcome): FlowState {
-  const d = step.details;
-  const status = getProcessStepStatus(step);
-  if (status === 'incomplete') return 'failed';
-  if (step.type === 'interaction' && d.resolvedAction) return ['decline', 'cancel'].includes(String(d.resolvedAction)) ? 'stopped' : ['accept', 'accept_for_session', 'submit', 'submitted', 'resolved_elsewhere'].includes(String(d.resolvedAction)) ? 'completed' : 'unknown';
-  if (step.type === 'interaction' && status === 'in_progress') return d.interactionKind === 'async_question' ? 'waiting' : outcome ? outcome === 'stopped' ? 'stopped' : 'unknown' : 'waiting';
-  if (status === 'in_progress') return outcome ? outcome === 'stopped' ? 'stopped' : 'unknown' : 'running';
-  return status === 'completed' ? 'completed' : 'unknown';
 }
 
 export function getFlowStatusLabel(node: FlowNode): string {

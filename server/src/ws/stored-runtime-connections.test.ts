@@ -594,7 +594,13 @@ test('an uncertain physical cancel fences connection reuse after a natural termi
     stop=new StoredRuntimeStop(h.port,{storeId:'store',generation:1,assertExclusiveWriter:async()=>{},getBinding:id=>h.pool.getBinding(id),onStopped:async()=>assert.fail('unknown cancel is not confirmed')});
     const stopping=stop.request({kind:'user',userId:'owner',authSessionHash:'auth-owner'},{sessionId:'draft',expectedAttemptId:'attempt-1'},'stop-unknown');
     await until(()=>h.cancelCalls()===1);await h.finish(1);release.resolve();assert.deepEqual(await stopping,{state:'unknown'});
-    await h.enqueue(2);await h.scheduler.drain(key);assert.deepEqual(h.failedDispatches,[false]);assert.deepEqual(h.raw[0]!.inputs,['input-1']);assert.equal(h.raw[0]!.closes,0);
+    await h.enqueue(2);await h.scheduler.drain(key);
+    await until(()=>h.runtimes.get('draft')?.currentTurnId==='turn-2');
+    assert.deepEqual(h.failedDispatches,[]);
+    assert.deepEqual(h.raw[0]!.inputs,['input-1']);
+    assert.equal(h.raw[0]!.closes,1);
+    assert.deepEqual(h.raw[1]!.inputs,['input-2']);
+    await h.finish(2);
   }finally{release.resolve();await stop?.close();await h.cleanup();}
 });
 test('a scoped model error before turn_start commits failure instead of leaving a claimed attempt stuck',async()=>{

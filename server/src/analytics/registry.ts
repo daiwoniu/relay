@@ -284,6 +284,8 @@ register('auth','operation_result',['logout'],'server','required',['reasonCode']
 view('account_admin'); action('account_admin',['cancel']);
 remote('account_admin',['create','disable','enable','change_project_permission','reset_password']);
 view('maintenance',['engine']); action('maintenance',['select_action','confirm','cancel','service_restart','service_repair'],['engine']);
+action('maintenance',['refresh','select_engine','open_session'],['engine']);
+local('maintenance',['copy'],['engine']);
 register('maintenance','feature_view',['open_service','open_engine'],'client','none');
 action('feishu_admin',['open_feishu','select_bot','select_chat','range','refresh','paginate','details','view_matter','edit_bot','retry_groups','retry_models','open_session']);
 action('feishu_admin',['return_list','connection_details','notice_details','diagnostics','configuration_options','open_retry','open_pause','cancel_retry','cancel_pause','cancel_edit']);

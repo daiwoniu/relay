@@ -83,3 +83,17 @@ export function getProcessFileResources(step: ProcessStep, context: Context): Pr
   }
   return [...files.values()];
 }
+
+/** The server's merged list takes precedence when it is available. */
+export function countProcessChanges(steps: ProcessStep[], projectPath?: string): number {
+  const paths = new Set<string>();
+  for (const step of steps) {
+    const details = step.details;
+    if (step.status !== 'completed' || details.success === false || details.errorCode || details.failureCode
+      || (details.exitCode != null && Number(details.exitCode) !== 0)) continue;
+    if (step.type !== 'fileChange' && !(step.type === 'dynamicToolCall'
+      && (details.tool || details.toolName || details.name) === 'relay_report_file_changes')) continue;
+    for (const file of getProcessFileResources(step, { projectPath: projectPath || '/' })) paths.add(key(file.path));
+  }
+  return paths.size;
+}

@@ -1,3 +1,4 @@
+import { isThemeColorStyle } from './theme-styles.ts';
 import type { AccountThemeSettingsDto, ThemePreference } from '../generated/relay-contracts';
 
 export const THEME_BOOTSTRAP_KEY = 'relay_theme_bootstrap_v2';
@@ -15,7 +16,7 @@ function isThemeBootstrap(value: unknown): value is ThemeBootstrapV2 {
   return Object.keys(record).length === 4
     && record.version === 2
     && (record.basePreference === 'light' || record.basePreference === 'dark' || record.basePreference === 'system')
-    && (record.colorStyle === 'neutral' || record.colorStyle === 'aurora')
+    && isThemeColorStyle(record.colorStyle)
     && (record.textScale === 'compact' || record.textScale === 'standard' || record.textScale === 'large');
 }
 

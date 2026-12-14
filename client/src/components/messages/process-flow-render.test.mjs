@@ -69,7 +69,7 @@ test('原始输入未加载时处理面板仍提供三种展示方式，并显�
   const steps = [{ id: 'food', type: 'subAgentActivity', status: 'completed', details: { kind: 'interacted', agentPath: '/root/food_sample', message: '图片处理进度' } }];
   const context = captureProcessFlow(null, { sessionId: 's', messages: [], followups: [], steps, timeline: [], allowMissingRoot: true });
   const html = renderToStaticMarkup(React.createElement(ProcessSteps, { steps, sessionId: 's', flowContext: context, defaultCollapsed: false, settled: false }));
-  for (const text of ['普通列表', '时间流', '分类流', 'food_sample', '发生交互']) assert(html.includes(text));
+  for (const text of ['精简', '时间线', '概览', 'food_sample', '发生交互']) assert(html.includes(text));
   assert(!html.includes('process-group--subtask'));
   assert(!html.includes('process-step-status--success'));
 });
@@ -82,7 +82,7 @@ test('豆包历史回合提供三种视图，按明确回合关联显示输入�
   const context = buildCompletedFlows([root, reply], new Map(), {}).get(reply.id);
   assert.equal(context.root.id, 'input:root');
   const list = renderToStaticMarkup(React.createElement(ProcessSteps, { steps, flowContext: context, defaultCollapsed: false }));
-  for (const view of ['普通列表', '时间流', '分类流']) assert(list.includes(view));
+  for (const view of ['精简', '时间线', '概览']) assert(list.includes(view));
   const nodes = buildFlowNodes(context, steps, timeline, { streaming: false });
   assert.equal(nodes.filter(node => node.id === steps[0].id).length, 1);
   assert.equal(nodes.find(node => node.id === steps[0].id).recordedAt, undefined);
@@ -690,11 +690,11 @@ test('同一对象记录从单次变多次再变单次，持久展开偏好保�
 test('完成消息提供三种Tab，消息偏好独立，未载入详情不画不完整流程', () => {
   const current=makeContext(); current.ui.panelExpanded=true; current.ui.view='time';
   const html=renderToStaticMarkup(React.createElement(ProcessSteps,{steps:[],flowContext:current,settled:true,flowDetailsPending:true}));
-  assert.match(html,/aria-pressed="true">时间流/); assert.match(html,/处理详情尚未加载/);
+  assert.match(html,/aria-pressed="true">时间线/); assert.match(html,/处理详情尚未加载/);
   assert(!html.includes('data-flow-node='));
   const other=makeContext(); other.ui.panelExpanded=true;
   const defaultHtml=renderToStaticMarkup(React.createElement(ProcessSteps,{steps:[],flowContext:other,settled:true}));
-  assert.match(defaultHtml,/aria-pressed="true">普通列表/); assert.match(defaultHtml,/>分类流/);
+  assert.match(defaultHtml,/aria-pressed="true">精简/); assert.match(defaultHtml,/>概览/);
 });
 
 test('实时流程完成后重新挂载时三种视图均折叠，缺失正文和搜索目标保持可见', () => {
@@ -709,6 +709,8 @@ test('实时流程完成后重新挂载时三种视图均折叠，缺失正文�
     assert.match(missing,/process-timeline__panel/);
     const search=renderToStaticMarkup(React.createElement(ProcessSteps,{...props,searchTargetScope:'process'}));
     assert.match(search,/process-timeline__panel/);
+    assert.match(search,/正在定位搜索结果/);
+    assert.match(search,/disabled="" aria-pressed="true">精简/);
     context.ui.panelSettled=true;
     const reopened=renderToStaticMarkup(React.createElement(ProcessSteps,props));
     assert.match(reopened,/process-timeline__panel/);
@@ -995,12 +997,12 @@ test('分类视图保留单份节点，展开偏好与详情偏好可恢复', ()
   assert.match(html,/detail:search/); assert.match(html,/展开查看每次记录/);
 });
 
-test('时间流默认严格最近五条，较早待处理失败及选中项均折叠', () => {
+test('时间线保留较早运行、失败和选中项，折叠其余旧记录', () => {
   const steps=Array.from({length:20},(_,i)=>({id:`keep-${i}`,type:'commandExecution',status:i===0?'in_progress':i===1?'failed':'completed',details:{command:'node task.mjs'}}));
   const context=makeContext(steps);context.ui.selectedNodeId='keep-0';
   const html=render(context);
-  assert(!html.includes('data-flow-node="keep-0"')); assert(!html.includes('data-flow-node="keep-1"'));
-  assert.equal((html.match(/data-flow-node=/g)||[]).length,5);assert.match(html,/回到当前/);
+  assert(html.includes('data-flow-node="keep-0"')); assert(html.includes('data-flow-node="keep-1"'));
+  assert.equal((html.match(/data-flow-node=/g)||[]).length,7);assert.match(html,/回到当前/);
   assert.match(html,/data-flow-node="keep-19"/);
   assert(!html.includes('data-flow-node="keep-2"'));
   context.ui.expanded['time:earlier']=true;
@@ -1024,11 +1026,12 @@ test('缺失记录时间时不显示时间占位，展开详情也不显示未�
   assert(!html.includes('class="flow-node__time"'));
 });
 
-test('大量未确认节点也只默认显示五条，手动展开后再保留分页入口', () => {
+test('大量运行中节点保留分页入口，每批最多显示四十条', () => {
   const steps=Array.from({length:100},(_,i)=>({id:`pending-${i}`,type:'commandExecution',status:'in_progress',details:{command:'node task.mjs'}}));
   const context=makeContext(steps),html=render(context);
   assert.match(html,/data-flow-node="pending-99"/);
-  assert.equal((html.match(/data-flow-node=/g)||[]).length,5);
+  assert.match(html,/展开此前 40 项/);
+  assert.equal((html.match(/data-flow-node=/g)||[]).length,40);
   context.ui.expanded['time:earlier']=true;
   const expanded=render(context);assert.match(expanded,/展开此前 40 项/);assert.equal((expanded.match(/data-flow-node="pending-/g)||[]).length,40);
 });
@@ -1062,13 +1065,13 @@ test('显式子任务分支可按保存状态展开并显示各自结果', () =>
   assert.match(html,/2 个子任务/); assert.match(html,/data-flow-node="agents:agent:a"/); assert.match(html,/flow-node--failed/);
 });
 
-test('运行中或选中的子任务不自动突破时间流五条，明确展开后才显示', () => {
+test('运行中或选中的子任务随所属节点展开', () => {
   const context=makeContext([
     ...Array.from({length:4},(_,index)=>({id:`strict-${index}`,type:'commandExecution',status:'completed',details:{command:'node task.mjs'}})),
     {id:'agents',type:'collabAgentToolCall',status:'completed',details:{agentResults:[{threadId:'a',status:'running'}]}},
   ]);
   context.ui.selectedNodeId='agents:agent:a';
-  const html=render(context);assert.equal((html.match(/data-flow-node=/g)||[]).length,5);assert(!html.includes('data-flow-node="agents:agent:a"'));
+  const html=render(context);assert.equal((html.match(/data-flow-node=/g)||[]).length,6);assert(html.includes('data-flow-node="agents:agent:a"'));
   context.ui.expanded['children:agents']=true;
   assert.match(render(context),/data-flow-node="agents:agent:a"/);
 });
@@ -1156,4 +1159,62 @@ test('三种分类默认全部折叠，活跃或选中节点也不自动展开',
     const html=render(context,{mode:'category'});
     assert(!html.includes('data-flow-node=')); assert.match(html,/回到当前/); assert.match(html,/项待完成/);
   }
+});
+
+test('精简视图合并连续同类命令，折叠仍可见当前动作和失败计数', () => {
+  const steps = ['completed','completed','incomplete','in_progress'].map((status,i) => ({
+    id: 'summary-'+i, type:'commandExecution', status, details:{command:i===3?'npm run build':'cat README.md'},
+  }));
+  const context = makeContext(steps);
+  const panel = defaultCollapsed => renderToStaticMarkup(React.createElement(ProcessSteps,{steps,flowContext:context,settled:false,defaultCollapsed}));
+  assert.match(panel(true),/构建项目/);
+  assert.match(panel(true),/4 条命令/);
+  assert.match(panel(true),/1 项未完成/);
+  assert.match(panel(false),/查看文件 · 3 次/);
+});
+
+test('最终回复正文不在时间线与概览中重复渲染', () => {
+  for (const mode of ['time','category']) {
+    const html = render(makeContext(),{mode,streaming:false,outcome:'completed',finalContent:'仅在正式回复出现'});
+    assert.doesNotMatch(html,/仅在正式回复出现/);
+  }
+});
+
+test('终态的单条命令和分组都不再显示进行中，停止与未知结果分开呈现', () => {
+  for (const outcome of ['completed','failed','stopped']) for (const count of [1,2]) {
+    const steps = Array.from({length:count}, (_,i) => ({id:'cmd'+i,type:'commandExecution',status:'in_progress',details:{command:'npm run build'}}));
+    const context = makeContext(steps);
+    const props = {steps,flowContext:context,settled:true,flowOutcome:outcome,defaultCollapsed:false};
+    const html = renderToStaticMarkup(React.createElement(ProcessSteps,props));
+    const label = outcome === 'stopped' ? '已停止' : '结果未确认';
+    assert(html.includes(label));
+    assert.doesNotMatch(html,/进行中|process-step--running|process-group--processing/);
+    assert(render(context,{streaming:false,outcome}).includes(label));
+  }
+});
+
+test('摘要合并豆包成功上报与同路径变更，忽略失败、待确认和只读操作，优先采用最终清单', () => {
+  const steps = [
+    {id:'report',type:'dynamicToolCall',status:'completed',details:{tool:'relay_report_file_changes',success:true,fileChanges:[{path:'a.md',changeType:'added'},{path:'b.md',changeType:'modified'}]}},
+    {id:'same',type:'fileChange',status:'completed',details:{path:'D:/relay/A.md'}},
+    {id:'failed',type:'fileChange',status:'incomplete',details:{path:'fail.md'}},
+    {id:'running',type:'fileChange',status:'in_progress',details:{path:'wait.md'}},
+    {id:'read',type:'dynamicToolCall',status:'completed',details:{tool:'read_file',arguments:{path:'read.md'}}},
+  ];
+  const panel = confirmedFileCount => renderToStaticMarkup(React.createElement(ProcessSteps,{steps,flowContext:makeContext(steps),confirmedFileCount}));
+  assert.match(panel(undefined), /变更 2 个文件/);
+  assert.match(panel(1), /变更 1 个文件/);
+  assert.doesNotMatch(panel(0), /变更 \d+ 个文件/);
+});
+
+test('从时间线返回精简后恢复选中操作及详情，其他同类分组保持收起', () => {
+  const steps = ['cat a.md','cat b.md','npm run build','cat c.md','cat d.md'].map((command,i)=>({
+    id:'row'+i,type:'commandExecution',status:'completed',details:{command,aggregatedOutput:'result-'+i},
+  }));
+  const context=makeContext(steps);
+  context.ui.selectedNodeId='row1'; context.ui.details.row1=true;
+  const html=renderToStaticMarkup(React.createElement(ProcessSteps,{steps,flowContext:context,defaultCollapsed:false}));
+  assert.match(html,/data-process-row="row1"/);
+  assert.match(html,/result-1/);
+  assert.doesNotMatch(html,/data-process-row="row4"|data-search-target=/);
 });

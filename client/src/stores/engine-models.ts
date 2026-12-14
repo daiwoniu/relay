@@ -51,9 +51,12 @@ function stateCreator(
           [engineId]: { ...state.byEngine[engineId], status: 'loading', error: undefined },
         },
       }));
-      const request = (async () => {
+      const fetch = async () => fetchCatalog(engineId, options.refresh === true);
+      let request!: Promise<EngineModelCatalogDto>;
+      request = (async () => {
         try {
-          const catalog = await fetchCatalog(engineId, options.refresh === true);
+          const catalog = await fetch();
+          if (inFlight.get(engineId) !== request) return catalog;
           set((state) => ({
             byEngine: {
               ...state.byEngine,
@@ -62,6 +65,7 @@ function stateCreator(
           }));
           return catalog;
         } catch (error) {
+          if (inFlight.get(engineId) !== request) throw error;
           set((state) => {
             const previous = state.byEngine[engineId];
             return {
@@ -77,13 +81,14 @@ function stateCreator(
           });
           throw error;
         } finally {
-          inFlight.delete(engineId);
+          if (inFlight.get(engineId) === request) inFlight.delete(engineId);
         }
       })();
       inFlight.set(engineId, request);
       return request;
     },
     invalidate: (engineId) => set((state) => {
+      inFlight.delete(engineId);
       if (!state.byEngine[engineId]) return state;
       const byEngine = { ...state.byEngine };
       delete byEngine[engineId];

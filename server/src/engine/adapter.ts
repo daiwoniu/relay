@@ -38,7 +38,7 @@ export type EngineEvent =
   | { type: 'delta'; itemId: string; content: string; phase?: string }
   | { type: 'item_start'; item: EngineTurnItem }
   | { type: 'item_complete'; item: EngineTurnItem; threadId?: string; turnId?: string }
-  | { type: 'turn_start'; turnId: string }
+  | { type: 'turn_start'; turnId: string; retryOfTurnId?: string }
   | { type: 'turn_complete'; turnId: string }
   | { type: 'message_complete'; turnId: string; content: string; processContent?: string; finalAnswerItemId?: string; usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } | null }
   | { type: 'error'; diagnostic: EngineDiagnostic }
@@ -86,7 +86,10 @@ export interface EngineAvailability {
 
 export interface EngineTurnOptions {
   /** Set only by the authenticated, stored desktop-owner dispatch. */
-  desktopBrowser?: { targets: readonly string[]; manualHandoff?: true };
+  desktopBrowser?: { targets: readonly string[]; manualHandoff?: true;
+    target?: import('./host-session.js').HostTarget;
+    execute?: (args: unknown) => Promise<import('../browser/interactive.js').ToolOutput>;
+  };
   preferences: {
     modelId: string | null;
     reasoningEffort: string | null;
@@ -97,12 +100,14 @@ export interface EngineTurnOptions {
 export interface EngineConnection {
   send(content: string, options?: EngineTurnOptions): void;
   steer?(input: { content: string; messageId: string; expectedTurnId: string }): Promise<'accepted' | 'turn_changed' | 'unsupported'>;
-  cancel(): Promise<void>;
+  /** 'terminal' means a provider result already won the race. Do not synthesize a stop. */
+  cancel(): Promise<void | 'terminal'>;
   respondToInteraction(requestId: string | number, result: unknown): void;
   close(): void;
 }
 
 export interface EngineConnectionOptions {
+  relayMcp?: Promise<import('./tool-bridge.js').McpConfig[]>;
   sessionId: string;
   cwd?: string;
   /** External bot turns use adapter-enforced isolation, not the normal interactive profile. */

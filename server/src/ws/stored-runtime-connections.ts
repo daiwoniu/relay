@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hostTarget } from '../engine/host-session.js';
 import type { EngineConnection,EngineConnectionOptions } from '../engine/adapter.js';
 import { EngineRegistryError,type EngineRegistry } from '../engine/registry.js';
 import type { HostContextDelivery } from '../engine/host-context.js';
@@ -35,6 +36,7 @@ interface Physical {
   id:string;engine:SessionRuntime['engine'];path:string;connection:EngineConnection|null;current?:Binding;
   closed:boolean;retired:boolean;version:number;externalId:string|null;turns:Map<string,string>;
   controls:Set<Promise<unknown>>;tainted:boolean;standalonePending:number;
+  cancelFailed?: boolean;
   retirement?:Promise<void>;
   recoveryTried?:boolean;
   terminalObserved?:string;
@@ -120,16 +122,23 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
   }
   private facade(record:Physical,binding:Binding):EngineConnection{
     const current=()=>!record.closed&&!record.retired&&!record.retirement&&record.current===binding&&this.owned(binding)&&!binding.events.storage.isTerminalCommitted();
-    const control=<T>(effect:()=>T,standalone=false):Promise<Awaited<T>>=>{
+    const control=<T>(effect:()=>T, {standalone=false,cancelling=false}={}):Promise<Awaited<T>>=>{
       this.assert(current()||standalone&&!record.closed&&!record.retired&&!record.retirement&&record.current===binding&&this.owned(binding)&&binding.events.storage.isTerminalCommitted());if(record.controls.size>=16)throw new StorageContractError('OVERLOADED');
-      let result:T;try{result=effect();}catch(error){record.tainted=true;throw error;}
-      const pending=Promise.resolve(result).catch(error=>{record.tainted=true;throw error;});
+      const failed = (error: unknown): never => {
+        if (cancelling) record.cancelFailed = true;
+        else record.tainted = true;
+        throw error;
+      };
+      let result:T;try{result=effect();}catch(error){return failed(error);}
+      const pending=Promise.resolve(result).catch(failed);
       record.controls.add(pending);void pending.finally(()=>record.controls.delete(pending)).catch(()=>{});return pending;
     };
     return{
       send:(content,options)=>{this.assert(current());record.connection!.send(content,options);},
-      cancel:()=>control(()=>record.connection!.cancel()),
-      respondToInteraction:(id,result)=>control(()=>record.connection!.respondToInteraction(id,result),[...binding.runtime.pendingInteractions.values()].some(p=>p.standalone&&p.request.requestId===id)),
+      cancel:()=>control(()=>record.connection!.cancel(),{cancelling:true}),
+      respondToInteraction:(id,result)=>control(()=>record.connection!.respondToInteraction(id,result),{
+        standalone:[...binding.runtime.pendingInteractions.values()].some(p=>p.standalone&&p.request.requestId===id),
+      }),
       ...(record.connection?.steer?{steer:async(input:Parameters<NonNullable<EngineConnection['steer']>>[0])=>{
         if(!current()||record.terminalObserved===binding.attemptId||binding.runtime.currentTurnId!==input.expectedTurnId)return 'turn_changed';
         return control(()=>record.connection!.steer!(input));
@@ -359,7 +368,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
         if(runtime.isStopping&&!binding.events.storage.isTerminalCommitted()){
           const connection=runtime.engineConnection;
           const interrupt=Promise.resolve().then(async()=>{
-            await connection.cancel();
+            if (await connection.cancel() === 'terminal') return;
             await binding.events.storage.processLocal({type:'interrupt_confirmed',userInitiated:true},context=>(this.options.onRecoveryStopped??this.options.onClosed)(runtime,context));
           });
           runtime.interruptPromise=interrupt;
@@ -412,6 +421,12 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
         &&runtime.projectId===payload.session.projectId&&!runtime.engineConnection&&!runtime.engineConnectionId
         &&runtime.requestedByUserId===claim.requestedByUserId&&runtime.isRunning&&!runtime.isRecovering
         &&this.options.runtimes.get(claim.sessionId)===previousRuntime&&this.records.get(claim.sessionId)===record);
+      if(record.cancelFailed && !record.closed){
+        // Only a committed terminal and drained controls above permit replacing an uncertain connection.
+        this.assert(prior?.events.storage.isTerminalCommitted() && record.controls.size === 0);
+        await record.connection?.close();
+        record.closed = true;
+      }
       if(record.closed){
         this.assert(!record.tainted&&!record.standalonePending&&!prior?.runtime.pendingInteractions.size);
         record.retired=true;this.records.delete(claim.sessionId);replacedClosedRecord=true;
@@ -447,6 +462,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
             handoff: payload.feishuHandoff, senderDisplayName: payload.feishuSenderDisplayName });
           runtime.engineConnection.send(prompt,{preferences,...(payload.browserDesktopAllowed
             ?{desktopBrowser:{targets:browserTargetsFromUserMessage(payload.message.content),
+              target:hostTarget(payload.message.content),
               ...(browserManualHandoffRequested(payload.message.content)?{manualHandoff:true}:{})}}:{})});
         },
         release:async(state:{invoked:boolean})=>{

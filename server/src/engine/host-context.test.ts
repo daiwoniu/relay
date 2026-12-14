@@ -4,6 +4,7 @@ import type { EngineAdapter, EngineConnectionOptions } from './adapter.js';
 import { EngineRegistry } from './registry.js';
 import { connectWithHostContext, RELAY_HOST_CONTEXT } from './host-context.js';
 import { createEngineEventEmitter } from './events.js';
+import { desktopHandoffHint } from './host-tools.js';
 
 function harness(engine: EngineAdapter['id'] = 'codex', delivered = false, externalSessionId: string | null = null) {
   const sent: Array<{ content: string; options: unknown }> = [];
@@ -49,7 +50,40 @@ test('异步送达和失效标记失败被观察，事件仍按原顺序转发',
   } finally { console.warn = warn; }
 });
 
-for (const engine of ['codex', 'codebuddy', 'opencode', 'zcode'] as const) {
+const engines = ['codex', 'codebuddy', 'opencode', 'zcode', 'doubao'] as const;
+test('桌面兼容说明仅用于获准的 Windows Codex 恢复会话', () => {
+  assert.doesNotMatch(RELAY_HOST_CONTEXT, /Codex|relay_desktop_action|request_user_input/);
+  for (const engine of engines) {
+    assert.equal(desktopHandoffHint(engine, true, true, 'linux'), '');
+    assert.equal(desktopHandoffHint(engine, false, true, 'win32'), '');
+    assert.equal(desktopHandoffHint(engine, true, false, 'win32'), '');
+    const hint = desktopHandoffHint(engine, true, true, 'win32');
+    if (engine === 'codex') assert.match(hint, /request_user_input.*relay_desktop_action.*继续.*取消/);
+    else assert.equal(hint, '');
+  }
+});
+
+test('恢复时连接与本轮必须同时有桌面授权，显式宿主文案优先', () => {
+  const scoped = { preferences: { modelId: null, reasoningEffort: null }, desktopBrowser: { targets: [] } };
+  for (const engine of engines) {
+    const h = harness(engine, false, 'old');
+    h.connection.send('原文', scoped);
+    assert.equal(h.sent[0].content, RELAY_HOST_CONTEXT + '\n\n原文');
+    const options = { ...h.options, initialTurnOptions: scoped };
+    const connection = connectWithHostContext(h.connect, options, engine);
+    connection.send('原文');
+    assert.equal(h.sent[1].content, RELAY_HOST_CONTEXT + '\n\n原文');
+    connection.send('原文', scoped);
+    const expected = process.platform === 'win32' && engine === 'codex';
+    assert.equal(h.sent[2].content.includes('request_user_input'), expected);
+    assert.ok(h.sent[2].content.endsWith('</relay_host_context>\n\n原文'));
+    options.hostContext!.text = '独立说明';
+    connection.send('原文', scoped);
+    assert.equal(h.sent[3].content, '独立说明\n\n原文');
+  }
+});
+
+for (const engine of engines) {
   test(`${engine} 新建与旧会话首次发送补充宿主信息，真实回复后不再重复`, () => {
     for (const externalId of [null, 'existing-thread']) {
       const h = harness(engine, false, externalId);

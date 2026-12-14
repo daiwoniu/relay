@@ -20,5 +20,5 @@ export function getApprovalAttentionDecision(input: AttentionPolicyInput) {
 }
 
 export function getApprovalPageTitle(count: number, originalTitle: string): string {
-  return count > 0 ? `[待处理 ${count}] Relay` : originalTitle;
+  return count > 0 ? `[待处理 ${count}] ${originalTitle}` : originalTitle;
 }

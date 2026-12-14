@@ -100,14 +100,14 @@ export function browserReadResult(contents: Awaited<ReturnType<typeof readDeskto
   return { status: 'read', title: contents.title, text: contents.text };
 }
 
-async function withEdgeContext<T>(visible: boolean, signal: AbortSignal, directory: string | undefined,
-  work: (context: BrowserContext) => Promise<T>, busy: () => T): Promise<T> {
+export async function withEdgeContext<T>(visible: boolean, signal: AbortSignal, directory: string | undefined,
+  work: (context: BrowserContext) => Promise<T>, busy: () => T, allowedHost?: string): Promise<T> {
   if (visible && desktopInUse) return busy();
   if (visible) desktopInUse = true;
   let proxy: Awaited<ReturnType<typeof startBrowserProxy>> | undefined;
   try {
     signal.throwIfAborted();
-    proxy = await startBrowserProxy();
+    proxy = await startBrowserProxy(allowedHost);
     const { chromium } = await import('playwright-core');
     signal.throwIfAborted();
     const launchOptions = {

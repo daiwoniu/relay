@@ -1578,6 +1578,8 @@ test('无执行痕迹的完成阶段过载按 2 秒和 5 秒退避后自动重�
 
   assert.equal(turnStartCount, 3);
   assert.deepEqual(delays, [2_000, 5_000]);
+  assert.deepEqual(events.filter(event => event.type === 'turn_start').map(event => event.retryOfTurnId),
+    [undefined, 'turn-overload-1', 'turn-overload-2']);
   assert.equal(events.filter((event) => event.type === 'error').length, 0);
   assert.equal(events.find((event) => event.type === 'message_complete')?.content, '重试成功');
   assert.equal(events.filter((event) => event.type === 'capacity_observation' && event.observation.type === 'completion_retry').length, 2);
@@ -1987,6 +1989,13 @@ test('运行中引导使用真实回合 ID 和幂等消息 ID，失配时不发�
   assert.equal(await connection.steer({ content: '补充', messageId: 'message-1', expectedTurnId: 'turn-steer' }), 'accepted');
   assert.deepEqual(steerParams, [{ threadId: 'thread-steer', expectedTurnId: 'turn-steer', clientUserMessageId: 'message-1', input: [{ type: 'text', text: '补充' }] }]);
   assert.equal(await connection.steer({ content: '错误回合', messageId: 'message-2', expectedTurnId: 'old' }), 'turn_changed');
+  for (const socket of server.clients) socket.send(JSON.stringify({
+    method: 'turn/completed', params: { threadId: 'thread-steer', turn: {
+      id: 'turn-steer', status: 'failed', error: { message: 'Selected model is at capacity.', codexErrorInfo: 'serverOverloaded' },
+    } },
+  }));
+  await waitFor(() => events.some(event => event.type === 'error'));
+  assert.equal(events.some(event => event.type === 'capacity_observation'), false);
   assert.equal(steerParams.length, 1);
 });
 

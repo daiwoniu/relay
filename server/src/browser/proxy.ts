@@ -45,7 +45,7 @@ export async function resolveBrowserConnect(authority: string, resolve: PublicLo
 }
 
 /** Edge only reaches public TLS destinations through the address we actually checked. */
-export async function startBrowserProxy() {
+export async function startBrowserProxy(allowedHost?: string) {
   const sockets = new Set<Socket>();
   const server = createServer((_request, response) => { response.writeHead(403).end(); });
   const track = (socket: Socket) => {
@@ -58,7 +58,7 @@ export async function startBrowserProxy() {
   server.on('connect', (request, client, head) => {
     client.pause();
     const reject = () => { if (!client.destroyed) client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); };
-    if (sockets.size > 80 || !request.url) { reject(); return; }
+    if (sockets.size > 80 || !request.url || (allowedHost && request.url.toLowerCase() !== allowedHost + ':443')) { reject(); return; }
     void resolveBrowserConnect(request.url).then(target => {
       if (!target || client.destroyed) { reject(); return; }
       const upstream = connect({ host: target.address, port: 443, family: target.family });

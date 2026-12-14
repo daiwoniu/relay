@@ -1060,7 +1060,7 @@ export default function Sidebar({
 
       <aside ref={sidebarSwipe.sidebarRef} className={`
         fixed lg:relative z-30 h-full shrink-0
-        theme-surface bg-[var(--color-sidebar-bg)] border-r border-[var(--color-border)]
+        theme-workspace-sidebar theme-surface bg-[var(--color-sidebar-bg)] border-r border-[var(--color-border)]
         ${sidebarSwipe.swipeActive ? 'transition-none' : 'transition-transform duration-200'} flex flex-col
         ${!sidebarOpen && !isMobile ? 'w-0 overflow-hidden border-r-0' : ''}
         ${getMobileSidebarTranslateClass(sidebarOpen, sidebarSwipe.swipeActive)}
@@ -1277,7 +1277,7 @@ export default function Sidebar({
             <AccountManagementDialog open={accountManagementOpen} onClose={administrationPanels.accounts.close} mobile={isMobile} />
             {pageHostingOpen && <Suspense fallback={null}><PageHostingPanel importRequest={hostingRequest} onClose={administrationPanels.pages.close} mobile={isMobile} /></Suspense>}
           </>}
-          <EngineMaintenanceDialog mobile={isMobile} surface={administrationOrigins.engines ? 'user_menu' : 'composer'} requestedEngine={requestedMaintenanceEngine} open={engineMaintenanceOpen} onClose={administrationPanels.engines.close} />
+          <EngineMaintenanceDialog onOpenSession={handleSelectSession} mobile={isMobile} surface={administrationOrigins.engines ? 'user_menu' : 'composer'} requestedEngine={requestedMaintenanceEngine} open={engineMaintenanceOpen} onClose={administrationPanels.engines.close} />
         </PanelReturnContext.Provider>
         <SettingsCenterDialog open={accountSettingsOpen} onClose={() => setAccountSettingsOpen(false)} mobile={isMobile} />
         {user?.role === 'admin' && <UserResourceDialog open={userResourceDialogOpen} onClose={() => setUserResourceDialogOpen(false)} mobile={isMobile} currentUser={user} selectedType={resourceViewType} selectedUserId={ownerFilterId} onSelect={selectUserResourceView} />}

@@ -1,3 +1,7 @@
+import type { ProcessStep } from '../../stores/chat';
+import type { MessageOutcome } from '../../generated/relay-contracts';
+import type { FlowState } from './process-flow-model';
+
 interface ProcessStepStatusInput {
   type?: string;
   status: string;
@@ -11,7 +15,7 @@ export function isPendingProcessInteraction(step: ProcessStepStatusInput, answer
 export function getProcessStepStatus(step: ProcessStepStatusInput): string {
   const details = step.details;
   const exitCode = details?.exitCode;
-  if (step.status === 'incomplete' || details?.errorCode || details?.failureCode || step.type === 'dynamicToolCall' && details?.success === false
+  if (step.status === 'failed' || step.status === 'incomplete' || details?.errorCode || details?.failureCode || step.type === 'dynamicToolCall' && details?.success === false
     || (exitCode != null && Number.isFinite(Number(exitCode)) && Number(exitCode) !== 0)) return 'incomplete';
   if (step.type === 'interaction' && typeof details?.resolvedAction === 'string'
     && ['accept', 'accept_for_session', 'decline', 'cancel', 'submit', 'submitted', 'resolved_elsewhere'].includes(details.resolvedAction)) return 'completed';
@@ -39,4 +43,14 @@ export function getProcessStepStatusCounts(steps: ProcessStepStatusInput[]) {
   }
 
   return { completedCount, inProgressCount, failedCount };
+}
+
+export function getFlowStepState(step: ProcessStep, outcome?: MessageOutcome): FlowState {
+  const d = step.details;
+  const status = getProcessStepStatus(step);
+  if (status === 'incomplete') return 'failed';
+  if (step.type === 'interaction' && d.resolvedAction) return ['decline', 'cancel'].includes(String(d.resolvedAction)) ? 'stopped' : ['accept', 'accept_for_session', 'submit', 'submitted', 'resolved_elsewhere'].includes(String(d.resolvedAction)) ? 'completed' : 'unknown';
+  if (step.type === 'interaction' && status === 'in_progress') return d.interactionKind === 'async_question' ? 'waiting' : outcome ? outcome === 'stopped' ? 'stopped' : 'unknown' : 'waiting';
+  if (status === 'in_progress') return outcome ? outcome === 'stopped' ? 'stopped' : 'unknown' : 'running';
+  return status === 'completed' ? 'completed' : 'unknown';
 }

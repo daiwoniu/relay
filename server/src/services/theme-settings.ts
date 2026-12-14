@@ -8,7 +8,7 @@ import {
   saveThemeSettings as saveThemeSettingsRecord,
   type ThemeAssetRecord,
 } from '../db/queries.js';
-import { getThemeAssetIds, parseThemeSettings, themeSettingsReferencesAsset } from '../theme/theme-settings.js';
+import { getThemeAssetIds, prepareThemeSave, themeSettingsReferencesAsset } from '../theme/theme-settings.js';
 import { ThemeAssetFilesystem, type ThemeAssetVariant } from '../theme/theme-assets.js';
 
 export interface ThemeSettingsRepository {
@@ -37,7 +37,7 @@ export function createThemeSettingsService(
     },
     save(userId: string, input: unknown) {
       const previous = repository.readSettings(userId);
-      const settings = parseThemeSettings(input, Date.now(), previous);
+      const settings = prepareThemeSave(input, previous, Date.now());
       for (const profile of [settings.desktop, settings.mobile]) {
         if (profile.backgroundKind !== 'asset' || !profile.backgroundValue) continue;
         const asset = repository.getAsset(profile.backgroundValue);

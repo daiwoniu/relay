@@ -2,6 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pollEngineMaintenanceOperation } from './engine-maintenance-operation.ts';
 import * as maintenanceRecovery from './engine-maintenance-operation.ts';
+import { ApiError } from '../api/client.ts';
+
+test('轮询过期只删除当前操作，暂时断联及其他错误保留恢复信息', async () => {
+  let value;
+  const storage = { getItem: () => value, setItem: (_, v) => { value = v; }, removeItem: () => { value = null; } };
+  const current = operation('processing');
+  maintenanceRecovery.rememberEngineMaintenanceOperation(storage, 'admin', current);
+  for (const status of [0, 403, 503]) {
+    assert.equal(maintenanceRecovery.clearExpiredOperation(new ApiError(status, null), storage, 'admin', current), false);
+    assert.ok(value);
+  }
+  const expired = new ApiError(404, null);
+  await assert.rejects(pollEngineMaintenanceOperation({ probe: async () => { throw expired; } }), err => err === expired);
+  maintenanceRecovery.clearExpiredOperation(expired, storage, 'admin', { ...current, operationId: 'older' });
+  assert.ok(value);
+  assert.equal(maintenanceRecovery.clearExpiredOperation(expired, storage, 'admin', current), true);
+  assert.equal(value, null);
+});
 
 const operation = (status) => ({
   operationId: 'op-1', engineId: 'codex', action: 'restart', status,
@@ -91,4 +109,18 @@ test('重新打开维护面板时查询权威终态并丢弃过期操作', async
     storage, userId: 'admin-1', engineId: 'opencode', probe: async () => { throw { status: 404 }; },
   }), null);
   assert.equal(maintenanceRecovery.readRememberedEngineMaintenanceOperation(storage, 'admin-1', 'opencode'), null);
+});
+
+test('长操作降低查询频率，并能收到五分钟后的停滞信号', async () => {
+  let now = 0;
+  let stalled = false;
+  const delays = new Set();
+  await pollEngineMaintenanceOperation({
+    probe: async () => ({ ...operation(stalled ? 'completed' : 'processing'), stalled: now >= 300000 }),
+    onOperation: current => { stalled ||= current.stalled; },
+    wait: async ms => { delays.add(ms); now += ms; },
+    now: () => now,
+  });
+  assert.equal(stalled, true);
+  assert.deepEqual([...delays], [750, 3000]);
 });

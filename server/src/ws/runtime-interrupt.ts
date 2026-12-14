@@ -2,7 +2,7 @@ export interface InterruptibleRuntime {
   isRunning: boolean;
   isStopping: boolean;
   interruptPromise: Promise<void> | null;
-  engineConnection: { cancel(): Promise<void> } | null;
+  engineConnection: { cancel(): Promise<void | 'terminal'> } | null;
 }
 
 export interface RuntimeInterruptHooks {
@@ -28,7 +28,7 @@ export function requestRuntimeInterrupt(
   const promise = (async () => {
     hooks.onStarting();
     if (!runtime.engineConnection && !hooks.canCancelBeforeConnection) throw new Error('引擎连接尚未就绪');
-    if (runtime.engineConnection) await runtime.engineConnection.cancel();
+    if (await runtime.engineConnection?.cancel() === 'terminal') return;
     if (runtime.isRunning && runtime.isStopping) await hooks.onStopped();
   })().catch(async (error: unknown) => {
     const normalized = toError(error);

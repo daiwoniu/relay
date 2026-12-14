@@ -5,6 +5,8 @@ import type {
 } from './adapter.js';
 import type { EngineId } from './types.js';
 import { connectWithHostContext } from './host-context.js';
+import { connectHostTools } from './host-session.js';
+import { connectCommandTracker } from '../messages/command-track.js';
 
 export type EngineRegistryErrorCode = 'ENGINE_NOT_REGISTERED' | 'ENGINE_UNAVAILABLE';
 
@@ -55,6 +57,14 @@ export class EngineRegistry {
         availability.message || `引擎 ${engine} 当前不可用`,
       );
     }
-    return connectWithHostContext((input) => adapter.runtime.connect(input), options);
+    // Provider and host events share one sequence at the runtime boundary.
+    let sequence = 0;
+    const ordered: EngineConnectionOptions = { ...options, onEvent(event) {
+      sequence = Math.max(sequence + 1, event.meta.sequence);
+      options.onEvent(sequence === event.meta.sequence ? event : { ...event, meta: { ...event.meta, sequence } });
+    } };
+    return connectCommandTracker(engine, ordered, tracked =>
+      connectHostTools(engine, tracked, scoped =>
+        connectWithHostContext(input => adapter.runtime.connect(input), scoped, engine)));
   }
 }

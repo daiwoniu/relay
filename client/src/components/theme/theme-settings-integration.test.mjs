@@ -35,8 +35,12 @@ test('登录后从账号菜单进入设置中心的外观分类', () => {
   assert.doesNotMatch(sidebar, /onClick=\{onCycleTheme\}/);
 });
 
+import { THEME_STYLES, THEME_STYLE_IDS } from '../../theme/theme-styles.ts';
 test('主题面板按全局、设备和高级效果组织完整设置', () => {
-  for (const text of ['全局外观', '明暗模式', '色彩风格', '中性', '极光', '内容字号', '紧凑', '标准', '大号', '设备外观', '设备同步', '桌面与移动保持同步', '复制', '背景样式', '内置背景', '自定义图片', '上传图片背景', '高级效果', '背景模糊', '遮罩强度', '遮罩颜色', '背景适配', '背景位置', '面板不透明度', '毛玻璃强度', '边框清晰度', '恢复默认']) {
+  assert.match(dialog, /THEME_STYLE_IDS\.map\(style/);
+  assert.match(dialog, /THEME_STYLES\[style\]/);
+  assert.deepEqual(THEME_STYLE_IDS.map(id => THEME_STYLES[id].label), ['中性', '极光', '潮汐', '松间', '书卷', '暮樱']);
+  for (const text of ['全局外观', '明暗模式', '色彩风格', '内容字号', '紧凑', '标准', '大号', '设备外观', '设备同步', '桌面与移动保持同步', '复制', '背景样式', '内置背景', '自定义图片', '上传图片背景', '高级效果', '背景模糊', '遮罩强度', '遮罩颜色', '背景适配', '背景位置', '面板不透明度', '毛玻璃强度', '边框清晰度', '恢复默认']) {
     assert.match(dialog, new RegExp(text));
   }
   for (const hint of ['整个应用底层的背景图片', '同时调整左侧栏', '同时模糊左侧栏', '统一增强左侧栏分隔线']) {
@@ -73,7 +77,8 @@ test('主题面板按全局、设备和高级效果组织完整设置', () => {
   assert.doesNotMatch(dialog, /rounded-xl border border-\[var\(--color-notice-info-border\)\][^\n]*移动端会将面板不透明度/);
   assert.match(dialog, /theme\.preview\(draft\)/);
   assert.match(dialog, /requestAnimationFrame/);
-  assert.match(dialog, /await theme\.save\(draft\)/);
+  assert.match(dialog, /await theme\.save\(\{ \.\.\.draft, updatedAt: baseUpdatedAtRef\.current \}\)/);
+  assert.match(dialog, /updateDraft\(\(\) => \(\{ \.\.\.createDefaultThemeSettings\(\), browserTitle: '' \}\)\)/);
   assert.match(dialog, /其他设备已更新主题/);
 });
 
@@ -149,6 +154,7 @@ test('高级主题背景与消息内容分层且多端更新走独立主题上�
   assert.match(chatInput, /theme-input-surface relative flex items-end/);
   assert.match(websocket, /msg\.type === 'theme_settings_updated'/);
   assert.match(websocket, /publishThemeSettingsUpdate\(msg\.settings\)/);
+  assert.match(websocket, /if \(msg\.type === 'protocol_info'\)[\s\S]*notifyThemeConnected\(\)/);
   assert.doesNotMatch(websocket, /useTheme\(\)/);
   assert.match(dialog, /label="面板不透明度"[\s\S]*min=\{0\.35\}/);
   assert.match(dialog, /增加约 1px 的视觉厚度/);

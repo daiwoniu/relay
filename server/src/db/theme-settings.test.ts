@@ -55,6 +55,14 @@ test('高级主题按账号隔离保存并在缺失时返回默认值', async ()
     assert.equal(stored?.color_style, 'aurora');
     assert.equal(stored?.text_scale, 'large');
     assert.throws(() => db.run("UPDATE user_theme_settings SET color_style = 'invalid' WHERE user_id = 'user-1'"));
+    for (const colorStyle of ['tide', 'pine', 'paper', 'sakura'] as const) {
+      const theme = parseThemeSettings({ ...next, colorStyle }, 789);
+      saveThemeSettingsInDatabase(db, 'user-1', theme);
+      assert.deepEqual(getThemeSettingsFromDatabase(db, 'user-1'), theme);
+      assert.equal(getThemeSettingsFromDatabase(db, 'user-2').colorStyle, 'neutral');
+    }
+    saveThemeSettingsInDatabase(db, 'user-1', next);
+    assert.deepEqual(getThemeSettingsFromDatabase(db, 'user-1'), next);
   } finally {
     raw.close();
     fs.rmSync(tempDir, { recursive: true, force: true });

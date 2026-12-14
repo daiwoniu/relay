@@ -31,7 +31,14 @@ test('运行时清理旧作用域后原子应用完整主题维度', () => {
   });
   assert.equal(root.style.getPropertyValue('--theme-panel-opacity-input'), '0.8');
   assert.deepEqual(root.meta, { name: 'content', value: '#12131d' });
+  for (const backgroundKind of ['preset', 'asset', 'none']) {
+    applyThemeRuntime('light', { backgroundKind, panelOpacity: 1, glassBlur: 0, borderStrength: 0.8 }, 'tide');
+    assert.equal(root.dataset.themeBackground, backgroundKind === 'none' ? undefined : 'true');
+    assert.equal(root.dataset.advancedTheme, 'true');
+  }
+  applyThemeRuntime('dark', { backgroundKind: 'asset', panelOpacity: 0.7, glassBlur: 4, borderStrength: 0.55 });
   clearThemeRuntime(root);
+  assert.equal(root.dataset.themeBackground, undefined);
   assert.equal(root.dataset.theme, 'dark');
   assert.equal(root.dataset.colorStyle, undefined);
   assert.equal(root.style.getPropertyValue('--theme-panel-opacity-input'), '');

@@ -28,6 +28,7 @@ import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
 import { ACP_FORM_ELICITATION_METHOD, createAcpInteractionAdapter, type AcpInteractionOptions } from '../engine/acp/interactions.js';
 import { readAcpText } from '../engine/acp/content.js';
+import { cancelAcpPrompt, ownsAcpInteraction, type AcpPromptLifecycle } from '../engine/acp/prompt.js';
 import { AcpFileChangeReport } from '../engine/acp/file-changes.js';
 import { RELAY_FILE_CHANGE_REPORT_TOOL } from '../messages/file-change-report.js';
 import { captureOpenCodePromptCursor, defaultOpenCodeHistoryDatabase, readOpenCodePromptSteps } from '../storage/opencode-token-history.js';
@@ -50,7 +51,7 @@ const doubaoInteractionAdapter = createAcpInteractionAdapter({
   turnStoppingPermissionOptionId: 'reject_and_stop',
 });
 
-interface ActiveOpenCodePrompt {
+interface ActiveOpenCodePrompt extends AcpPromptLifecycle {
   turnId: string;
   finalContent: string;
   finalItemId: string | null;
@@ -58,11 +59,8 @@ interface ActiveOpenCodePrompt {
   thoughtItemId: string | null;
   fileChangeReport?: AcpFileChangeReport;
   contextWindow: number | null;
-  cancelRequested: boolean;
-  started: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
   rejectStall: (error: Error) => void;
-  promise: Promise<void>;
 }
 
 function stableId(sessionId: string, kind: string, sequence: number): string {
@@ -231,6 +229,7 @@ export class OpenCodeAdapter implements EngineAdapter {
     let forceShutdownRequested = false;
     let baselineModelId: string | null = null;
     let currentModelId: string | null = null;
+    let modelRevision = 0;
     let modelConfigId: string | null = null;
 
     const emitEnvelope = createEngineEventEmitter({ engineId: this.id, emit: options.onEvent });
@@ -330,6 +329,7 @@ export class OpenCodeAdapter implements EngineAdapter {
         const modelValue = model?.currentValue;
         if (typeof model?.id === 'string') modelConfigId = model.id;
         if (typeof modelValue === 'string' && modelValue.length > 0) {
+          modelRevision++;
           currentModelId = modelValue;
           emit({ type: 'model_info', model: modelValue, modelProvider: label });
         }
@@ -340,22 +340,20 @@ export class OpenCodeAdapter implements EngineAdapter {
       if (message.method === 'session/update') handleUpdate(message.params);
     });
     rpc.onServerRequest((message) => {
-      this.manager.touch(options.sessionId);
-      refreshPromptActivity();
       const params = (message.params && typeof message.params === 'object' ? message.params : {}) as RecordValue;
-      if (message.method === ACP_FORM_ELICITATION_METHOD && this.id === 'doubao') {
-        if (params.mode !== 'form' || !activePrompt?.started || activePrompt.cancelRequested || !externalSessionId || params.sessionId !== externalSessionId) {
-          rpc.respondError(message.id!, -32602, 'Relay 仅接受当前豆包回合的会话内确认表单');
+      const method = message.method;
+      const form = method === ACP_FORM_ELICITATION_METHOD && this.id === 'doubao';
+      if (form || method === 'session/request_permission' || method === 'session/request_user_input') {
+        if ((form && params.mode !== 'form') || replaying || !ownsAcpInteraction(activePrompt, externalSessionId, params.sessionId)) {
+          rpc.respondError(message.id!, -32602, 'Relay 仅接受当前会话运行中回合的交互请求');
           return;
         }
-        emit({ type: 'server_request', requestId: message.id!, method: message.method, params });
-        return;
-      }
-      if (message.method === 'session/request_permission' || message.method === 'session/request_user_input') {
+        this.manager.touch(options.sessionId);
+        refreshPromptActivity();
         emit({
           type: 'server_request',
           requestId: message.id!,
-          method: message.method,
+            method,
           params,
         });
         return;
@@ -376,11 +374,12 @@ export class OpenCodeAdapter implements EngineAdapter {
       }));
       if (initialized.protocolVersion !== 1) throw new Error('OpenCode ACP 协议版本不兼容');
       options.onPerformanceMilestone?.('protocol_initialized');
+      const mcpServers = options.executionScope || this.id !== 'opencode' ? [] : await options.relayMcp ?? [];
       const result = AcpSessionResultSchema.parse(await rpc.request(
         externalSessionId ? 'session/load' : 'session/new',
         externalSessionId
-          ? { sessionId: externalSessionId, cwd: options.cwd, mcpServers: [] }
-          : { cwd: options.cwd, mcpServers: [] },
+          ? { sessionId: externalSessionId, cwd: options.cwd, mcpServers }
+          : { cwd: options.cwd, mcpServers },
       ));
       if (!externalSessionId) externalSessionId = result.sessionId ?? null;
       if (!externalSessionId) throw new Error('OpenCode 未返回 sessionId');
@@ -448,6 +447,7 @@ export class OpenCodeAdapter implements EngineAdapter {
             ? turnOptions.preferences.modelId ?? baselineModelId
             : currentModelId;
           if (desiredModelId && desiredModelId !== currentModelId) {
+            const revision = modelRevision;
             const setLegacyModel = () => rpc.request('session/set_model', {
               sessionId: externalSessionId,
               modelId: desiredModelId,
@@ -462,10 +462,16 @@ export class OpenCodeAdapter implements EngineAdapter {
                 throw error;
               })
               : await setLegacyModel();
-            if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
-            currentModelId = typeof (result as RecordValue)?.modelId === 'string'
-              ? String((result as RecordValue).modelId)
-              : desiredModelId;
+            // Acknowledged configuration belongs to the session, even if this prompt was cancelled.
+            if (closed || activePrompt !== prompt) return;
+            const response = result as RecordValue | null;
+            const reported = Array.isArray(response?.configOptions)
+              ? response.configOptions.find(entry => entry?.id === modelConfigId || entry?.category === 'model')?.currentValue
+              : undefined;
+            const selected = reported ?? response?.modelId;
+            if (typeof selected === 'string' && selected.trim()) currentModelId = selected;
+            else if (revision === modelRevision) currentModelId = desiredModelId;
+            if (prompt.cancelRequested) return;
           }
           if (currentModelId) emit({ type: 'model_info', model: currentModelId, modelProvider: label });
           if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
@@ -496,6 +502,7 @@ export class OpenCodeAdapter implements EngineAdapter {
               }
             }
           }
+          prompt.cancelled = result.stopReason === 'cancelled';
           options.onInputAccepted?.(prompt.turnId, content);
           const fileChanges = prompt.fileChangeReport?.finish();
           if (result.stopReason !== 'cancelled' && fileChanges) {
@@ -545,7 +552,8 @@ export class OpenCodeAdapter implements EngineAdapter {
             }, 'request_response');
           }
         } catch (error) {
-          if (!prompt.cancelRequested) {
+          // A failed in-flight prompt must still produce a terminal event during cancellation.
+          if (!prompt.cancelRequested || prompt.started) {
             if (error instanceof OpenCodePromptStalledError) forceShutdownRequested = true;
             emitError(error);
             if (error instanceof OpenCodePromptStalledError) closeTransport(true, false);
@@ -565,33 +573,8 @@ export class OpenCodeAdapter implements EngineAdapter {
 
     return {
       send,
-      cancel: async () => {
-        const preparing = activePrompt;
-        if (preparing && !preparing.started) {
-          preparing.cancelRequested = true;
-          await preparing.promise;
-          return;
-        }
-        await ready;
-        const prompt = activePrompt;
-        if (!prompt) return;
-        prompt.cancelRequested = true;
-        rpc.notify('session/cancel', { sessionId: externalSessionId });
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const confirmed = await Promise.race([
-          prompt.promise.then(() => true),
-          new Promise<false>((resolve) => {
-            timer = setTimeout(() => resolve(false), this.cancelConfirmationTimeoutMs);
-            timer.unref?.();
-          }),
-        ]);
-        if (timer) clearTimeout(timer);
-        if (!confirmed) {
-          closeTransport(true, true);
-          await prompt.promise.catch(() => undefined);
-          throw new Error(`${this.id.toUpperCase()}_CANCEL_UNCONFIRMED`);
-        }
-      },
+      cancel: () => cancelAcpPrompt(activePrompt, externalSessionId, rpc, this.cancelConfirmationTimeoutMs,
+        () => closeTransport(true, true), this.id),
       respondToInteraction: (requestId, result) => {
         rpc.respond(requestId, result);
         refreshPromptActivity();

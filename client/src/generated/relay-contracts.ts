@@ -820,7 +820,8 @@ export interface ThemeProfileDto {
 export interface AccountThemeSettingsDto {
   version: 2;
   basePreference: ThemePreference;
-  colorStyle: 'neutral' | 'aurora';
+  colorStyle: 'neutral' | 'aurora' | 'tide' | 'pine' | 'paper' | 'sakura';
+  browserTitle?: string;
   textScale: 'compact' | 'standard' | 'large';
   linkedProfiles: boolean;
   desktop: ThemeProfileDto;

@@ -106,7 +106,7 @@ export type RelayWSMessage =
   | { type: 'delta'; itemId: string; content: string; phase?: string }
   | { type: 'item_start'; item: ThreadItem }
   | { type: 'item_complete'; item: ThreadItem; threadId?: string; turnId?: string }
-  | { type: 'turn_start'; turnId: string }
+  | { type: 'turn_start'; turnId: string; retryOfTurnId?: string }
   | { type: 'turn_complete'; turnId: string }
   | { type: 'message_complete'; turnId: string; content: string; processContent?: string; finalAnswerItemId?: string; usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } | null }
   | { type: 'error'; message: string; code?: string; retryAfterMs?: number }

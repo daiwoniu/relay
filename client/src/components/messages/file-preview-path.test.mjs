@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ABSOLUTE_FILE_PATH_PATTERN, parseMessageFileTarget } from './file-preview-path.ts';
+import { ABSOLUTE_FILE_PATH_PATTERN, isMessageFileLink, parseMessageFileTarget } from './file-preview-path.ts';
+
+test('explicit relative files need no extension, directories and traversals remain blocked', () => {
+  for (const href of ['./LICENSE','./output/报告','./report%23v2.pdf','src/test.ts','D:/a.txt']) {
+    assert.equal(isMessageFileLink(href, parseMessageFileTarget(href).path), true);
+  }
+  for (const href of ['#part','./','./output/','./%2E%2E/file.md']) {
+    assert.equal(isMessageFileLink(href, parseMessageFileTarget(href).path), false);
+  }
+});
+
+test('delivery links keep encoded hash characters but remove actual fragments', () => {
+  assert.deepEqual(parseMessageFileTarget('./report%23v2.pdf#page=2'), { path: './report#v2.pdf' });
+});
 
 test('文件链接拆分行号并保留文件路径', () => {
   assert.deepEqual(parseMessageFileTarget('/D:/office/mili-studio/AGENTS.md:26'), { path: 'D:/office/mili-studio/AGENTS.md', line: 26 });

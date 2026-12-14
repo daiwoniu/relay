@@ -22,7 +22,7 @@ import type { AsyncQuestionAnswerHandler } from './AsyncQuestionPanel';
 import ChangedFilesSummary from './ChangedFilesSummary';
 import ChangedFilesIncompleteNotice from './ChangedFilesIncompleteNotice';
 import { useFilePreview } from './useFilePreview';
-import { ABSOLUTE_FILE_PATH_PATTERN, normalizeMessageFilePath as normalizeFilePath, parseMessageFileTarget } from './file-preview-path';
+import { ABSOLUTE_FILE_PATH_PATTERN, isMessageFileLink, normalizeMessageFilePath as normalizeFilePath, parseMessageFileTarget } from './file-preview-path';
 import { shouldRenderMarkdownImageAsFileLink } from './markdown-image-source';
 import MermaidDiagram from './MermaidDiagram';
 import FileTypeIcon from './FileTypeIcon';
@@ -182,22 +182,6 @@ function truncateDisplayPath(path: string, maxChars: number = 80): string {
   return parts[0] + ellipsis + parts[parts.length - 1];
 }
 
-/** 判断是否为文件路径 */
-function isFilePath(href: string, normalized: string): boolean {
-  if (!normalized || href.startsWith('javascript:') || href.startsWith('#')) return false;
-
-  // Windows 绝对路径: X:/... 或 X:\...
-  if (/^[A-Za-z]:[\\\/]/.test(normalized)) return true;
-  // Unix 绝对路径
-  if (normalized.startsWith('/') || normalized.startsWith('~/')) return true;
-  // 带常见文件扩展名（不论是不是相对路径，只要有扩展名就可能是文件）
-  if (/\.\w{1,10}$/i.test(normalized)) return true;
-  // 包含路径分隔符的相对路径（如 server/src/index.ts）
-  if (/[\\\/]/.test(normalized) && /\.\w+$/i.test(normalized)) return true;
-
-  return false;
-}
-
 const KNOWN_EXTENSIONLESS_FILES = new Set(['LICENSE', 'Makefile', 'Dockerfile', 'Procfile']);
 const KNOWN_DOTFILES = new Set(['.env', '.gitignore', '.gitattributes', '.npmrc', '.editorconfig', '.dockerignore']);
 
@@ -245,7 +229,7 @@ function MarkdownLink({ href, children, projectPath, readOnly = false }: { href:
 
   const web = isWebUrl(href);
   const target = web ? undefined : parseMessageFileTarget(href);
-  const file = target && isFilePath(href, target.path) ? target : undefined;
+  const file = target && isMessageFileLink(href, target.path) ? target : undefined;
   const openLinkedFile = () => { if (file) void openFilePreview(file.path, { line: file.line }); };
 
   const handleClick = (e: React.MouseEvent) => {
@@ -448,7 +432,8 @@ const MarkdownContent = memo(function MarkdownContent({ content, projectPath, re
   );
 });
 
-function AssistantMessage({ historicalRecords, historicalRecordCount, sessionId, content, isStreaming, isStopping, stopControl, isAwaitingAction, pendingActionKind, isRecovering, duration, startTime, createdAt, items, processContent, processTimeline, changedFiles, changedFilesIncomplete = false, hasDetails = false, detailsLoaded = false, processItemCount = 0, asyncQuestionIds, processNarrativeCount = 0, changedFileCount = 0, onLoadDetails, deferMarkdown = false, optimizeContentVisibility = false, projectPath, mobile = false, streamingSteps, stopped, outcome, executionStage, waitingStage, errorCode, errorMessage, tokenUsage, modelInfo, onInteractionRespond, onAsyncQuestionAnswer, answeredAsyncQuestionIds, asyncQuestionAnswers, canAnswerAsyncQuestion, readOnly = false, full, onShare, onSelectMessagesShare, onFork, forkPending = false, selectionMode = false, selected = false, selectable = true, onToggleSelection, messageId, searchTarget = false, searchTargetScope, searchTargetItemId, onResync, flowContext }: Props) {
+function AssistantMessage({ historicalRecords, historicalRecordCount, sessionId, content, isStreaming, isStopping, stopControl, isAwaitingAction, pendingActionKind, isRecovering, duration, startTime, createdAt, items, processContent, processTimeline, changedFiles, changedFilesIncomplete = false, hasDetails = false, detailsLoaded = false, processItemCount = 0, asyncQuestionIds, processNarrativeCount = 0, changedFileCount: reportedFileCount, onLoadDetails, deferMarkdown = false, optimizeContentVisibility = false, projectPath, mobile = false, streamingSteps, stopped, outcome, executionStage, waitingStage, errorCode, errorMessage, tokenUsage, modelInfo, onInteractionRespond, onAsyncQuestionAnswer, answeredAsyncQuestionIds, asyncQuestionAnswers, canAnswerAsyncQuestion, readOnly = false, full, onShare, onSelectMessagesShare, onFork, forkPending = false, selectionMode = false, selected = false, selectable = true, onToggleSelection, messageId, searchTarget = false, searchTargetScope, searchTargetItemId, onResync, flowContext }: Props) {
+  const changedFileCount = reportedFileCount ?? 0;
   const [copied, setCopied] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [detailsStatus, setDetailsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
@@ -615,6 +600,7 @@ function AssistantMessage({ historicalRecords, historicalRecordCount, sessionId,
             readOnly={readOnly}
             flowDetailsPending={!isStreaming && hasDetails && !hasLoadedDetails}
             onLoadFlowDetails={loadDetails}
+            confirmedFileCount={isStreaming ? undefined : changedFiles?.length ?? reportedFileCount}
             flowFinalContent={content}
             flowFinalRecordedAt={createdAt}
             flowRuntimeStatus={isStreaming ? { state: visualState, label: status.label } : undefined}

@@ -34,6 +34,7 @@ import { discoverCodeBuddyModels, parseCodeBuddyModelCatalog } from './model-cat
 import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { EngineInteractionAdapter } from '../engine/facets.js';
 import { createAcpInteractionAdapter } from '../engine/acp/interactions.js';
+import { cancelAcpPrompt, ownsAcpInteraction, type AcpPromptLifecycle } from '../engine/acp/prompt.js';
 import { readAcpText } from '../engine/acp/content.js';
 
 const DEFAULT_CANCEL_CONFIRMATION_TIMEOUT_MS = 10_000;
@@ -46,18 +47,15 @@ export const codeBuddyInteractionAdapter: EngineInteractionAdapter = createAcpIn
   toolNameFromMeta: (meta) => typeof meta['codebuddy.ai/toolName'] === 'string' ? meta['codebuddy.ai/toolName'] : undefined,
 });
 
-interface ActiveCodeBuddyPrompt {
+interface ActiveCodeBuddyPrompt extends AcpPromptLifecycle {
   turnId: string;
   requestId: string;
   finalContent: string;
   finalItemId: string | null;
   processContent: string;
   latestUsage: CodeBuddyUsage | null;
-  cancelRequested: boolean;
-  started: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
   rejectStall: (error: Error) => void;
-  promise: Promise<void>;
 }
 
 function stableId(sessionId: string, kind: string, sequence: number): string {
@@ -79,6 +77,7 @@ function toolItem(update: RecordValue, fallbackId: string): EngineTurnItem {
         ? update._meta['codebuddy.ai/toolName'] : undefined,
       input: update.rawInput && typeof update.rawInput === 'object' ? update.rawInput : undefined,
       output: readAcpText(update.content) || undefined,
+      ...(status === 'completed' ? { success: update.status !== 'failed' } : {}),
     },
   };
 }
@@ -326,15 +325,17 @@ export class CodeBuddyAdapter implements EngineAdapter {
       }
     });
     rpc.onServerRequest((message) => {
-      this.manager.touch(options.sessionId);
-      refreshPromptActivity();
       if (message.method === 'session/request_permission' || message.method === 'session/request_user_input') {
-        emit({
-          type: 'server_request',
-          requestId: message.id!,
-          method: message.method,
-          params: (message.params && typeof message.params === 'object' ? message.params : {}) as RecordValue,
-        });
+        const params = (message.params && typeof message.params === 'object' ? message.params : {}) as RecordValue;
+        const owner = params._meta?.[CODEBUDDY_CONVERSATION_REQUEST_ID];
+        if (replaying || !ownsAcpInteraction(activePrompt, externalSessionId, params.sessionId)
+          || (echoesClientRequestId && typeof owner === 'string' && owner !== activePrompt?.requestId)) {
+          rpc.respondError(message.id!, -32602, 'Relay 仅接受当前会话运行中回合的交互请求');
+          return;
+        }
+        this.manager.touch(options.sessionId);
+        refreshPromptActivity();
+        emit({ type: 'server_request', requestId: message.id!, method: message.method, params });
         return;
       }
       rpc.respondError(message.id!, -32601, `Relay 不支持 CodeBuddy 客户端请求：${message.method}`);
@@ -353,11 +354,15 @@ export class CodeBuddyAdapter implements EngineAdapter {
       }));
       if (initialized.protocolVersion !== 1) throw new Error('CodeBuddy ACP 协议版本不兼容');
       options.onPerformanceMilestone?.('protocol_initialized');
+      // Make the one Relay tool discoverable without an intervening tool-search request.
+      const mcpServers = isolated ? [] : (await options.relayMcp ?? []).map(server => ({
+        ...server, _meta: { alwaysLoad: true, defer_loading: false },
+      }));
       const result = AcpSessionResultSchema.parse(await rpc.request(
         externalSessionId ? 'session/load' : 'session/new',
         externalSessionId
-          ? { sessionId: externalSessionId, cwd, mcpServers: [] }
-          : { cwd, mcpServers: [] },
+          ? { sessionId: externalSessionId, cwd, mcpServers }
+          : { cwd, mcpServers },
       ));
       if (!externalSessionId) externalSessionId = result.sessionId ?? null;
       if (!externalSessionId) throw new Error('CodeBuddy 未返回 sessionId');
@@ -430,10 +435,11 @@ export class CodeBuddyAdapter implements EngineAdapter {
               sessionId: externalSessionId,
               modelId: desiredModelId,
             });
-            if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
+            if (closed || activePrompt !== prompt) return;
             currentModelId = typeof (result as RecordValue)?.modelId === 'string'
               ? String((result as RecordValue).modelId)
               : desiredModelId;
+            if (prompt.cancelRequested) return;
           }
           const supportsReasoning = !desiredModelId || modelReasoningSupport.get(desiredModelId) !== false;
           const desiredReasoningEffort = turnOptions && supportsReasoning
@@ -445,8 +451,9 @@ export class CodeBuddyAdapter implements EngineAdapter {
               configId: 'thought_level',
               value: desiredReasoningEffort,
             });
-            if (closed || activePrompt !== prompt || prompt.cancelRequested) return;
+            if (closed || activePrompt !== prompt) return;
             currentReasoningEffort = desiredReasoningEffort;
+            if (prompt.cancelRequested) return;
           }
           if (currentModelId) emit({
             type: 'model_info',
@@ -471,7 +478,8 @@ export class CodeBuddyAdapter implements EngineAdapter {
           const cancelReason = result._meta?.['codebuddy.ai/cancelReason'];
           const cancelled = result.stopReason === 'cancelled' || Boolean(cancelReason);
           emit({ type: 'turn_complete', turnId: prompt.turnId }, 'request_response');
-          if (cancelled && prompt.cancelRequested) return;
+          prompt.cancelled = result.stopReason === 'cancelled';
+          if (prompt.cancelled && prompt.cancelRequested) return;
           if (quota) {
             emit({ type: 'error', diagnostic: quota }, 'request_response');
           } else if (cancelled) {
@@ -515,7 +523,7 @@ export class CodeBuddyAdapter implements EngineAdapter {
             }, 'request_response');
           }
         } catch (error) {
-          if (!prompt.cancelRequested) {
+          if (!prompt.cancelRequested || prompt.started) {
             if (error instanceof CodeBuddyPromptStalledError) forceShutdownRequested = true;
             emitError(error);
             if (error instanceof CodeBuddyPromptStalledError) closeTransport(true, false);
@@ -541,33 +549,8 @@ export class CodeBuddyAdapter implements EngineAdapter {
           || prompt.turnId !== input.expectedTurnId) return 'turn_changed';
         return steerCodeBuddyTurn(rpc, externalSessionId, prompt.requestId, input, this.requestTimeoutMs);
       },
-      cancel: async () => {
-        const preparing = activePrompt;
-        if (preparing && !preparing.started) {
-          preparing.cancelRequested = true;
-          await preparing.promise;
-          return;
-        }
-        await ready;
-        const prompt = activePrompt;
-        if (!prompt) return;
-        prompt.cancelRequested = true;
-        rpc.notify('session/cancel', { sessionId: externalSessionId });
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const confirmed = await Promise.race([
-          prompt.promise.then(() => true),
-          new Promise<false>((resolve) => {
-            timer = setTimeout(() => resolve(false), this.cancelConfirmationTimeoutMs);
-            timer.unref?.();
-          }),
-        ]);
-        if (timer) clearTimeout(timer);
-        if (!confirmed) {
-          closeTransport(true, true);
-          await prompt.promise.catch(() => undefined);
-          throw new Error('CODEBUDDY_CANCEL_UNCONFIRMED');
-        }
-      },
+      cancel: () => cancelAcpPrompt(activePrompt, externalSessionId, rpc, this.cancelConfirmationTimeoutMs,
+        () => closeTransport(true, true), this.id),
       respondToInteraction: (requestId, result) => {
         rpc.respond(requestId, result);
         // 不发 server_request_resolved：本地回显会把刚点的授权误标成 resolved_elsewhere。

@@ -36,7 +36,6 @@ export default function AuthorizationReminderLayer({ setActiveSession, respondTo
   useApprovalAttention({
     liveSequence: state.liveSequence,
     lastLiveApproval: state.lastLiveApproval,
-    pendingCount: state.orderedIds.length,
     onOpenCard: state.showCard,
     systemEnabled: notificationPreferences.deviceCategory === 'mobile' ? notificationPreferences.preferences.mobileSystemEnabled : notificationPreferences.preferences.desktopSystemEnabled,
     soundEnabled: notificationPreferences.deviceCategory === 'mobile' ? notificationPreferences.preferences.mobileSoundEnabled : notificationPreferences.preferences.desktopSoundEnabled,

@@ -24,6 +24,19 @@ export interface EngineEventEnvelope {
   payload: EngineEvent;
 }
 
+/** Only an explicit retry may replace the live provider turn before its terminal event. */
+export function matchesLiveTurn(event: EngineEventEnvelope, current?: string): boolean {
+  const { payload, meta } = event;
+  if (meta.source === 'history' || meta.source === 'recovery') return false;
+  const id = 'turnId' in payload ? payload.turnId : undefined;
+  if (id && meta.externalTurnId && id !== meta.externalTurnId) return false;
+  if (payload.type === 'turn_start') {
+    return payload.turnId === current || payload.retryOfTurnId === current;
+  }
+  const observed = id || meta.externalTurnId;
+  return !observed || observed === current;
+}
+
 export function createEngineEventEmitter(input: {
   engineId: EngineId;
   emit(envelope: EngineEventEnvelope): void;

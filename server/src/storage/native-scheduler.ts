@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { EngineIdSchema } from '../contracts/dto.js';
+import { hostTools } from '../engine/host-tools.js';
 import type { CoreStoragePort,StoredClaimedTurn,QueueClaim } from './contracts.js';
 import { StorageContractError,canonicalJson } from './command-boundary.js';
 import type { nativeQueries } from './native-queries.js';
@@ -76,7 +77,7 @@ export function claimedPayload(db:DB,c:QueueClaim):StoredClaimedTurn|null{
     AND NOT EXISTS(SELECT 1 FROM messages prior WHERE prior.session_id=h.session_id AND prior.role='assistant'
       AND prior.phase='final_answer' AND COALESCE(prior.stopped,0)=0 AND length(trim(prior.content))>0)`, [c.sessionId])?.handoff : null;
   const data:Omit<StoredClaimedTurn,'sourceDigest'>={claimedAt:row.claimed_at,message:{id:row.id,sessionId:row.session_id,attemptId:row.turn_id,content:row.content,metadata:row.metadata},
-    ...(c.engineId === 'codex' && c.requestedByUserId === row.owner_user_id && row.owner_role === 'admin'
+    ...(hostTools[c.engineId].desktop && c.requestedByUserId === row.owner_user_id && row.owner_role === 'admin'
       && !isFeishuExecutionResource(c.resourceKey) ? { browserDesktopAllowed: true } : {}),
     ...(typeof handoff === 'string' ? { feishuHandoff: handoff } : {}),
     ...(typeof feishu?.senderDisplayName === 'string' ? feishu.chatType === 'p2p'

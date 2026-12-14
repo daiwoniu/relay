@@ -656,11 +656,6 @@ export default function FeishuImAdminPage() {
     </article>;
   }
 
-  useEffect(() => {
-    const previous = document.title;
-    document.title = `${appPageRoutes.feishu_bots.label} · Relay`;
-    return () => { document.title = previous; };
-  }, []);
   useEffect(() => { if (view !== 'settings') setEditor(null); }, [view]);
   useEffect(() => { setRetry(null); }, [operationScope]);
 

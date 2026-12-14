@@ -12,12 +12,21 @@ function fakeChild(pid) {
 test('稳定宿主以原终端 stdio 和 IPC 启动运行器', () => {
   let invocation;
   const child = fakeChild(1);
-  spawnLauncherRunner({ root: 'G:\\relay', args: ['--dev'], spawnFn: (...args) => { invocation = args; return child; } });
+  spawnLauncherRunner({ root: 'G:\\relay', args: ['--dev'], env: {}, spawnFn: (...args) => { invocation = args; return child; } });
   assert.match(invocation[1][0], /scripts[\\/]start\.mjs$/);
   assert.deepEqual(invocation[1].slice(1), ['--dev']);
   assert.deepEqual(invocation[2].stdio, ['inherit', 'inherit', 'inherit', 'ipc']);
   assert.equal(invocation[2].windowsHide, false);
   assert.equal(invocation[2].shell, false);
+});
+
+test('后台启动器隐藏 Windows 运行器窗口并保留 IPC', () => {
+  const env = { RELAY_BACKGROUND_HOST: '1' };
+  let options;
+  spawnLauncherRunner({ root: 'G:\\relay', env, spawnFn: (_file, _args, settings) => { options = settings; } });
+  assert.equal(options.windowsHide, true);
+  assert.equal(options.env, env);
+  assert.equal(options.stdio.at(-1), 'ipc');
 });
 
 test('稳定宿主按配置目标检查端口释放', async () => {

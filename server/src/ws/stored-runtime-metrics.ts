@@ -12,7 +12,8 @@ export async function projectStoredRuntimeMetrics(runtime:SessionRuntime,envelop
   const event=envelope.payload;
   if(event.type!=='model_info'&&event.type!=='token_usage'&&event.type!=='capacity_observation')return false;
   context.guard.assertCurrent();
-  if(envelope.meta.source!=='realtime'&&envelope.meta.source!=='request_response')return true;
+  const localRetry = event.type === 'capacity_observation' && envelope.meta.source === 'local';
+  if(!localRetry && envelope.meta.source!=='realtime'&&envelope.meta.source!=='request_response')return true;
   if(event.type==='capacity_observation'){
     await context.persistCapacity(event.observation);context.guard.assertCurrent();
   }else if(event.type==='model_info'){

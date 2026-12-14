@@ -292,7 +292,7 @@ export default function NewsAdminPage() {useFeatureView('news_admin',true,'admin
     <div className="news-admin-actions"><button type="button" disabled={busy} onClick={() => void run(async () => { const result = await verifyAdminNewsSource(sourceConfig()); if (!result.valid) throw new Error(result.error ?? '验证未通过'); return `验证通过，找到 ${result.sampleCount} 条样例`; }, '验证通过', 'none')}>试采集</button><button type="submit" disabled={busy}>{!editing && source.enabled ? '保存并启用' : '保存来源'}</button><button type="button" disabled={busy} onClick={() => {featureAction('news_admin','cancel','admin');setSourceEditorOpen(false);}}>取消</button></div>
   </form>;
   return <div className="news-page news-admin-page">
-    <NewsMasthead title="情报管理" tabTitle="AI 情报管理 · Relay"><Link to="/news">返回简报</Link></NewsMasthead>
+    <NewsMasthead title="情报管理"><Link to="/news">返回简报</Link></NewsMasthead>
     <main className="news-main news-admin-main">
       <nav className="news-admin-nav" aria-label="情报管理分区">
         {ADMIN_SECTIONS.map(([id, label]) => <button key={id} type="button" aria-pressed={section === id} onClick={() => openSection(id)}>{label}</button>)}

@@ -32,11 +32,11 @@
 }
 
 .message-content--user {
-  border: 1px solid color-mix(in srgb, var(--color-text) 7%, var(--color-border));
+  border: 1px solid var(--skin-bubble-border);
   border-radius: 0.75rem;
   border-bottom-right-radius: 0.25rem;
   background: var(--color-user-bubble);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text) 4%, transparent);
+  box-shadow: var(--skin-bubble-shadow);
 }
 
 .theme-message-content {

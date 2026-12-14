@@ -1,4 +1,5 @@
 interface ProcessPanelUiState {
+  reading?: boolean;
   panelExpanded?: boolean;
   panelSettled?: boolean;
 }
@@ -11,7 +12,7 @@ export function getInitialProcessPanelCollapsed(
 ): boolean {
   if (preserveExpandedOnSettle) return false;
   // 实时气泡完成后会重新挂载，终态转换必须从共享 UI 状态恢复。
-  if (ui?.panelSettled === false && settled) return true;
+  if (ui?.panelSettled === false && settled) return !ui.reading;
   return ui?.panelExpanded === undefined ? defaultCollapsed : !ui.panelExpanded;
 }
 

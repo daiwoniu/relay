@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { formatEngineReleaseTime, getEngineMaintenancePresentation, getReleaseOverviewPresentation } from './engine-maintenance-presentation.ts';
-import { getEngineSummary, selectEngineId } from './engine-maintenance-layout.ts';
+import { getEngineMetrics, getEngineSummary, selectEngineId } from './engine-maintenance-layout.ts';
 
 const engine = (overrides = {}) => ({
   engineId: 'codex', label: 'Codex', installedVersion: '1.2.3', runningVersion: '1.2.3', latestVersion: '1.2.3',
@@ -20,7 +20,7 @@ test('发布时间按浏览器本地时区精确到分钟且无效值隐藏', ()
 
 test('正常态保持安静且不自动展开安装详情', () => {
   const result = getEngineMaintenancePresentation(engine());
-  assert.equal(result.statusLabel, '运行正常');
+  assert.equal(result.statusLabel, '可用');
   assert.equal(result.statusTone, 'success');
   assert.equal(result.versionHeadline, '已是最新版本');
   assert.equal(result.openInstallationDetails, false);
@@ -48,8 +48,8 @@ test('未安装、待登录和 readiness 失败使用明确状态语义', () => 
   assert.equal(getEngineMaintenancePresentation(engine({ availabilityStage: 'installed_auth_required', loginCommand: 'codex login' })).statusLabel, '需要登录');
   assert.equal(getEngineMaintenancePresentation(engine({ availabilityStage: 'readiness_failed', readiness: 'failed' })).statusTone, 'danger');
   const failedAuthStage = getEngineMaintenancePresentation(engine({ availabilityStage: 'installed_auth_required', readiness: 'failed' }));
-  assert.equal(failedAuthStage.statusLabel, '运行异常');
-  assert.equal(failedAuthStage.statusTone, 'danger');
+  assert.equal(failedAuthStage.statusLabel, '需要登录');
+  assert.equal(failedAuthStage.statusTone, 'warning');
 });
 
 test('运行版本不一致和安装来源异常自动展开详情', () => {
@@ -125,7 +125,7 @@ test('引擎摘要只投影首屏需要的状态和版本信息', () => {
   }));
   assert.deepEqual(summary, {
     label: 'CodeBuddy',
-    statusLabel: '运行正常',
+    statusLabel: '可用',
     statusTone: 'success',
     versionLabel: 'v1.2.3 → v1.3.0',
     activityLabel: '2 个任务 · 3 个实例',
@@ -138,4 +138,24 @@ test('选择的引擎不存在时回退到快照中的第一个引擎', () => {
   assert.equal(selectEngineId('codebuddy', engines), 'codebuddy');
   assert.equal(selectEngineId('opencode', engines), 'codex');
   assert.equal(selectEngineId(null, []), null);
+});
+
+test('区分未安装、安装版本未知与常驻版本待重启', () => {
+  const headline = overrides => getEngineMaintenancePresentation(engine(overrides)).versionHeadline;
+  assert.equal(headline({ availabilityStage: 'not_installed', installedVersion: null }), '等待安装');
+  assert.equal(headline({ installedVersion: null }), '安装版本未知');
+  assert.match(headline({ engineId: 'codex', activeInstanceCount: 1, runningVersion: '0.1.0', installedVersion: '0.2.0' }), /重启/);
+});
+
+test('总览按引擎聚合多资源并排除当前列表之外的容量', () => {
+  const engines = [engine(), engine({ engineId: 'doubao', availabilityStage: 'installed_auth_required', updateAvailable: true })];
+  const [available, active, queued, updates, attention] = getEngineMetrics(engines, [
+    { engineId: 'codex', activeTurns: 1, queuedTurns: 0 },
+    { engineId: 'codex', activeTurns: 2, queuedTurns: 1 },
+    { engineId: 'zcode', activeTurns: 5, queuedTurns: 3 },
+  ]);
+  assert.deepEqual([available.value, active.value, queued.value, updates.value, attention.value], ['1/2', 3, 1, 1, 1]);
+  assert.deepEqual(queued.targets, [engines[0]]);
+  assert.deepEqual(attention.targets, [engines[1]]);
+  assert.equal(getEngineMetrics(engines, [])[1].value, '—');
 });

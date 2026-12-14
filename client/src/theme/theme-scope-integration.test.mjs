@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { THEME_STYLES, THEME_STYLE_IDS } from './theme-styles.ts';
+import { createDefaultThemeProfile } from './theme-model.ts';
+import { applyThemeRuntime } from './theme-runtime.ts';
 
 const main = await readFile(new URL('../main.tsx', import.meta.url), 'utf8');
 const context = await readFile(new URL('./ThemeContext.tsx', import.meta.url), 'utf8');
@@ -38,11 +42,27 @@ test('首屏脚本公开分享不读取工作区镜像并设置完整根属性',
 });
 
 test('首屏浏览器栏颜色与运行时保持相同的明暗及色彩风格映射', () => {
-  const mapping = /theme === 'dark'\s*\? \(colorStyle === 'aurora' \? '#12131d' : '#181818'\)\s*:\s*\(colorStyle === 'aurora' \? '#f7f8ff' : '#ffffff'\)/;
-  const runtimeMapping = /effectiveTheme === 'dark'\s*\? colorStyle === 'aurora' \? '#12131d' : '#181818'\s*:\s*colorStyle === 'aurora' \? '#f7f8ff' : '#ffffff'/;
-  assert.match(index, mapping);
-  assert.match(runtime, runtimeMapping);
-  assert.match(index, /setAttribute\('content', browserChromeColor\)/);
+  const script = index.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const original = globalThis.document;
+  try {
+    for (const colorStyle of THEME_STYLE_IDS) for (const mode of ['light', 'dark']) {
+      const root = { dataset: {}, style: { setProperty() {}, removeProperty() {} } };
+      const document = { documentElement: root, querySelector: () => ({ setAttribute(_, value) { root.chrome = value; } }) };
+      const mirror = { version: 2, basePreference: mode, colorStyle, textScale: 'standard' };
+      const localStorage = { getItem: key => key === 'relay_theme_bootstrap_v2' ? JSON.stringify(mirror) : null };
+      runInNewContext(script, { window: { location: { pathname: '/' } }, document, localStorage });
+      assert.equal(root.dataset.colorStyle, colorStyle);
+      assert.equal(root.chrome, THEME_STYLES[colorStyle][mode]);
+      const initial = root.chrome;
+      globalThis.document = document;
+      root.chrome = null;
+      applyThemeRuntime(mode, createDefaultThemeProfile(), colorStyle);
+      assert.equal(root.chrome, initial);
+    }
+  } finally {
+    if (original === undefined) delete globalThis.document;
+    else globalThis.document = original;
+  }
 });
 
 test('运行时先清理旧作用域且迟到的背景图片不能覆盖新请求', () => {

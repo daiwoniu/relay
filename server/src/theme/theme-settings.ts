@@ -61,10 +61,21 @@ export function projectThemeSettingsV1(settings: AccountThemeSettingsDto): Theme
   });
 }
 
+export class ThemeRevisionConflict extends Error {
+  constructor() { super('其他设备已更新主题，请加载最新设置'); }
+}
+
+export function prepareThemeSave(input: unknown, previous: AccountThemeSettingsDto, now: number) {
+  const draft = ThemeSettingsInputSchema.parse(input);
+  if (draft.updatedAt !== previous.updatedAt) throw new ThemeRevisionConflict();
+  // 同一毫秒内连续保存也必须得到不同版本。
+  return parseThemeSettings(draft, Math.max(now, previous.updatedAt + 1), previous);
+}
+
 export function parseThemeSettings(
   input: unknown,
   updatedAt = Date.now(),
-  previous: Pick<AccountThemeSettingsDto, 'colorStyle' | 'textScale'> = createDefaultThemeSettings(),
+  previous: Pick<AccountThemeSettingsDto, 'colorStyle' | 'textScale' | 'browserTitle'> = createDefaultThemeSettings(),
 ): AccountThemeSettingsDto {
   const parsed = ThemeSettingsInputSchema.parse({
     ...(input as Record<string, unknown>),
@@ -76,6 +87,10 @@ export function parseThemeSettings(
     colorStyle: parsed.version === 2 ? parsed.colorStyle : previous.colorStyle,
     textScale: parsed.version === 2 ? parsed.textScale : previous.textScale,
   };
+  // 老客户端不会提交这个字段。只有显式的空字符串才清除已保存标题。
+  const title = (normalized.browserTitle ?? previous.browserTitle)?.trim();
+  if (title) normalized.browserTitle = title;
+  else delete normalized.browserTitle;
   validateBackground(normalized.desktop);
   validateBackground(normalized.mobile);
   if (!normalized.linkedProfiles) return normalized;

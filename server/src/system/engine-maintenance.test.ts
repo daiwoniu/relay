@@ -330,11 +330,16 @@ test('处理中的操作超过阈值后标记停滞但不改变状态与闸门',
   const service = createEngineMaintenanceService({
     registry: new EngineMaintenanceRegistry([adapter()]), isLauncherManaged: () => true,
     send: () => true, commit: () => true, createOperationId: () => 'op-stall', now: () => clock,
+    getOperationOutput: async () => ({ operationId: 'op-stall', status: 'running', sequence: 1, lines: ['install'], updatedAt: 1_240_000 }),
   });
   await service.reserve({ user: { id: '1', username: 'admin', role: 'admin' }, engineId: 'codex', action: 'upgrade_and_restart' });
   await service.confirm('op-stall', 'codex', 'upgrade_and_restart');
   assert.equal(service.getOperation('op-stall')?.stalled ?? false, false);
   clock += 5 * 60_000;
+  await service.getOperationOutput('op-stall');
+  assert.equal(service.getOperation('op-stall')?.stalled ?? false, false);
+  clock += 4 * 60_000;
+  await service.getOperationOutput('op-stall');
   const stalled = service.getOperation('op-stall');
   assert.equal(stalled?.status, 'processing');
   assert.equal(stalled?.stalled, true);

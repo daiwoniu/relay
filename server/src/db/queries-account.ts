@@ -27,6 +27,10 @@ export function saveThemeSettingsInDatabase(
   userId: string,
   settings: AccountThemeSettingsDto,
 ): AccountThemeSettingsDto {
+  // 旧表的 CHECK 只允许两种风格。新增风格使用读取端已支持的 V2 JSON，
+  // 原有风格保留 V1 投影和独立列，兼容已有数据库。
+  const legacy = settings.colorStyle === 'neutral' || settings.colorStyle === 'aurora';
+  const stored = legacy && !settings.browserTitle ? projectThemeSettingsV1(settings) : settings;
   db.run(`
     INSERT INTO user_theme_settings (user_id, settings_json, color_style, text_scale, updated_at)
     VALUES (?, ?, ?, ?, ?)
@@ -35,7 +39,7 @@ export function saveThemeSettingsInDatabase(
       color_style = excluded.color_style,
       text_scale = excluded.text_scale,
       updated_at = excluded.updated_at
-  `, [userId, JSON.stringify(projectThemeSettingsV1(settings)), settings.colorStyle, settings.textScale, settings.updatedAt]);
+  `, [userId, JSON.stringify(stored), legacy ? settings.colorStyle : 'neutral', settings.textScale, settings.updatedAt]);
   db.saveToFile();
   return settings;
 }

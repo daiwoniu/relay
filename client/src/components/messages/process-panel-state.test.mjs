@@ -58,3 +58,7 @@ test('流式 thought 过程默认折叠，终态过程可默认展开', async ()
   assert.match(source, /defaultExpandedNarrativeItemId = processTimeline && settled/);
   assert.match(source, /processContentDetail[^\n]*defaultExpanded=\{settled\}/);
 });
+
+test('手动查看详情的流式气泡移交历史消息时保持展开', () => {
+  assert.equal(getInitialProcessPanelCollapsed(true, true, false, { panelSettled: false, reading: true }), false);
+});

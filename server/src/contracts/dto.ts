@@ -751,7 +751,7 @@ export const NotificationPreferencesResponseDtoSchema = z.object({
 }).strict();
 
 export const ThemePreferenceSchema = z.enum(['light', 'dark', 'system']);
-export const ThemeColorStyleSchema = z.enum(['neutral', 'aurora']);
+export const ThemeColorStyleSchema = z.enum(['neutral', 'aurora', 'tide', 'pine', 'paper', 'sakura']);
 export const ThemeTextScaleSchema = z.enum(['compact', 'standard', 'large']);
 export const ThemeBackgroundKindSchema = z.enum(['none', 'preset', 'asset']);
 export const ThemeBackgroundFitSchema = z.enum(['cover', 'contain']);
@@ -783,6 +783,7 @@ export const AccountThemeSettingsDtoSchema = z.object({
   version: z.literal(2),
   basePreference: ThemePreferenceSchema,
   colorStyle: ThemeColorStyleSchema,
+  browserTitle: z.string().max(48).regex(/^[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]*$/u).optional(),
   textScale: ThemeTextScaleSchema,
   linkedProfiles: z.boolean(),
   desktop: ThemeProfileDtoSchema,

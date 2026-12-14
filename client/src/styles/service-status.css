@@ -1,7 +1,7 @@
 /* ===== 后端服务状态呼吸灯 ===== */
 @keyframes status-breathe {
-  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4); }
-  50% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(34, 197, 94, 0); }
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-status-success) 40%, transparent); }
+  50% { opacity: 0.6; box-shadow: 0 0 0 4px transparent; }
 }
 .status-dot-online {
   animation: status-breathe 2s ease-in-out infinite;
@@ -16,7 +16,7 @@
   border-radius: 0.75rem;
   background: var(--color-surface);
   padding: 0.875rem;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  box-shadow: var(--shadow-maintenance-card);
 }
 .engine-maintenance-scroll {
   overscroll-behavior: contain;
@@ -55,3 +55,58 @@
   outline: none;
   box-shadow: 0 0 0 2px var(--color-focus-ring);
 }
+.engine-picker {
+  position: relative;
+  display: flex;
+  gap: .375rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  padding: 2px;
+  scrollbar-width: thin;
+}
+.engine-picker-item {
+  flex: none;
+  display: grid;
+  align-content: center;
+  gap: .125rem;
+  border: 1px solid var(--color-border-light);
+  border-radius: .75rem;
+  padding: .5rem .65rem;
+  min-width: 7.5rem;
+  text-align: left;
+  scroll-snap-align: start;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+.engine-picker-item > span:first-child { color: var(--color-text); }
+.engine-picker-item:not(:disabled):hover { background: var(--color-surface-hover); }
+.engine-picker-item[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--color-primary) 56%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface));
+}
+.engine-picker-item[aria-pressed=true] > span:first-child { color: var(--color-primary); }
+@media (min-width: 1024px) {
+  .engine-picker { flex: 0 0 10rem; flex-direction: column; overflow: visible; }
+  .engine-picker-item { min-height: 5rem; }
+}
+.engine-maintenance-scroll details[open] > .engine-maintenance-summary::after { transform: rotate(180deg); }
+.engine-overview {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0,1fr));
+  border-radius: .875rem;
+  padding: .625rem 0;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-secondary);
+}
+.engine-overview button {
+  font-size: .6875rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  min-height: 44px;
+}
+.engine-overview button + button { border-left: 1px solid var(--color-border); }
+.engine-overview button:not(:disabled):hover { color: var(--color-primary); }
+.engine-overview strong { display: block; font-size: 1.125rem; font-weight: 600; color: var(--color-text); }
+.engine-overview button:not(:disabled) strong { color: var(--color-primary); }
+.engine-version-list > div { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.engine-version-list dd { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

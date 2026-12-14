@@ -22,12 +22,12 @@ export function parseLauncherHostRestartRequest(value) {
   return { channel: CHANNEL, type: 'restart_request', requestId: value.requestId, preparedBuildId: value.preparedBuildId };
 }
 
-export function spawnLauncherRunner({ root, args = [], spawnFn = spawn }) {
+export function spawnLauncherRunner({ root, args = [], env = process.env, spawnFn = spawn }) {
   return spawnFn(process.execPath, [path.join(root, 'scripts', 'start.mjs'), ...args], {
     cwd: root,
-    env: process.env,
+    env,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-    windowsHide: false,
+    windowsHide: env.RELAY_BACKGROUND_HOST === '1',
     shell: false,
   });
 }

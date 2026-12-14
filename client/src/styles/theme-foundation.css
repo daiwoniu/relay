@@ -13,6 +13,15 @@
   --color-text-tertiary: #9e9e9e;
   --color-user-bubble: #f3f3f3;
   --color-process-surface: #fafafa;
+  --color-process-input: #05647a;
+  --color-process-assistant: #4845b1;
+  --color-process-planning: #7833ab;
+  --color-process-reading: #086556;
+  --color-process-execution: #994106;
+  --color-process-generation: #a02564;
+  --color-process-collaboration: #2255a5;
+  --color-process-tooling: #075e93;
+  --shadow-maintenance-card: 0 1px 2px rgb(0 0 0 / 0.05);
   --color-sidebar-bg: #f9f9f9;
   --color-sidebar-hover: #ececec;
   --color-sidebar-active: #e3e3e3;
@@ -279,6 +288,15 @@
   --color-text-tertiary: #7d7d7d;
   --color-user-bubble: #2a2a2a;
   --color-process-surface: #222222;
+  --color-process-input: #63d7ed;
+  --color-process-assistant: #afb0ff;
+  --color-process-planning: #d0a1ff;
+  --color-process-reading: #59d8c4;
+  --color-process-execution: #ffad70;
+  --color-process-generation: #ff9dcc;
+  --color-process-collaboration: #8bbfff;
+  --color-process-tooling: #73caff;
+  --shadow-maintenance-card: 0 1px 2px rgb(0 0 0 / 0.24);
   --color-sidebar-bg: #202020;
   --color-sidebar-hover: #2b2b2b;
   --color-sidebar-active: #353535;
@@ -464,6 +482,262 @@
   --color-user-bubble: rgb(40 43 66 / var(--theme-content-opacity));
   --color-process-surface: rgb(34 38 58 / var(--theme-content-opacity));
   --color-overlay-surface: rgb(28 30 44 / var(--theme-overlay-opacity));
+}
+
+/* 新风格共享界面层级，预览色样复用同一组色值。 */
+/* 潮汐 */
+:root .theme-style-option__swatch--tide,
+:root[data-color-style='tide'] {
+  --color-primary: #075f92;
+  --style-page: 244 249 253;
+  --style-secondary: 230 241 250;
+  --style-tertiary: 214 234 248;
+  --style-surface: 252 254 255;
+  --color-surface-hover: #e6f2fb;
+  --color-border: #c4dbea;
+  --color-border-light: #dcebf4;
+  --style-bubble: 213 237 255;
+  --style-process: 234 245 252;
+  --color-sidebar-hover: #d9ebf9;
+  --color-sidebar-active: #bbdff7;
+  --color-text: #142e43;
+  --color-text-secondary: #405e75;
+  --color-text-tertiary: #506a7d;
+  --theme-on-primary: #ffffff;
+}
+
+:root[data-theme='dark'] .theme-style-option__swatch--tide,
+:root[data-theme='dark'][data-color-style='tide'] {
+  --color-primary: #88d7ff;
+  --style-page: 13 25 38;
+  --style-secondary: 16 34 51;
+  --style-tertiary: 26 49 69;
+  --style-surface: 19 38 57;
+  --color-surface-hover: #203e54;
+  --color-border: #304c61;
+  --color-border-light: #21394d;
+  --style-bubble: 22 62 88;
+  --style-process: 19 46 67;
+  --color-sidebar-hover: #1c394e;
+  --color-sidebar-active: #235573;
+  --color-text: #e1f3ff;
+  --color-text-secondary: #b3ccde;
+  --color-text-tertiary: #93b3c9;
+  --theme-on-primary: #0d1926;
+}
+
+/* 松间 */
+:root .theme-style-option__swatch--pine,
+:root[data-color-style='pine'] {
+  --color-primary: #176249;
+  --style-page: 245 249 245;
+  --style-secondary: 232 241 235;
+  --style-tertiary: 220 235 225;
+  --style-surface: 252 255 252;
+  --color-surface-hover: #e4f1e9;
+  --color-border: #c8dcd1;
+  --color-border-light: #deeae1;
+  --style-bubble: 217 238 224;
+  --style-process: 235 245 239;
+  --color-sidebar-hover: #daebe1;
+  --color-sidebar-active: #bde0cd;
+  --color-text: #1d332b;
+  --color-text-secondary: #405e52;
+  --color-text-tertiary: #526d60;
+  --theme-on-primary: #ffffff;
+}
+
+:root[data-theme='dark'] .theme-style-option__swatch--pine,
+:root[data-theme='dark'][data-color-style='pine'] {
+  --color-primary: #8cdab7;
+  --style-page: 16 29 25;
+  --style-secondary: 20 40 34;
+  --style-tertiary: 27 53 45;
+  --style-surface: 23 45 38;
+  --color-surface-hover: #254138;
+  --color-border: #365349;
+  --color-border-light: #254238;
+  --style-bubble: 30 66 53;
+  --style-process: 24 51 41;
+  --color-sidebar-hover: #203c32;
+  --color-sidebar-active: #2c5648;
+  --color-text: #e5f5eb;
+  --color-text-secondary: #b5d6c6;
+  --color-text-tertiary: #95b9a8;
+  --theme-on-primary: #101d19;
+}
+
+/* 书卷 */
+:root .theme-style-option__swatch--paper,
+:root[data-color-style='paper'] {
+  --color-primary: #8a481c;
+  --style-page: 252 248 239;
+  --style-secondary: 244 237 223;
+  --style-tertiary: 235 225 206;
+  --style-surface: 255 253 247;
+  --color-surface-hover: #f5ecdc;
+  --color-border: #ded1bb;
+  --color-border-light: #ece2d1;
+  --style-bubble: 244 227 201;
+  --style-process: 248 241 228;
+  --color-sidebar-hover: #eddfca;
+  --color-sidebar-active: #e6cfab;
+  --color-text: #3a2e20;
+  --color-text-secondary: #665641;
+  --color-text-tertiary: #76654f;
+  --theme-on-primary: #ffffff;
+}
+
+:root[data-theme='dark'] .theme-style-option__swatch--paper,
+:root[data-theme='dark'][data-color-style='paper'] {
+  --color-primary: #f1bd80;
+  --style-page: 33 28 23;
+  --style-secondary: 42 36 29;
+  --style-tertiary: 57 48 37;
+  --style-surface: 48 40 32;
+  --color-surface-hover: #433727;
+  --color-border: #564735;
+  --color-border-light: #403528;
+  --style-bubble: 73 54 35;
+  --style-process: 53 41 30;
+  --color-sidebar-hover: #3c3023;
+  --color-sidebar-active: #604529;
+  --color-text: #f8eddb;
+  --color-text-secondary: #d9c7af;
+  --color-text-tertiary: #bda98f;
+  --theme-on-primary: #211c17;
+}
+
+/* 暮樱 */
+:root .theme-style-option__swatch--sakura,
+:root[data-color-style='sakura'] {
+  --color-primary: #913968;
+  --style-page: 252 246 250;
+  --style-secondary: 247 234 242;
+  --style-tertiary: 239 222 234;
+  --style-surface: 255 251 254;
+  --color-surface-hover: #f9eaf4;
+  --color-border: #e5cddd;
+  --color-border-light: #f0dfeb;
+  --style-bubble: 247 223 238;
+  --style-process: 249 238 246;
+  --color-sidebar-hover: #f1ddec;
+  --color-sidebar-active: #eac6dd;
+  --color-text: #3b2335;
+  --color-text-secondary: #694861;
+  --color-text-tertiary: #795a70;
+  --theme-on-primary: #ffffff;
+}
+
+:root[data-theme='dark'] .theme-style-option__swatch--sakura,
+:root[data-theme='dark'][data-color-style='sakura'] {
+  --color-primary: #f6add6;
+  --style-page: 33 22 32;
+  --style-secondary: 46 30 44;
+  --style-tertiary: 64 41 60;
+  --style-surface: 50 33 51;
+  --color-surface-hover: #482e43;
+  --color-border: #5a3953;
+  --color-border-light: #422a40;
+  --style-bubble: 80 46 69;
+  --style-process: 57 36 56;
+  --color-sidebar-hover: #442a40;
+  --color-sidebar-active: #673956;
+  --color-text: #fbe9f6;
+  --color-text-secondary: #e0bed6;
+  --color-text-tertiary: #c89ebd;
+  --theme-on-primary: #211620;
+}
+
+:root .theme-style-option__swatch:is(.theme-style-option__swatch--tide, .theme-style-option__swatch--pine, .theme-style-option__swatch--paper, .theme-style-option__swatch--sakura),
+:root:is([data-color-style='tide'], [data-color-style='pine'], [data-color-style='paper'], [data-color-style='sakura']) {
+  --color-bg: rgb(var(--style-page));
+  --color-bg-secondary: rgb(var(--style-secondary));
+  --color-bg-tertiary: rgb(var(--style-tertiary));
+  --color-surface: rgb(var(--style-surface));
+  --color-user-bubble: rgb(var(--style-bubble));
+  --color-process-surface: rgb(var(--style-process));
+  --color-sidebar-bg: var(--color-bg-secondary);
+  --color-brand-mark: var(--color-primary);
+  --color-status-processing: var(--color-primary);
+  --color-focus-ring: var(--color-primary);
+  --color-resize-hover: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  --color-link: var(--color-primary);
+  --color-link-hover: var(--color-text);
+  --theme-backdrop-base: var(--color-bg);
+}
+
+:root:is([data-color-style='tide'], [data-color-style='pine'], [data-color-style='paper'], [data-color-style='sakura'])[data-advanced-theme='true'] {
+  --theme-backdrop-base: rgb(var(--style-page));
+  --theme-control-surface: rgb(var(--style-secondary) / var(--theme-control-opacity));
+  --color-bg: rgb(var(--style-page) / var(--theme-panel-opacity));
+  --color-bg-secondary: rgb(var(--style-secondary) / var(--theme-content-opacity));
+  --color-bg-tertiary: rgb(var(--style-tertiary) / var(--theme-content-opacity));
+  --color-surface: rgb(var(--style-surface) / var(--theme-content-opacity));
+  --color-sidebar-bg: rgb(var(--style-secondary) / var(--theme-panel-opacity));
+  --color-user-bubble: rgb(var(--style-bubble) / var(--theme-content-opacity));
+  --color-process-surface: rgb(var(--style-process) / var(--theme-content-opacity));
+  --color-overlay-surface: rgb(var(--style-surface) / var(--theme-overlay-opacity));
+}
+
+/* 仅在现有表面叠加轻量装饰，不改面板尺寸、状态色或代码配色。 */
+:root {
+  --skin-sidebar: none;
+  --skin-selection: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 10%, transparent);
+  --skin-bubble-border: color-mix(in srgb, var(--color-text) 7%, var(--color-border));
+  --skin-bubble-shadow: 0 1px 2px color-mix(in srgb, var(--color-text) 4%, transparent);
+  --skin-accent-soft: color-mix(in srgb, var(--color-primary) 12%, transparent);
+  --skin-accent-line: color-mix(in srgb, var(--color-primary) 36%, transparent);
+}
+
+:root[data-color-style='aurora'] {
+  --skin-sidebar: radial-gradient(ellipse 100% 46% at 0 0, var(--skin-accent-soft), transparent),
+    radial-gradient(ellipse 100% 50% at 100% 100%, color-mix(in srgb, var(--color-process-input) 9%, transparent), transparent);
+  --skin-selection: inset 0 0 0 1px var(--skin-accent-line), 0 3px 12px var(--skin-accent-soft);
+  --skin-bubble-border: color-mix(in srgb, var(--color-primary) 18%, var(--color-border-light));
+  --skin-bubble-shadow: 0 4px 14px color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+:root[data-color-style='tide'] {
+  --skin-sidebar: linear-gradient(180deg, var(--skin-accent-soft), transparent 28%);
+  --skin-selection: inset 3px 0 var(--color-primary);
+  --theme-session-marker-width: 3px;
+  --theme-session-selection: none;
+  --skin-bubble-border: color-mix(in srgb, var(--color-primary) 15%, var(--color-border));
+  --skin-bubble-shadow: inset 0 -1px var(--skin-accent-soft);
+}
+
+:root[data-color-style='pine'] {
+  --skin-sidebar: linear-gradient(15deg, var(--skin-accent-soft), transparent 42%);
+  --skin-selection: inset 0 0 0 1px var(--skin-accent-line);
+  --skin-bubble-border: color-mix(in srgb, var(--color-primary) 9%, var(--color-border));
+  --skin-bubble-shadow: none;
+}
+
+:root[data-color-style='paper'] {
+  --skin-sidebar: linear-gradient(to left, color-mix(in srgb, var(--color-primary) 6%, transparent), transparent 12px);
+  --skin-selection: inset 0 -2px var(--skin-accent-line);
+  --skin-bubble-border: var(--color-border);
+  --skin-bubble-shadow: 0 2px 0 var(--color-bg-tertiary), 0 3px 0 var(--color-border);
+}
+
+:root[data-color-style='sakura'] {
+  --skin-sidebar: radial-gradient(ellipse 120% 65% at 100% 15%, var(--skin-accent-soft), transparent);
+  --skin-selection: inset 0 0 0 1px var(--skin-accent-soft), 0 2px 8px var(--skin-accent-soft);
+  --skin-bubble-border: color-mix(in srgb, var(--color-primary) 10%, var(--color-border-light));
+  --skin-bubble-shadow: 0 3px 9px var(--skin-accent-soft);
+}
+
+/* 自定义背景保留用户设置的透明度，聚焦状态由各控件自己绘制。 */
+:root:not([data-theme-background='true']) .theme-workspace-sidebar {
+  background-image: var(--skin-sidebar);
+}
+.theme-workspace-sidebar .theme-sidebar-section { background-color: transparent; }
+.sidebar-session-row--active:not(:focus-within) {
+  box-shadow: var(--theme-session-selection, var(--skin-selection));
+}
+:where(.settings-navigation__item.is-active, .theme-style-option.is-selected):not(:focus-within) {
+  box-shadow: var(--skin-selection);
 }
 
 .theme-backdrop {

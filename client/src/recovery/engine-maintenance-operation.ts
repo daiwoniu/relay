@@ -35,6 +35,15 @@ export function forgetEngineMaintenanceOperation(storage: MaintenanceStorage | u
   try { storage.removeItem(maintenanceStorageKey(userId, engineId)); } catch {}
 }
 
+export function clearExpiredOperation(error: unknown, storage: MaintenanceStorage | undefined,
+  userId: string, operation: RememberedMaintenanceOperation): boolean {
+  if (!(error instanceof ApiError) || error.status !== 404) return false;
+  if (readRememberedEngineMaintenanceOperation(storage, userId, operation.engineId)?.operationId === operation.operationId) {
+    forgetEngineMaintenanceOperation(storage, userId, operation.engineId);
+  }
+  return true;
+}
+
 export async function recoverRememberedEngineMaintenanceOperation(options: {
   storage: MaintenanceStorage | undefined;
   userId: string;
@@ -48,6 +57,7 @@ export async function recoverRememberedEngineMaintenanceOperation(options: {
     const operation = await options.probe(remembered.operationId, options.signal);
     if (operation.engineId === remembered.engineId && operation.action === remembered.action) return operation;
   } catch (error) {
+    if (options.signal?.aborted) return null;
     if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 404) throw error;
   }
   forgetEngineMaintenanceOperation(options.storage, options.userId, options.engineId);
@@ -66,8 +76,9 @@ export async function pollEngineMaintenanceOperation(options: {
 }): Promise<EngineMaintenanceOperationDto | null> {
   const now = options.now ?? Date.now;
   const wait = options.wait ?? ((milliseconds) => new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds)));
-  const intervalMs = options.intervalMs ?? 750;
-  const deadline = now() + (options.timeoutMs ?? 180_000);
+  // 服务端在五分钟后才会返回停滞标记，长操作降低轮询频率并留出处理时间。
+  const startedAt = now();
+  const deadline = startedAt + (options.timeoutMs ?? 360_000);
   while (now() < deadline) {
     options.signal?.throwIfAborted();
     try {
@@ -81,6 +92,7 @@ export async function pollEngineMaintenanceOperation(options: {
     }
     const remaining = deadline - now();
     if (remaining <= 0) break;
+    const intervalMs = options.intervalMs ?? (now() - startedAt >= 30_000 ? 3000 : 750);
     await wait(Math.min(intervalMs, remaining));
   }
   return null;

@@ -243,6 +243,7 @@ export class RuntimeStorage {
           if (!committed || captured.payload.type !== 'turn_start' || committed.factType !== 'turn_started') throw new RuntimeStorageError();
           return this.persist(runtimeOperationId('started', committed.id), 'turn.projectStarted', {
             sessionId:this.principal.sessionId,factId:committed.id,externalTurnId:captured.payload.turnId,
+            ...(captured.payload.retryOfTurnId ? {retryOfTurnId:captured.payload.retryOfTurnId} : {}),
           },guard);
         },
         persistUsage: (input,sessionUsage,consumption) => this.usage(input, guard,sessionUsage,consumption), persistHostContext: (input) => this.hostContext(input, guard),

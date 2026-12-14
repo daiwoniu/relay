@@ -26,6 +26,6 @@ test('系统通知不可用时仍更新标题', () => {
   const decision = getApprovalAttentionDecision({ ...base, pageVisible: false, systemSupported: false, systemPermission: 'unsupported' });
   assert.equal(decision.sendSystemNotification, false);
   assert.equal(decision.updateTitle, true);
-  assert.equal(getApprovalPageTitle(2, '原标题'), '[待处理 2] Relay');
+  assert.equal(getApprovalPageTitle(2, '原标题'), '[待处理 2] 原标题');
   assert.equal(getApprovalPageTitle(0, '原标题'), '原标题');
 });

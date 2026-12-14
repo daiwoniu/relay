@@ -71,11 +71,6 @@ export default function AiUsagePage() {
   const gridRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const previous = document.title;
-    document.title = 'AI 用量 · Relay';
-    return () => { document.title = previous; };
-  }, []);
-  useEffect(() => {
     const controller = new AbortController();
     requestJson<AiUsageReport>(`/api/admin/ai-usage?days=${range}`, { signal: controller.signal, cache: 'no-store' }).then(
       report => { if (!controller.signal.aborted) setResult({ range, report }); },

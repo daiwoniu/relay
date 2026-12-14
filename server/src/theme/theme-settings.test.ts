@@ -3,10 +3,26 @@ import test from 'node:test';
 import {
   createDefaultThemeSettings,
   parseThemeSettings,
+  prepareThemeSave,
+  ThemeRevisionConflict,
   projectThemeSettingsV1,
   readStoredThemeSettings,
   themeSettingsReferencesAsset,
 } from './theme-settings.js';
+
+test('同毫秒保存仍递增版本，时钟回拨和旧版本不会覆盖新设置', () => {
+  const initial = createDefaultThemeSettings(10);
+  const next = prepareThemeSave(initial, initial, 10);
+  assert.equal(next.updatedAt, 11);
+  assert.equal(prepareThemeSave(next, next, 5).updatedAt, 12);
+  assert.throws(() => prepareThemeSave(initial, next, 20), ThemeRevisionConflict);
+});
+
+test('浏览器标题只允许有界单行文字', () => {
+  for (const browserTitle of ['a'.repeat(49), 'A\nB', 'A\u202eB', 12]) {
+    assert.throws(() => parseThemeSettings({ ...createDefaultThemeSettings(), browserTitle }));
+  }
+});
 
 test('高级主题默认使用系统配色并同步桌面与移动配置', () => {
   const settings = createDefaultThemeSettings();

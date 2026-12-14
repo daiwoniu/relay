@@ -1,7 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { publishThemeSettingsUpdate, subscribeThemeSettingsUpdates } from './theme-sync.ts';
+import { notifyThemeConnected, publishThemeSettingsUpdate, subscribeThemeSettingsUpdates, watchThemeRefresh } from './theme-sync.ts';
 import { createDefaultThemeSettings } from './theme-model.ts';
+
+test('连接恢复、前台激活与联网合并刷新，离开账号后停止', () => {
+  const win = new EventTarget(), doc = new EventTarget();
+  let timer, interval, calls = 0;
+  win.setTimeout = fn => { timer = fn; return 1; };
+  win.clearTimeout = () => { timer = undefined; };
+  win.setInterval = (fn, ms) => { assert.equal(ms, 60000); interval = fn; return 2; };
+  win.clearInterval = () => { interval = undefined; };
+  const flush = () => { const current = timer; timer = undefined; current?.(); };
+  const stop = watchThemeRefresh(() => calls++, false, win, doc);
+  assert.equal(interval, undefined);
+  notifyThemeConnected();
+  win.dispatchEvent(new Event('online'));
+  win.dispatchEvent(new Event('focus'));
+  flush();
+  assert.equal(calls, 1);
+  doc.hidden = true;
+  notifyThemeConnected();
+  flush();
+  assert.equal(calls, 1);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  flush();
+  assert.equal(calls, 2);
+  win.dispatchEvent(new Event('pageshow'));
+  stop();
+  notifyThemeConnected();
+  flush();
+  assert.equal(calls, 2);
+  const leave = watchThemeRefresh(() => calls++, true, win, doc);
+  flush();
+  interval();
+  flush();
+  assert.equal(calls, 4);
+  doc.hidden = true;
+  interval();
+  flush();
+  assert.equal(calls, 4);
+  leave();
+  assert.equal(interval, undefined);
+});
 
 test('主题广播通过独立订阅器传递且支持取消订阅', () => {
   const received = [];

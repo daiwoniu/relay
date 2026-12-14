@@ -31,8 +31,12 @@ test('时间元数据经展示白名单与文件压缩后仍可读回，非法�
   assert.equal(invalid!.details.firstObservedAt, undefined); assert.equal(invalid!.details.completedObservedAt, undefined);
 });
 
-test('未启用过程流的引擎和非法观察时间不添加时间字段', () => {
+test('五引擎记录真实观察时间，忽略非法时间', () => {
   const item = { id: 'x', type: 'plan', status: 'completed' };
-  assert.equal(recordProcessTiming({ engine: 'codebuddy', turnItems: [] }, item, 100, 'instant'), item);
+  for (const engine of ['codex','doubao','codebuddy','opencode','zcode'] as const) {
+    const observed = recordProcessTiming({ engine, turnItems: [] }, item, 100, 'instant');
+    assert.equal((observed.details as any).firstObservedAt, 100);
+    assert.equal((observed.details as any).startedObservedAt, undefined);
+  }
   assert.equal(recordProcessTiming({ engine: 'codex', turnItems: [] }, item, NaN, 'instant'), item);
 });

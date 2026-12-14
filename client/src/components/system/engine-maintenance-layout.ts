@@ -1,5 +1,5 @@
-import type { EngineId, EngineMaintenanceStatusDto } from '../../generated/relay-contracts.ts';
-import { formatEngineMaintenanceVersion, getEngineMaintenancePresentation } from './engine-maintenance-presentation.ts';
+import type { EngineConcurrencyDto, EngineId, EngineMaintenanceStatusDto } from '../../generated/relay-contracts.ts';
+import { formatEngineMaintenanceVersion, needsVersionRestart, getEngineMaintenancePresentation } from './engine-maintenance-presentation.ts';
 
 export interface EngineMaintenanceSummary {
   label: string;
@@ -12,7 +12,9 @@ export interface EngineMaintenanceSummary {
 
 export function getEngineSummary(engine: EngineMaintenanceStatusDto): EngineMaintenanceSummary {
   const presentation = getEngineMaintenancePresentation(engine);
-  const versionLabel = engine.updateAvailable && engine.latestVersion
+  const versionLabel = engine.availabilityStage === 'not_installed' ? '未安装'
+    : !engine.installedVersion ? '版本未知'
+    : engine.updateAvailable && engine.latestVersion
     ? `${formatEngineMaintenanceVersion(engine.installedVersion)} → ${formatEngineMaintenanceVersion(engine.latestVersion)}`
     : `当前 ${formatEngineMaintenanceVersion(engine.installedVersion)}`;
   const activity = [
@@ -35,4 +37,24 @@ export function selectEngineId(
 ): EngineId | null {
   if (requested && engines.some((engine) => engine.engineId === requested)) return requested;
   return engines[0]?.engineId ?? null;
+}
+
+export function getEngineMetrics(
+  engines: readonly EngineMaintenanceStatusDto[],
+  capacity: readonly Pick<EngineConcurrencyDto, 'engineId' | 'activeTurns' | 'queuedTurns'>[],
+) {
+  const resources = capacity.filter(item => engines.some(engine => engine.engineId === item.engineId));
+  const available = engines.filter(engine => getEngineMaintenancePresentation(engine).statusTone === 'success');
+  const attention = engines.filter(engine => !available.includes(engine) || needsVersionRestart(engine));
+  const updates = engines.filter(engine => engine.updateAvailable);
+  return [
+    { label: '可用', value: `${available.length}/${engines.length}`, targets: available },
+    ...(['activeTurns', 'queuedTurns'] as const).map(field => ({
+      label: field === 'activeTurns' ? '执行中' : '排队中',
+      value: resources.length ? resources.reduce((total, item) => total + item[field], 0) : '—',
+      targets: engines.filter(engine => resources.some(item => item.engineId === engine.engineId && item[field] > 0)),
+    })),
+    { label: '可更新', value: updates.length, targets: updates },
+    { label: '需处理', value: attention.length, targets: attention },
+  ];
 }

@@ -18,6 +18,7 @@ const marker=(id='external',count=0,version=RELAY_HOST_CONTEXT_VERSION)=>JSON.st
 
 test('Native send scopes only trust markers matching version, session and compaction count',()=>{
   assert.equal(harness(marker()).proxy.capture!().delivered,true);
+  assert.equal(harness(marker('external',0,4)).proxy.capture!().delivered,false);
   for(const metadata of [null,'broken','[]',marker('other'),marker('external',1),marker('external',0,1),marker('external',0,2),marker('external',0,3),marker('external',0,99)])
     assert.equal(harness(metadata).proxy.capture!().delivered,false);
 });

@@ -1368,7 +1368,7 @@ export class NativeStore {
           value = appendEngineTurnFactInDatabase(nativeQueries(this.db), fact);
         } else if (request.command.name === 'turn.projectStarted' && request.principal.kind === 'runtime') {
           const actor = request.principal, input = request.command.input;
-          const row = this.get(`SELECT s.status,s.active_turn_id,s.active_turn_started_at,l.state,l.resource_key,f.observed_at
+          const row = this.get(`SELECT s.engine,s.status,s.active_turn_id,s.active_turn_started_at,l.state,l.resource_key,f.observed_at
             FROM sessions s JOIN projects p ON p.id=s.project_id
             JOIN engine_resource_leases l ON l.session_id=s.id AND l.attempt_id=s.active_attempt_id
             JOIN engine_turn_facts f ON f.id=? AND f.session_id=s.id AND f.attempt_id=s.active_attempt_id
@@ -1376,8 +1376,18 @@ export class NativeStore {
             WHERE s.id=? AND s.deleted_at IS NULL AND p.deleted_at IS NULL AND s.engine=l.engine_id
               AND f.fact_type='turn_started' AND f.source IN ('realtime','request_response') AND f.external_turn_id=?
               AND l.state IN ('claimed','running')`, [input.factId,actor.connectionId,input.sessionId,input.externalTurnId]);
-          if (!row || !['pending','processing','awaiting_action','stopping','recovering'].includes(row.status)
-            || row.active_turn_id !== null && row.active_turn_id !== input.externalTurnId) deny('CONFLICT');
+          if (!row || !['pending','processing','awaiting_action','stopping','recovering'].includes(row.status)) deny('CONFLICT');
+          if (input.retryOfTurnId !== undefined) {
+            // Compare and swap within this lease. Each replacement needs its own recorded retry.
+            if (row.engine !== 'codex' || row.state !== 'running' || row.active_turn_id !== input.retryOfTurnId
+              || input.retryOfTurnId === input.externalTurnId || !this.get(`SELECT 1 WHERE
+                (SELECT count(*) FROM engine_capacity_events
+                  WHERE resource_key=? AND attempt_id=? AND event_type='completion_retry') >=
+                (SELECT count(*) FROM engine_turn_facts
+                  WHERE session_id=? AND attempt_id=? AND connection_id=? AND fact_type='turn_started'
+                    AND source IN ('realtime','request_response') AND external_turn_id<>?)`,
+                [row.resource_key,actor.attemptId,input.sessionId,actor.attemptId,actor.connectionId,input.externalTurnId])) deny('CONFLICT');
+          } else if (row.active_turn_id !== null && row.active_turn_id !== input.externalTurnId) deny('CONFLICT');
           const bridge = nativeQueries(this.db), now = Date.now();
           markLeaseRunningInDatabase(bridge,actor.attemptId,now);
           if (row.state !== 'running') {

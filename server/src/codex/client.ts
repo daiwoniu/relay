@@ -4,6 +4,7 @@ import type { EngineTurnOptions } from '../engine/adapter.js';
 import { JsonRpcCore } from '../engine/json-rpc/core.js';
 import { WebSocketJsonRpcTransport, WebSocketTransportParseError } from '../engine/transports/websocket.js';
 import { parseRelayFileChangeReport, RELAY_FILE_CHANGE_REPORT_TOOL } from '../messages/file-change-report.js';
+import { HOST_ACTION } from '../engine/tool-bridge.js';
 import { loadRecoveryTurn, resolveRecoveryTurn, type RecoveryTurnStatus } from './turn-recovery.js';
 import { resolveCodexEndpoint } from './endpoint.js';
 import { steerCodexTurn } from './client-steer.js';
@@ -180,6 +181,7 @@ interface CodexSession extends AgentMessageState {
   turnStartRetryPending: boolean;
   completionOverloadRetryPending: boolean;
   completionOverloadRetryCount: number;
+  retryOfTurnId?: string;
   turnInputContent: string | null;
   turnInputOptions: EngineTurnOptions | null;
   turnHasExecutionTrace: boolean;
@@ -700,7 +702,11 @@ export function createCodexConnection(
       }
       startTurn(session, content, options);
     },
-    steer: (input) => steerCodexTurn(session, input),
+    steer: (input) => {
+      // Even a timed-out steer may have been accepted. Never replay only the original input.
+      if (session.currentTurnId === input.expectedTurnId) session.turnHasExecutionTrace = true;
+      return steerCodexTurn(session, input);
+    },
     interrupt: () => interruptTurn(session),
     respondToServerRequest: (requestId, result) => {
       if (transport.state !== 'open') throw new Error('Codex 连接不可用');
@@ -724,6 +730,7 @@ function resetTurnState(
   session.desktopBrowser.abort();
   session.currentItemId = null;
   session.turnStartedEmitted = false;
+  session.retryOfTurnId = undefined;
   session.turnReadyPromise = null;
   session.resolveTurnReady = null;
   session.rejectTurnReady = null;
@@ -755,7 +762,9 @@ function markTurnStarted(session: CodexSession, turnId: string): void {
   session.rejectTurnReady = null;
   if (session.turnStartedEmitted) return;
   session.turnStartedEmitted = true;
-  session.frontendCallback({ type: 'turn_start', turnId });
+  session.frontendCallback({ type: 'turn_start', turnId,
+    ...(session.retryOfTurnId ? { retryOfTurnId: session.retryOfTurnId } : {}),
+  });
 }
 
 async function sendTurnStartWithRetry(
@@ -836,6 +845,7 @@ function scheduleCompletionOverloadRetry(
   const turnOptions = session.turnInputOptions;
   if (
     failure.code !== 'CODEX_SERVER_OVERLOADED'
+    || !turnId || turnId !== session.currentTurnId
     || session.turnHasExecutionTrace
     || !content
     || retryIndex >= TURN_COMPLETION_OVERLOAD_BACKOFF_MS.length
@@ -858,7 +868,7 @@ function scheduleCompletionOverloadRetry(
   void session.retrySleep(delayMs).then(() => {
     if (session.turnStartGeneration !== generation || !session.completionOverloadRetryPending) return;
     session.completionOverloadRetryPending = false;
-    startTurnAttempt(session, content, turnOptions ?? undefined, true);
+    startTurnAttempt(session, content, turnOptions ?? undefined, turnId);
   }).catch((error) => {
     if (session.turnStartGeneration !== generation) return;
     logCodexRuntimeFailure(`完成阶段重试等待失败：${error instanceof Error ? error.message : String(error)}`, error);
@@ -873,9 +883,10 @@ function startTurnAttempt(
   session: CodexSession,
   content: string,
   options: EngineTurnOptions | undefined,
-  preserveCompletionRetry: boolean,
+  retryOfTurnId?: string,
 ): void {
-  resetTurnState(session, { preserveCompletionRetry });
+  resetTurnState(session, { preserveCompletionRetry: !!retryOfTurnId });
+  session.retryOfTurnId = retryOfTurnId;
   session.turnInputContent = content;
   session.turnInputOptions = options ?? null;
   const turnStartGeneration = session.turnStartGeneration;
@@ -925,7 +936,7 @@ function startTurn(session: CodexSession, content: string, options?: EngineTurnO
   session.completionOverloadRetryCount = 0;
   session.turnInputContent = content;
   session.turnInputOptions = options ?? null;
-  startTurnAttempt(session, content, options, false);
+  startTurnAttempt(session, content, options);
 }
 
 async function interruptTurn(session: CodexSession): Promise<void> {
@@ -1008,6 +1019,21 @@ function handleDesktopToolRequest(session: CodexSession, id: string | number, pa
   withCurrentDesktopTurn(session, params, () => sendServerRequestResult(session, id, {
     contentItems: [{ type: 'inputText', text: '当前会话无权使用宿主桌面工具。' }], success: false,
   }), (isCurrentTurn, scope) => {
+    if (params.tool === HOST_ACTION) {
+      const reject = () => {
+        if (isCurrentTurn()) sendServerRequestResult(session, id, {
+          success: false, contentItems: [{ type: 'inputText', text: '未获本轮授权或操作已取消。' }],
+        });
+      };
+      if (!scope.execute) return reject();
+      void scope.execute(params.arguments).then(({text,jpeg}) => {
+        if (isCurrentTurn()) sendServerRequestResult(session, id, { success: true, contentItems: [
+          { type: 'inputText', text },
+          ...(jpeg ? [{ type: 'inputImage', imageUrl: 'data:image/jpeg;base64,' + jpeg }] : []),
+        ] });
+      }, reject).catch(() => {});
+      return;
+    }
     const finish = (result: { status: string }) => {
       if (isCurrentTurn()) sendServerRequestResult(session, id, {
         contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success: result.status === 'read' || result.status === 'confirmed',
@@ -1034,7 +1060,7 @@ function handleServerRequest(
     return;
   }
   if (method === 'item/tool/call') {
-    if (params.namespace == null && (params.tool === DESKTOP_BROWSER_TOOL || params.tool === DESKTOP_ACTION_TOOL)) {
+    if (params.namespace == null && (params.tool === HOST_ACTION || params.tool === DESKTOP_BROWSER_TOOL || params.tool === DESKTOP_ACTION_TOOL)) {
       handleDesktopToolRequest(session, id, params);
       return;
     }
@@ -1156,7 +1182,8 @@ function handleNotification(session: CodexSession, notification: { method: strin
       }
       const turnId = extractTurnId(params) || session.currentTurnId;
       // Cancel intent is not a stopped fact: a natural completion/failure can win the RPC race.
-      if (turnId && session.interruptedTurnIds.delete(turnId) && params.turn?.status === 'interrupted') {
+      const stopRequested = turnId && session.interruptedTurnIds.delete(turnId);
+      if (stopRequested && params.turn?.status === 'interrupted') {
         resetTurnState(session);
         break;
       }
@@ -1164,7 +1191,7 @@ function handleNotification(session: CodexSession, notification: { method: strin
       const usage = params.usage || params.tokenUsage || params.token_usage || null;
       const completedContent = buildCompletedMessageContent(session);
       const turnFailure = extractTurnFailure(params);
-      if (turnFailure && scheduleCompletionOverloadRetry(session, turnId || '', turnFailure)) break;
+      if (!stopRequested && turnFailure && scheduleCompletionOverloadRetry(session, turnId || '', turnFailure)) break;
       session.frontendCallback({ type: 'turn_complete', turnId: turnId || '' });
       if (turnFailure) {
         session.frontendCallback({ type: 'error', ...turnFailure });

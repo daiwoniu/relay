@@ -9,6 +9,49 @@ import type { EngineEvent } from '../engine/adapter.js';
 import { extractReportedFileChanges } from '../messages/file-change-report.js';
 import { buildInteractionResponse, createInteractionItem, getPendingApprovalResolution } from '../ws/frontend-interactions.js';
 
+test('切换模型期间停止，下一轮恢复默认模型后才发送', async () => {
+  let publish!: (message: unknown) => void;
+  let acknowledge!: () => void;
+  let actual = 'default';
+  const used: string[] = [];
+  const transport = {
+    state: 'open', onOpen: () => () => {}, onClose: () => () => {}, onError: () => () => {},
+    onMessage(callback: typeof publish) { publish = callback; return () => {}; },
+    close() {},
+    send(message: Record<string, any>) {
+      const reply = (result: unknown) => publish({ id: message.id, result });
+      queueMicrotask(() => {
+        if (message.method === 'initialize') reply({ protocolVersion: 1 });
+        if (message.method === 'session/new') reply({ sessionId: 'native', configOptions: [
+          { id: 'model', category: 'model', currentValue: actual, options: [{ value: 'chosen' }, { value: 'default' }] },
+        ] });
+        if (message.method === 'session/set_config_option') {
+          actual = message.params.value;
+          acknowledge = () => reply({ configOptions: [{ id: 'model', currentValue: actual }] });
+          if (actual === 'default') acknowledge();
+        }
+        if (message.method === 'session/prompt') { used.push(actual); reply({ stopReason: 'end_turn' }); }
+      });
+    },
+  };
+  const manager = { getOrCreate: () => transport, touch() {}, setBusy() {}, async release() {} } as unknown as OpenCodeProcessManager;
+  const adapter = new OpenCodeAdapter({ acpEngine: 'doubao', manager, getAvailability: () => ({ available: true, code: 'DOUBAO_READY' }) });
+  const connection = new EngineRegistry([adapter]).connect('doubao', {
+    sessionId: 'relay-session', cwd: process.cwd(), externalSessionId: null,
+    onSessionReady: async () => {}, onEvent() {}, onClosed() {},
+  });
+  try {
+    connection.send('first', { preferences: { modelId: 'chosen', reasoningEffort: null } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const stopped = connection.cancel();
+    acknowledge();
+    await stopped;
+    connection.send('second', { preferences: { modelId: 'default', reasoningEffort: null } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(used, ['default']);
+  } finally { await connection.close(); }
+});
+
 test('豆包授权只把普通拒绝映射为拒绝，不按选项顺序选中拒绝并停止', () => {
   const { interactions } = new OpenCodeAdapter({ acpEngine: 'doubao' });
   const stop = { kind: 'reject_once', optionId: 'reject_and_stop', name: 'Reject and stop' };
@@ -64,7 +107,7 @@ test('豆包经 Relay 引擎注册表创建和续接会话，并经 ACP 流式�
         if (message.method === 'session/load') publish({ id: message.id, result: {} });
         if (message.method === 'session/set_config_option') {
           assert.deepEqual(message.params, { sessionId: 'doubao-native', configId: 'model', value: 'chosen' });
-          publish({ id: message.id, result: {} });
+          publish({ id: message.id, result: { configOptions: [{ id: 'model', currentValue: 'actual' }] } });
         }
         if (message.method === 'session/prompt') {
           const update = (value: unknown) => publish({
@@ -156,6 +199,10 @@ test('豆包经 Relay 引擎注册表创建和续接会话，并经 ACP 流式�
       connection.send('测试 ACP', externalSessionId ? undefined : { preferences: { modelId: 'chosen', reasoningEffort: null } });
       assert.equal((await reply)[0].content, '豆包回复');
       const turn = streamed.slice(turnStart);
+      if (!externalSessionId) {
+        const models = turn.flatMap(event => event.type === 'model_info' ? [event.model] : []);
+        assert.equal(models.at(-1), 'actual');
+      }
       assert.deepEqual(turn.flatMap(event => event.type === 'delta' && event.phase === 'final_answer' ? [event.content] : []), ['豆包回复']);
       assert.deepEqual(turn.flatMap(event => event.type === 'item_complete' ? extractReportedFileChanges(event.item) : []),
         [{ path: 'render.mp4', changeType: 'added' }]);

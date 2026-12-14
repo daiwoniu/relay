@@ -2,10 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useLocation } from 'react-router-dom';
 import type { AccountThemeSettingsDto, ThemePreference } from '../generated/relay-contracts';
 import { useAuth } from '../auth/AuthContext';
+import { ApiError } from '../api/client';
 import { getThemeSettings, saveThemeSettings as saveThemeSettingsRequest } from '../api/theme-settings';
 import { createDefaultThemeSettings, getThemeDevice, getThemeProfile, nextThemePreference, readCachedThemeSettings, resolveEffectiveTheme, writeCachedThemeSettings, type EffectiveTheme, type ThemeDevice } from './theme-model';
 import { applyThemeRuntime } from './theme-runtime';
-import { subscribeThemeSettingsUpdates } from './theme-sync';
+import { subscribeThemeSettingsUpdates, watchThemeRefresh } from './theme-sync';
 import { readThemeBootstrap, writeThemeBootstrap } from './theme-bootstrap';
 import { resolveThemeScope, type ThemeScope } from './theme-scope';
 
@@ -48,6 +49,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const userId = user?.id ?? null;
   const scope = resolveThemeScope(location.pathname, status);
   const loadRequestRef = useRef(0);
+  const latestRevision = useRef(0);
   const [localPreference, setLocalPreference] = useState(getLocalPreference);
   const [settings, setSettings] = useState(createInitialThemeSettings);
   const [previewSettings, setPreviewSettings] = useState<AccountThemeSettingsDto | null>(null);
@@ -88,12 +90,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       return;
     }
     const cached = readCachedThemeSettings(userId);
+    latestRevision.current = 0;
     setSettings(cached ?? createDefaultThemeSettings(getLocalPreference()));
     const controller = new AbortController();
     setLoading(true);
     getThemeSettings(controller.signal)
       .then(({ settings: remote }) => {
-        if (requestId !== loadRequestRef.current) return;
+        if (requestId !== loadRequestRef.current || remote.updatedAt < latestRevision.current) return;
+        latestRevision.current = remote.updatedAt;
         setSettings(remote);
         writeCachedThemeSettings(userId, remote);
         writeThemeBootstrap(remote);
@@ -120,28 +124,67 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const cycleTheme = useCallback(() => setPreference(nextThemePreference(appliedSettings.basePreference)), [appliedSettings.basePreference, setPreference]);
   const applyRemoteSettings = useCallback((remote: AccountThemeSettingsDto) => {
-    if (!userId || scope !== 'workspace') return;
+    if (!userId || scope !== 'workspace' || remote.updatedAt < latestRevision.current) return;
+    latestRevision.current = remote.updatedAt;
     setSettings(remote);
     setPreviewSettings(null);
     setError('');
     writeCachedThemeSettings(userId, remote);
     writeThemeBootstrap(remote);
   }, [scope, userId]);
-  useEffect(() => subscribeThemeSettingsUpdates(applyRemoteSettings), [applyRemoteSettings]);
+  useLayoutEffect(() => {
+    if (status !== 'authenticated' || scope !== 'workspace' || !userId) return;
+    return subscribeThemeSettingsUpdates(applyRemoteSettings);
+  }, [applyRemoteSettings, scope, status, userId]);
+
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    if (!userId || scope !== 'workspace' || status !== 'authenticated') return;
+    const requestId = loadRequestRef.current;
+    const { settings: remote } = await getThemeSettings(signal);
+    if (signal?.aborted || requestId !== loadRequestRef.current || remote.updatedAt <= latestRevision.current) return;
+    applyRemoteSettings(remote);
+  }, [applyRemoteSettings, scope, status, userId]);
+
+  useEffect(() => {
+    if (status !== 'authenticated' || scope !== 'workspace' || !userId) return;
+    const controller = new AbortController();
+    let running = false, queued = false;
+    const sync = () => {
+      if (running) { queued = true; return; }
+      running = true;
+      void refresh(controller.signal).catch(() => {
+        // 临时离线保留本地配置和编辑内容，下一次恢复时再同步。
+      }).finally(() => {
+        running = false;
+        if (queued && !controller.signal.aborted && !document.hidden) {
+          queued = false;
+          sync();
+        }
+      });
+    };
+    const stop = watchThemeRefresh(sync, location.pathname !== '/');
+    return () => { stop(); controller.abort(); };
+  }, [scope, status, userId, location.pathname, refresh]);
   const save = useCallback(async (draft: AccountThemeSettingsDto) => {
     if (!userId || scope !== 'workspace') return draft;
+    const requestId = loadRequestRef.current;
     setSaving(true);
     setError('');
     try {
       const response = await saveThemeSettingsRequest(draft);
-      applyRemoteSettings(response.settings);
+      if (requestId === loadRequestRef.current) applyRemoteSettings(response.settings);
       return response.settings;
     } catch (reason) {
+      if (requestId !== loadRequestRef.current) throw reason;
+      if (reason instanceof ApiError && reason.status === 409) {
+        await refresh().catch(() => { /* 下次保存仍会重新校验版本。 */ });
+        throw new Error('设置冲突，未覆盖服务器上的内容。请检查最新设置和背景资源。');
+      }
       setPreviewSettings(null);
       setError(reason instanceof Error ? reason.message : '保存主题设置失败');
       throw reason;
     } finally { setSaving(false); }
-  }, [applyRemoteSettings, scope, userId]);
+  }, [applyRemoteSettings, refresh, scope, userId]);
 
   const value = useMemo<ThemeContextValue>(() => ({ preference: appliedSettings.basePreference, effectiveTheme, settings, appliedSettings, device, loading, saving, error, setPreference, cycleTheme, preview: setPreviewSettings, save, applyRemoteSettings, scope }), [appliedSettings, applyRemoteSettings, cycleTheme, device, effectiveTheme, error, loading, save, saving, scope, setPreference, settings]);
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
