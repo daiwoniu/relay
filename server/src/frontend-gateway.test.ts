@@ -352,7 +352,7 @@ test('真实网关到Hono与WebSocket统一采用代理尾部来源，天气自�
       relayClientAddress: req.headers['x-relay-client-address'] }), forwarded: req.headers['x-forwarded-for'] }));
   });
   const backendPort = await listen(backend);
-  const config = parseRelayConfig(relayConfigText('relay.example:443') + '\nTRUSTED_PROXY_IPS=127.0.0.1,::1');
+  const config = parseRelayConfig(relayConfigText('relay.example:443') + '\nTRUSTED_PROXY_IPS=127.0.0.1,::1\nTRUSTED_XFF_UPSTREAM_IP=192.0.2.20');
   const windowFile = path.join(directory, 'window.json');
   fs.writeFileSync(windowFile, JSON.stringify({ createdAt: Date.now(), expiresAt: Date.now() + 60_000 }));
   const gateway = createFrontendGateway({ releaseDir: directory, buildId: 'abcdef12', accessToken: 'synthetic-gateway',
@@ -390,8 +390,11 @@ test('真实网关到Hono与WebSocket统一采用代理尾部来源，天气自�
       headers: { ...headers, 'x-forwarded-for': '203.0.113.9, invalid' },
     })).body);
     assert.equal(malformed.ip, '127.0.0.1'); assert.equal(malformed.forwarded, null);
+    const ecsHeaders = { ...headers, 'x-forwarded-for': '203.0.113.9, 192.0.2.20' };
+    const forwarded = JSON.parse((await request(gatewayPort, '/api/who', 'relay.example:443', { headers: ecsHeaders })).body);
+    assert.deepEqual(forwarded, { ip: '203.0.113.9', forwarded: '203.0.113.9', other: [null, null, null] });
     const ws = await new Promise<{ ip: string; forwarded: string }>((resolve, reject) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/ws`, { headers: { Host: 'relay.example:443', ...headers } });
+      const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/ws`, { headers: { Host: 'relay.example:443', ...ecsHeaders } });
       socket.once('error', reject);
       socket.once('message', message => { socket.close(); resolve(JSON.parse(message.toString())); });
     });

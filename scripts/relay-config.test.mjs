@@ -192,6 +192,13 @@ test('可信代理默认关闭，只接受精确IP且不能搭配公网通配模
   assert.deepEqual(parseRelayConfig(configText()).trustedProxyIps, []);
   const config = parseRelayConfig(configText('relay.example:443') + '\nTRUSTED_PROXY_IPS=127.0.0.1,::ffff:127.0.0.1,0:0:0:0:0:0:0:1');
   assert.deepEqual(config.trustedProxyIps, ['127.0.0.1', '::1']);
+  assert.equal(config.trustedXffUpstreamIp, undefined);
+  const base = configText('relay.example:443') + '\nTRUSTED_PROXY_IPS=127.0.0.1';
+  assert.equal(parseRelayConfig(base + '\nTRUSTED_XFF_UPSTREAM_IP=::ffff:203.0.113.9').trustedXffUpstreamIp, '203.0.113.9');
+  for (const value of ['127.0.0.1', '0.0.0.0', '::', 'example.net', '203.0.113.0/24', '203.0.113.1,203.0.113.2']) {
+    assert.throws(() => parseRelayConfig(base + '\nTRUSTED_XFF_UPSTREAM_IP=' + value), /TRUSTED_XFF_UPSTREAM_IP/);
+  }
+  assert.throws(() => parseRelayConfig(configText('relay.example:443') + '\nTRUSTED_XFF_UPSTREAM_IP=203.0.113.9'), /TRUSTED_PROXY_IPS/);
   for (const value of ['localhost', '*', '0.0.0.0', '::', '127.0.0.1/8', '127.0.0.1:9081', 'bad']) {
     assert.throws(() => parseRelayConfig(configText('relay.example:443') + '\nTRUSTED_PROXY_IPS=' + value), /TRUSTED_PROXY_IPS/);
   }

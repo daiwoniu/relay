@@ -35,7 +35,7 @@ export function isAllowedFrontendHost(host, config) {
 
 export function applyTrustedForwardedHeaders(proxyReq, incomingHost, config, clientAddress, forwardedFor) {
   const exactPublicHost = !config.publicAccess.wildcard && isConfiguredPublicHost(incomingHost, config);
-  const resolved = resolveProxyClientIp(clientAddress, forwardedFor, config.trustedProxyIps, exactPublicHost);
+  const resolved = resolveProxyClientIp(clientAddress, forwardedFor, config.trustedProxyIps, exactPublicHost, config.trustedXffUpstreamIp);
   for (const header of FORWARDED_HEADERS) proxyReq.removeHeader(header);
   if (resolved) proxyReq.setHeader('X-Relay-Client-Address', resolved);
   if (exactPublicHost && config.trustedProxyIps?.includes(normalizeClientIp(clientAddress)) && lastForwardedIp(forwardedFor)) {

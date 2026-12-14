@@ -30,6 +30,21 @@ test('代理IP与精确公网Host必须同时匹配，缺失或畸形XFF回退�
   assert.equal(resolveProxyClientIp(undefined, '203.0.113.9', trusted, true), undefined);
 });
 
+test('只在可信直接代理和精确公网入口下识别指定上游追加的两跳 XFF', () => {
+  const trusted = ['127.0.0.1'];
+  const upstream = '203.0.113.9';
+  const resolve = (xff, peer = '127.0.0.1', exact = true) => resolveProxyClientIp(peer, xff, trusted, exact, upstream);
+  const chain = '198.51.100.1, ::ffff:203.0.113.9';
+  assert.equal(resolve(chain), '198.51.100.1');
+  assert.equal(resolve(['2001:db8::9', upstream]), '2001:db8::9');
+  assert.equal(resolve('198.51.100.1, 192.0.2.4'), '192.0.2.4');
+  assert.equal(resolve('192.0.2.4, ' + chain), upstream);
+  assert.equal(resolve('invalid, ' + upstream), upstream);
+  assert.equal(resolve(upstream), upstream);
+  assert.equal(resolve(chain, '192.0.2.8'), '192.0.2.8');
+  assert.equal(resolve(chain, '127.0.0.1', false), '127.0.0.1');
+});
+
 test('后端仅在本机网关连接上采用单个内部IP，远端/未知对端不能伪造', () => {
   assert.equal(resolveBackendClientIp('::ffff:127.0.0.1', '203.0.113.9'), '203.0.113.9');
   assert.equal(resolveBackendClientIp('::1', '::ffff:203.0.113.9'), '203.0.113.9');

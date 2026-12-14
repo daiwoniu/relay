@@ -10,7 +10,7 @@ const SERVICE_CONFIG_KEYS = [
   'FRONTEND_LISTEN_HOST',
   'FRONTEND_LISTEN_PORT',
 ];
-const CONFIG_KEYS = new Set([...SERVICE_CONFIG_KEYS, 'PUBLIC_ALLOWED_ADDRESSES', 'TRUSTED_PROXY_IPS']);
+const CONFIG_KEYS = new Set([...SERVICE_CONFIG_KEYS, 'PUBLIC_ALLOWED_ADDRESSES', 'TRUSTED_PROXY_IPS', 'TRUSTED_XFF_UPSTREAM_IP']);
 const WILDCARD_ADDRESS = '0.0.0.0';
 
 export function loadRelayConfig(filePath) {
@@ -60,6 +60,18 @@ function normalizeRelayConfig(values, sources = new Map(), source = 'Relay 配�
     if (trustedProxyIps.length && wildcard) throw new Error('TRUSTED_PROXY_IPS 要求 PUBLIC_ALLOWED_ADDRESSES 使用精确地址，不能使用通配模式');
   });
 
+  const rawXffUpstreamIp = values.get('TRUSTED_XFF_UPSTREAM_IP');
+  const trustedXffUpstreamIp = rawXffUpstreamIp ? check(['TRUSTED_XFF_UPSTREAM_IP'], () => {
+    const ip = normalizeClientIp(rawXffUpstreamIp);
+    if (!ip || ip === '0.0.0.0' || ip === '::' || trustedProxyIps.includes(ip)) {
+      throw new Error('必须填写与直接代理不同的单个上游代理 IP');
+    }
+    if (!trustedProxyIps.length || !addresses.length) {
+      throw new Error('还需配置 TRUSTED_PROXY_IPS 和精确的 PUBLIC_ALLOWED_ADDRESSES');
+    }
+    return ip;
+  }) : undefined;
+
   return {
     codex: {
       host: codexHost,
@@ -71,6 +83,7 @@ function normalizeRelayConfig(values, sources = new Map(), source = 'Relay 配�
     backend,
     frontend,
     trustedProxyIps,
+    trustedXffUpstreamIp,
     publicAccess: {
       enabled: wildcard || addresses.length > 0,
       wildcard,

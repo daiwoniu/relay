@@ -16,6 +16,7 @@ export interface RelayConfig {
   backend: RelayHttpEndpoint;
   frontend: RelayHttpEndpoint;
   trustedProxyIps?: string[];
+  trustedXffUpstreamIp?: string;
   publicAccess: {
     enabled: boolean;
     wildcard: boolean;

@@ -237,7 +237,7 @@ PUBLIC_ALLOWED_ADDRESSES=
 
 使用 SakuraFrp 自动 HTTPS 的 HTTP 反代模式时，可将 `TRUSTED_PROXY_IPS` 设置为直接连接 Relay 前端的代理 IP，例如同机 frpc 使用 `127.0.0.1,::1`。留空表示不采用代理传来的来源 IP；只接受明确 IP，不支持域名、网段或通配地址。代理 IP 和 `PUBLIC_ALLOWED_ADDRESSES` 中的精确 Host 必须同时匹配，不能与公网通配模式搭配。
 
-可信代理必须在 `X-Forwarded-For` 尾部追加它实际看到的访问者 IP。Relay 只采用最后一项，覆盖外部提交的内部来源头，并以规范化后的单个 IP 传给本机后端；XFF 前面的内容不作为来源依据。缺失、末项非法或列表超限时回退连接对端地址。本机前后端的 HTTP 与 WebSocket 使用相同来源规则，覆盖登录限流、天气自动定位、资讯/分享限流和消息来源。局域网直连及未受信代理不采用这些头；旧 `RELAY_TRUST_PROXY` 开关不再放开来源 IP 信任。其他反代或多层 CDN 链路应先验证代理追加行为再配置，不能直接套用此设置。
+可信代理必须在 `X-Forwarded-For` 尾部追加它实际看到的访问者 IP。Relay 默认采用最后一项，覆盖外部提交的内部来源头，并以规范化后的单个 IP 传给本机后端；XFF 前面的内容不作为来源依据。缺失、末项非法或列表超限时回退连接对端地址。本机前后端的 HTTP 与 WebSocket 使用相同来源规则，覆盖登录限流、天气自动定位、资讯/分享限流和消息来源。局域网直连及未受信代理不采用这些头；旧 `RELAY_TRUST_PROXY` 开关不再放开来源 IP 信任。当公网请求经 Caddy → frpc → Relay 转发时，先确认 Caddy 会覆盖访客传入的 XFF、frpc 会追加它实际看到的 Caddy 地址，并在来源诊断确认 XFF 恰好是「访客 IP, Caddy 出口 IP」。确认后在 `config/relay.local.conf` 配置 `TRUSTED_XFF_UPSTREAM_IP` 为 Caddy 的单个出口 IP。仅在直接代理受信、Host 精确匹配、XFF 恰好两项且均为合法 IP、末项匹配该配置时使用首项；其他请求继续按末项规则处理。此选项默认为空。其他反代或多层 CDN 链路应先验证代理追加行为。
 
 ## 停止、重启与页面维护
 
