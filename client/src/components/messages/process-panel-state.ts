@@ -19,8 +19,9 @@ export function getInitialProcessPanelCollapsed(
 export function shouldAutoCollapseProcessPanel(
   wasSettled: boolean,
   isSettled: boolean,
+  wasPreservedOnSettle = false,
 ): boolean {
-  return !wasSettled && isSettled;
+  return isSettled && (!wasSettled || wasPreservedOnSettle);
 }
 
 export function getSearchPreservedExpandedState(

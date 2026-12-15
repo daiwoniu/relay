@@ -649,6 +649,7 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
   const effectiveCollapsed = full ? false : hasSearchTarget ? false : collapsed;
   const [showBottomCollapse, setShowBottomCollapse] = useState(false);
   const wasSettledRef = useRef(flowContext?.ui.panelSettled ?? settled);
+  const wasPreservedOnSettleRef = useRef(preserveExpandedOnSettle);
   const headerButtonRef = useRef<HTMLButtonElement>(null);
   const processContentRef = useRef<HTMLDivElement>(null);
   const pendingInteractionRef = useRef<HTMLDivElement>(null);
@@ -668,12 +669,13 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
   }, [view, effectiveCollapsed, hasSearchTarget, flowContext?.ui]);
 
   useEffect(() => {
-    if (shouldAutoCollapseProcessPanel(wasSettledRef.current, settled) && !preserveExpandedOnSettle && !reading.current) {
+    if (shouldAutoCollapseProcessPanel(wasSettledRef.current, settled, wasPreservedOnSettleRef.current) && !preserveExpandedOnSettle && !reading.current) {
       setCollapsed(true);
     } else if (preserveExpandedOnSettle) {
       setCollapsed(false);
     }
     wasSettledRef.current = settled;
+    wasPreservedOnSettleRef.current = preserveExpandedOnSettle;
     if (flowContext) flowContext.ui.panelSettled = settled;
   }, [preserveExpandedOnSettle, settled, flowContext]);
 
@@ -864,12 +866,14 @@ function ProcessStepsComponent({ steps, sessionId, messageId, processContent, pr
         <div className="process-timeline__panel rounded-lg border border-[var(--color-border)]">
           <div ref={processContentRef} className="process-timeline__content" onClickCapture={event => {
             const target = event.target as Element;
-            if (target.closest('button,select,summary,a')) markReading(true);
+            if (!target.closest('.interaction-card--pending') && target.closest('button,select,summary,a')) markReading(true);
             const row = target.closest<HTMLElement>('[data-process-row]');
             if (row && view === 'list' && flowContext && !hasSearchTarget) {
               flowContext.ui.selectedNodeId = row.dataset.processRow;
             }
-          }} onChangeCapture={() => markReading(true)}>
+          }} onChangeCapture={event => {
+            if (!(event.target as Element).closest('.interaction-card--pending')) markReading(true);
+          }}>
             {flowContext && !full && <div className="process-view-toolbar"><div className="process-view-switch" role="group" aria-label="处理过程展示方式">
               {(['list', 'time', 'category'] as const).map(mode => <button key={mode} type="button" disabled={hasSearchTarget} aria-pressed={(hasSearchTarget ? 'list' : view) === mode} onClick={() => {
                 if (view === mode) return;

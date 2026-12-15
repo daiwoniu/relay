@@ -24,6 +24,11 @@ test('实时处理进入终态时自动折叠处理过程', () => {
   assert.equal(shouldAutoCollapseProcessPanel(false, true), true);
 });
 
+test('终态先到、最终回复随后补齐时仍触发折叠', () => {
+  assert.equal(shouldAutoCollapseProcessPanel(true, true, true), true);
+  assert.equal(shouldAutoCollapseProcessPanel(true, false, true), false);
+});
+
 test('初始历史消息和未结束消息不触发自动折叠', () => {
   assert.equal(shouldAutoCollapseProcessPanel(true, true), false);
   assert.equal(shouldAutoCollapseProcessPanel(false, false), false);
@@ -61,4 +66,10 @@ test('流式 thought 过程默认折叠，终态过程可默认展开', async ()
 
 test('手动查看详情的流式气泡移交历史消息时保持展开', () => {
   assert.equal(getInitialProcessPanelCollapsed(true, true, false, { panelSettled: false, reading: true }), false);
+});
+
+test('在待处理卡片内回答或授权不会标记为手动查看过程', async () => {
+  const source = await (await import('node:fs/promises')).readFile(new URL('./ProcessSteps.tsx', import.meta.url), 'utf8');
+  assert.match(source, /onClickCapture=\{event => \{\s*const target = event\.target as Element;\s*if \(!target\.closest\('\.interaction-card--pending'\) && [^\n]+\) markReading\(true\)/);
+  assert.match(source, /onChangeCapture=\{event => \{\s*if \(!\(event\.target as Element\)\.closest\('\.interaction-card--pending'\)\) markReading\(true\)/);
 });

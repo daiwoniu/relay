@@ -1058,6 +1058,7 @@ export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isS
                 onPointerDown={handleSuggestedReplyPointerDown}
                 onFocus={handleSuggestedReplyFocus}
                 onSelect={handleSuggestedReplySelectionChange}
+                autoComplete="off"
                 enterKeyHint="enter"
                 placeholder="随心输入"
                 readOnly={isSubmitting}

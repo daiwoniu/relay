@@ -31,6 +31,6 @@ test('处理过程面板动态测量内容并使用统一主题和移动端触�
   assert.match(source, /hover:bg-\[var\(--color-surface-hover\)\]/);
   assert.match(source, /focus\(\{ preventScroll: true \}\)/);
   assert.match(source, /preserveExpandedOnSettle = false/);
-  assert.match(source, /shouldAutoCollapseProcessPanel\(wasSettledRef\.current, settled\) && !preserveExpandedOnSettle/);
+  assert.match(source, /shouldAutoCollapseProcessPanel\(wasSettledRef\.current, settled, wasPreservedOnSettleRef\.current\) && !preserveExpandedOnSettle/);
   assert.match(source, /else if \(preserveExpandedOnSettle\) \{\s*setCollapsed\(false\)/);
 });
