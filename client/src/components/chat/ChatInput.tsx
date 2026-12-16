@@ -969,6 +969,7 @@ export default function ChatInput({ onSend, onEnsureProject, onCancelQueued, isS
             modelSettingsControl={modelSettingsControl}
             onOpenMobileDetails={setMobileDetails}
             activeSessionId={activeSessionId}
+            canManageSessionTrust={Boolean(user && (user.role === 'admin' || currentSession?.owner?.id === user.id))}
             tokenUsageAvailable={tokenUsageAvailable}
             contextUsage={contextUsage}
             contextCompactionCount={currentSession?.context_compaction_count ?? 0}

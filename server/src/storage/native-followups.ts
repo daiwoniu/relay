@@ -1,4 +1,5 @@
 import type { CoreCommand,CoreStoragePort,StoragePrincipal,CoreCommandOutputs } from './contracts.js';
+import { MessageAttachmentDtoSchema } from '../contracts/index.js';
 import type { nativeQueries } from './native-queries.js';
 import { StorageContractError,canonicalJson } from './command-boundary.js';
 import { insertSessionFollowup,transitionSessionFollowup,parseFollowup } from '../db/session-followups.js';
@@ -53,7 +54,7 @@ export function executeFollowup(db:DB,principal:StoragePrincipal,command:Extract
   if(command.name==='followup.prepareSteer'){
     const input=command.input;
     const first=db.get("SELECT id FROM session_followups WHERE session_id=? AND state NOT IN ('steered','delivered','cancelled') ORDER BY created_at,id LIMIT 1",[input.sessionId]);
-    const prepared=current.state==='received'&&first?.id===current.id&&current.attachmentsJson==='[]'&&row.active_attempt_id===input.attemptId&&row.active_turn_id===input.turnId&&row.status==='processing';
+    const prepared=current.state==='received'&&first?.id===current.id&&row.active_attempt_id===input.attemptId&&row.active_turn_id===input.turnId&&row.status==='processing';
     if(prepared)db.run('UPDATE session_followups SET target_turn_id=? WHERE id=?',[input.turnId,current.id]);
     return{prepared,record:prepared?transitionSessionFollowup(db,{id:current.id,from:'received',to:'steering',updatedAt:Date.now()}):current};
   }
@@ -62,8 +63,9 @@ export function executeFollowup(db:DB,principal:StoragePrincipal,command:Extract
   let message=db.get('SELECT * FROM messages WHERE id=?',[current.id]);let revision=Number(row.message_revision);
   if(message&&message.session_id!==current.sessionId)deny('CONFLICT');
   if(!message){
+    const attachments=MessageAttachmentDtoSchema.array().max(10).parse(JSON.parse(current.attachmentsJson));
     const saved=insertMessagesInOpenTransaction(db,[{id:current.id,session_id:current.sessionId,turn_id:current.targetTurnId!,role:'user',content:current.content,
-      phase:null,items:null,metadata:serializeMessageMetadata({origin:current.origin,replyToAsyncQuestionId:current.replyToAsyncQuestionId??undefined}),stopped:0,duration:null}],Date.now())[0]!;
+      phase:null,items:null,metadata:serializeMessageMetadata({attachments,origin:current.origin,replyToAsyncQuestionId:current.replyToAsyncQuestionId??undefined}),stopped:0,duration:null}],Date.now())[0]!;
     message=saved.message;revision=saved.revision;
   }
   const next=current.state==='steered'?current:transitionSessionFollowup(db,{id:current.id,from:current.state,to:'steered',updatedAt:Date.now()});

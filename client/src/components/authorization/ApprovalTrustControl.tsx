@@ -19,6 +19,7 @@ import {
 interface Props {
   projectId: string | null;
   sessionId: string | null;
+  canManageSessionTrust: boolean;
   isMobile: boolean;
 }
 
@@ -96,7 +97,9 @@ function ChoiceButton({
   );
 }
 
-export default function ApprovalTrustControl({ projectId, sessionId, isMobile }: Props) {
+export default function ApprovalTrustControl({ projectId, sessionId: activeSessionId, canManageSessionTrust, isMobile }: Props) {
+  const sessionId = canManageSessionTrust ? activeSessionId : null;
+  const isSharedSession = Boolean(activeSessionId && !canManageSessionTrust);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
@@ -149,6 +152,7 @@ export default function ApprovalTrustControl({ projectId, sessionId, isMobile }:
   }, [projectExpiresAt, sessionExpiresAt]);
 
   const status = getApprovalTrustStatusPresentation(state, now);
+  const statusLabel = isSharedSession ? '授权审核' : status.label;
   const saving = Boolean(projectEntry?.saving || sessionEntry?.saving);
   const loading = !state && (projectEntry?.status === 'loading' || sessionEntry?.status === 'loading');
   const error = sessionEntry?.error || projectEntry?.error || null;
@@ -226,14 +230,14 @@ export default function ApprovalTrustControl({ projectId, sessionId, isMobile }:
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`授权审核模式：${status.label}`}
+        aria-label={isSharedSession ? statusLabel : `授权审核模式：${statusLabel}`}
         onClick={toggle}
         className="approval-trust-trigger"
         data-mobile={isMobile}
-        data-trusted={status.trusted}
+        data-trusted={!isSharedSession && status.trusted}
       >
         <svg width="18" height="18" viewBox="0 0 16 16" fill="none" className="shrink-0" aria-hidden="true"><path d="M8 1.8 13 3.7v3.7c0 3.1-1.9 5.7-5 6.8-3.1-1.1-5-3.7-5-6.8V3.7L8 1.8Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"/><path d="m5.5 8 1.6 1.6 3.5-3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>
-        <span className={isMobile ? 'sr-only' : 'truncate'}>{loading ? '读取审核模式…' : status.label}</span>
+        <span className={isMobile ? 'sr-only' : 'truncate'}>{loading ? '读取审核模式…' : statusLabel}</span>
       </button>
 
       <Popover open={open} anchorRect={anchorRect} onClose={() => { setOpen(false); setAnchorRect(null); }} placement="top" mobile={isMobile} mobilePresentation="sheet" label="授权信任设置" className={isMobile ? '' : 'w-[min(24rem,calc(100vw-1.5rem))]'} desktopStyle={{ maxHeight: 'min(70vh, 34rem)' }}>
@@ -244,6 +248,7 @@ export default function ApprovalTrustControl({ projectId, sessionId, isMobile }:
           </header>
           <div className="overflow-y-auto px-2 py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             {loading && <div className="px-2 py-3 text-sm text-[var(--color-text-tertiary)]">正在读取授权信任设置…</div>}
+            {isSharedSession && <p className="px-2 pb-2 text-xs text-[var(--color-text-secondary)]">此会话的审核由会话所有者处理。下方项目设置适用于你自己的会话。</p>}
             {sessionId && <section aria-labelledby="session-trust-heading">
               <div id="session-trust-heading" className="px-2 pb-1 pt-1 text-xs font-medium text-[var(--color-text-tertiary)]">当前会话</div>
               <div role="radiogroup" aria-label="会话授权信任">
@@ -254,7 +259,7 @@ export default function ApprovalTrustControl({ projectId, sessionId, isMobile }:
               </div>
             </section>}
             <section aria-labelledby="project-trust-heading" className={sessionId ? 'mt-3 border-t border-[var(--color-border)] pt-2' : ''}>
-              <div id="project-trust-heading" className="px-2 pb-1 pt-1 text-xs font-medium text-[var(--color-text-tertiary)]">当前项目</div>
+              <div id="project-trust-heading" className="px-2 pb-1 pt-1 text-xs font-medium text-[var(--color-text-tertiary)]">{isSharedSession ? '我的项目设置' : '当前项目'}</div>
               <div role="radiogroup" aria-label="项目授权信任">
                 {PROJECT_OPTIONS.map((option) => {
                   const selected = selectedProject === option.value;

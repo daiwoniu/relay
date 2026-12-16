@@ -1,6 +1,7 @@
 import { MessageAttachmentDtoSchema, type MessageAttachmentDto } from '../contracts/index.js';
 import type { SessionFollowupRecord } from '../db/session-followups.js';
 import { serializeMessageMetadata } from '../message-metadata.js';
+import { StorageContractError } from '../storage/command-boundary.js';
 
 /** Build the same FIFO prefix at dispatch and at the storage transaction boundary. */
 export function buildFollowupBatch(records: readonly SessionFollowupRecord[], resume = false) {
@@ -13,10 +14,12 @@ export function buildFollowupBatch(records: readonly SessionFollowupRecord[], re
   for (const record of records) {
     if ((record.state !== 'queued' && !(resume && record.state === 'paused')) || record.userId !== first.userId
       || (ids.length && (first.replyToAsyncQuestionId || record.replyToAsyncQuestionId))) break;
-    const parsed = MessageAttachmentDtoSchema.array().max(10).safeParse(JSON.parse(record.attachmentsJson));
+    let rawAttachments: unknown;
+    try { rawAttachments = JSON.parse(record.attachmentsJson); } catch {}
+    const parsed = MessageAttachmentDtoSchema.array().max(10).safeParse(rawAttachments);
     if (!parsed.success) {
       if (ids.length) break;
-      throw parsed.error;
+      throw new StorageContractError('NOT_SUPPORTED');
     }
     const content = record.content.trim();
     // Match the normal composer limits and preserve the original message boundary.

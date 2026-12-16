@@ -20,24 +20,40 @@ test('Router 在认证与主题层外并让公开分享状态可随路由更新'
   assert.ok(main.indexOf('<AuthProvider') < main.indexOf('<ThemeProvider>'));
 });
 
-test('主题上下文按作用域隔离账号外观并只在工作区写首屏镜像', () => {
+test('登录页与认证加载沿用浏览器镜像，公开页沿用本地基础主题', () => {
   assert.match(context, /resolveThemeScope\(location\.pathname, status\)/);
-  assert.match(context, /scope === 'workspace' \? previewSettings \?\? settings : guestSettings/);
+  assert.match(context, /useState\(\(\) => readThemeBootstrap\(\)\)/);
+  assert.match(context, /return \{ \.\.\.createDefaultThemeSettings\(basePreference\), colorStyle, textScale \}/);
+  assert.match(context, /let appliedSettings = publicSettings/);
+  assert.match(context, /scope === 'workspace'\) appliedSettings = userId \? previewSettings \?\? settings : browserSettings/);
+  assert.match(context, /scope === 'guest'\) appliedSettings = browserSettings/);
   assert.match(context, /useLayoutEffect\([\s\S]*applyThemeRuntime/);
-  assert.match(context, /writeCachedThemeSettings\(userId, remote\);\s+writeThemeBootstrap\(remote\)/);
+  assert.match(context, /writeCachedThemeSettings\(userId, remote\);\s+rememberBrowserTheme\(remote\)/);
+  assert.match(context, /scope === 'guest'\) rememberBrowserTheme\(\{ \.\.\.browserSettings, basePreference: preference \}\)/);
   assert.match(context, /if \(!userId \|\| scope !== 'workspace'\) return/);
 });
 
-test('退出与认证过期在状态切换前同步清理首屏镜像', () => {
-  assert.match(auth, /resetThemeBootstrapFromLocalPreference\(\);\s+setUser\(null\)/);
+test('退出与认证过期保留首屏镜像', () => {
+  assert.match(auth, /const becomeGuest = useCallback\([\s\S]*?setUser\(null\);[\s\S]*?setStatus\('guest'\)/);
+  assert.doesNotMatch(auth, /theme-bootstrap|relay_theme/);
   assert.match(auth, /useLayoutEffect\([\s\S]*skipInitialCheck[\s\S]*'loading'/);
 });
 
-test('首屏脚本公开分享不读取工作区镜像并设置完整根属性', () => {
-  assert.match(index, /publicShare = \/\^\\\/share/);
-  assert.match(index, /if \(!publicShare\)[\s\S]*relay_theme_bootstrap_v2/);
-  for (const attribute of ['theme', 'themePreference', 'colorStyle', 'textScale', 'themeScope']) {
-    assert.match(index, new RegExp(`dataset\\.${attribute}`));
+test('公开页首屏沿用本地基础主题并忽略浏览器镜像', () => {
+  const script = index.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const [pathname, scope] of [['/share/token', 'public-share'], ['/news', 'public-news'], ['/tools', 'public-tools']]) {
+    const dataset = {};
+    const storageReads = [];
+    const document = { documentElement: { dataset }, querySelector: () => ({ setAttribute() {} }) };
+    const localStorage = {
+      getItem(key) {
+        storageReads.push(key);
+        return key === 'relay_theme' ? 'light' : null;
+      },
+    };
+    runInNewContext(script, { window: { location: { pathname } }, document, localStorage });
+    assert.deepEqual(storageReads, ['relay_theme']);
+    assert.deepEqual(dataset, { theme: 'light', themePreference: 'light', colorStyle: 'neutral', textScale: 'standard', themeScope: scope });
   }
 });
 

@@ -8,7 +8,6 @@ import { getCurrentUser, login as loginRequest, logout as logoutRequest, type Au
 import { getInitialAuthFailureState, getLoginErrorMessage } from './auth-state';
 import { activateAuthenticatedClientState, resetAuthenticatedClientState } from './authenticated-state';
 import { createAuthUserSync, isAuthUserUpdateForCurrentUser } from './auth-user-sync';
-import { resetThemeBootstrapFromLocalPreference } from '../theme/theme-bootstrap';
 
 export type { AuthUser } from '../api/auth';
 
@@ -71,7 +70,6 @@ export function AuthProvider({ children, skipInitialCheck = false }: { children:
     tracker.reset();
     tracker.resume('guest');
     void resetAuthenticatedClientState().catch(() => undefined);
-    resetThemeBootstrapFromLocalPreference();
     setUser(null);
     setInitialError('');
     setStatus('guest');

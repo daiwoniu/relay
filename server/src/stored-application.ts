@@ -9,7 +9,7 @@ import { StorageContractError } from './storage/command-boundary.js';
 export interface StoredApplicationOptions{
   storage:StoredApplicationHostOptions['storage'];
   storageOwner?:StoredApplicationHostOptions['storageOwner'];
-  runtime:Omit<StoredApplicationHostOptions['graph'],'prepareInput'|'prepareRuntime'|'capacityChanged'>;
+  runtime:Omit<StoredApplicationHostOptions['graph'],'prepareInput'|'prepareFollowupSteer'|'prepareRuntime'|'capacityChanged'>;
   dependencies:(scope:StoredApplicationScope)=>Promise<StoredDomainDependencies>;
   afterRuntimeSuspend?:()=>Promise<void>;
 }
@@ -19,6 +19,7 @@ export async function createStoredApplication(options:StoredApplicationOptions){
   const requireServices=()=>{if(!services)throw new StorageContractError('NOT_SUBMITTED');return services;};
   const host=await StoredApplicationHost.open({storage:options.storage,storageOwner:options.storageOwner,afterRuntimeSuspend:options.afterRuntimeSuspend,graph:{...options.runtime,
     prepareInput:(...args)=>requireServices().attachments.prepareEngineInput(...args),
+    prepareFollowupSteer:(...args)=>requireServices().attachments.prepareFollowupSteer(...args),
     prepareRuntime:createStoredRuntimePreparation(async(engine,preferences)=>{
       if(!dependencies)throw new StorageContractError('NOT_SUBMITTED');
       await dependencies.assertAdmission(engine);return buildStoredTurnModelSnapshot(engine,preferences,await dependencies.resources.getCatalog(engine));

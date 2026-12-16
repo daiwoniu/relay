@@ -7,7 +7,7 @@ import { getThemeSettings, saveThemeSettings as saveThemeSettingsRequest } from 
 import { createDefaultThemeSettings, getThemeDevice, getThemeProfile, nextThemePreference, readCachedThemeSettings, resolveEffectiveTheme, writeCachedThemeSettings, type EffectiveTheme, type ThemeDevice } from './theme-model';
 import { applyThemeRuntime } from './theme-runtime';
 import { subscribeThemeSettingsUpdates, watchThemeRefresh } from './theme-sync';
-import { readThemeBootstrap, writeThemeBootstrap } from './theme-bootstrap';
+import { createThemeBootstrap, readThemeBootstrap, writeThemeBootstrap } from './theme-bootstrap';
 import { resolveThemeScope, type ThemeScope } from './theme-scope';
 
 const LOCAL_THEME_KEY = 'relay_theme';
@@ -17,11 +17,6 @@ function getLocalPreference(): ThemePreference {
     const stored = localStorage.getItem(LOCAL_THEME_KEY);
     return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
   } catch { return 'system'; }
-}
-
-function createInitialThemeSettings(): AccountThemeSettingsDto {
-  const mirror = readThemeBootstrap();
-  return mirror ? { ...createDefaultThemeSettings(mirror.basePreference), ...mirror } : createDefaultThemeSettings(getLocalPreference());
 }
 
 interface ThemeContextValue {
@@ -51,17 +46,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const loadRequestRef = useRef(0);
   const latestRevision = useRef(0);
   const [localPreference, setLocalPreference] = useState(getLocalPreference);
-  const [settings, setSettings] = useState(createInitialThemeSettings);
+  const [browserTheme, setBrowserTheme] = useState(() => readThemeBootstrap());
+  const browserSettings = useMemo(() => {
+    if (!browserTheme) return createDefaultThemeSettings(localPreference);
+    const { basePreference, colorStyle, textScale } = browserTheme;
+    return { ...createDefaultThemeSettings(basePreference), colorStyle, textScale };
+  }, [browserTheme, localPreference]);
+  const [settings, setSettings] = useState(browserSettings);
   const [previewSettings, setPreviewSettings] = useState<AccountThemeSettingsDto | null>(null);
   const [device, setDevice] = useState<ThemeDevice>(() => getThemeDevice(window.innerWidth));
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const guestSettings = useMemo(() => createDefaultThemeSettings(localPreference), [localPreference]);
-  const appliedSettings = scope === 'workspace' ? previewSettings ?? settings : guestSettings;
+  const publicSettings = useMemo(() => createDefaultThemeSettings(localPreference), [localPreference]);
+  let appliedSettings = publicSettings;
+  if (scope === 'workspace') appliedSettings = userId ? previewSettings ?? settings : browserSettings;
+  if (scope === 'guest') appliedSettings = browserSettings;
   const effectiveTheme = resolveEffectiveTheme(appliedSettings.basePreference, systemDark);
   const activeProfile = getThemeProfile(appliedSettings, device);
+
+  const rememberBrowserTheme = useCallback((next: AccountThemeSettingsDto) => {
+    setBrowserTheme(createThemeBootstrap(next));
+    writeThemeBootstrap(next);
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -100,7 +108,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         latestRevision.current = remote.updatedAt;
         setSettings(remote);
         writeCachedThemeSettings(userId, remote);
-        writeThemeBootstrap(remote);
+        rememberBrowserTheme(remote);
       })
       .catch((reason) => {
         if (requestId === loadRequestRef.current && reason?.name !== 'AbortError') {
@@ -111,7 +119,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         if (requestId === loadRequestRef.current) setLoading(false);
       });
     return () => controller.abort();
-  }, [scope, status, userId]);
+  }, [rememberBrowserTheme, scope, status, userId]);
 
   const setPreference = useCallback((preference: ThemePreference) => {
     if (scope === 'workspace' && userId) {
@@ -120,7 +128,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
     try { localStorage.setItem(LOCAL_THEME_KEY, preference); } catch {}
     setLocalPreference(preference);
-  }, [scope, settings, userId]);
+    if (scope === 'guest') rememberBrowserTheme({ ...browserSettings, basePreference: preference });
+  }, [browserSettings, rememberBrowserTheme, scope, settings, userId]);
 
   const cycleTheme = useCallback(() => setPreference(nextThemePreference(appliedSettings.basePreference)), [appliedSettings.basePreference, setPreference]);
   const applyRemoteSettings = useCallback((remote: AccountThemeSettingsDto) => {
@@ -130,8 +139,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setPreviewSettings(null);
     setError('');
     writeCachedThemeSettings(userId, remote);
-    writeThemeBootstrap(remote);
-  }, [scope, userId]);
+    rememberBrowserTheme(remote);
+  }, [rememberBrowserTheme, scope, userId]);
   useLayoutEffect(() => {
     if (status !== 'authenticated' || scope !== 'workspace' || !userId) return;
     return subscribeThemeSettingsUpdates(applyRemoteSettings);

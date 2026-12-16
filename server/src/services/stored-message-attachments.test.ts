@@ -13,6 +13,10 @@ import { FileAccessGrants } from '../file-access.js';
 import { hashSessionToken } from '../auth/session.js';
 import { StoredMessageAttachments } from './stored-message-attachments.js';
 import { buildFollowupBatch } from './followup-batch.js';
+import { StoredFollowups } from './stored-followups.js';
+import { createSessionRuntimeState } from '../engine/runtime.js';
+import type { EngineConnection } from '../engine/adapter.js';
+import type { StoredStopBinding } from './stored-runtime-stop.js';
 async function setup(){
   const f=fixture(),root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'relay-native-attachments-'))),user=randomUUID(),project=randomUUID(),session=randomUUID(),message=randomUUID();
   const hash=hashSessionToken('synthetic-attachments');
@@ -44,6 +48,66 @@ test('host files require the same user grant and valid grants are consumed after
     const accessToken=h.grants.grant(host,h.user);const result=await h.service.prepare(h.actor,h.project,h.message,[{...descriptor,accessToken}]);
     assert.equal(result[0]!.path,host);assert.equal(h.grants.allows(host,accessToken,h.user),false);
   }finally{await h.close();}
+});
+test('attachments steer once, with queue fallback for missing files and retired bindings', async () => {
+  const h = await setup();
+  const attemptId = randomUUID(), turnId = randomUUID();
+  const runtime = createSessionRuntimeState({ sessionId: h.session, projectId: h.project, engine: 'codex' });
+  const steered: Parameters<NonNullable<EngineConnection['steer']>>[0][] = [];
+  Object.assign(runtime, {
+    isRunning: true, attemptId, currentTurnId: turnId,
+    engineConnection: { steer: async (input: typeof steered[number]) => { steered.push(input); return 'accepted'; } },
+  });
+  let binding: StoredStopBinding = { runtime, version: 1, events: undefined! };
+  let retireOnInspection = false;
+  const followups = new StoredFollowups(h.port, {
+    storeId: 'store', generation: 1, assertExclusiveWriter: async () => {}, getBinding: () => binding,
+    changed: async () => {}, diagnostic: () => {},
+    prepareFollowupSteer: async (...args) => {
+      const content = await h.service.prepareFollowupSteer(...args);
+      if (retireOnInspection) binding = { ...binding, version: binding.version + 1 };
+      return content;
+    },
+    enqueue: async () => { throw new Error('The original turn is still running'); },
+  });
+  try {
+    h.f.mutate(`INSERT INTO sessions(id,project_id,owner_user_id,engine,engine_bound,status,active_attempt_id,active_turn_id)
+      VALUES('${h.session}','${h.project}','${h.user}','codex',1,'processing','${attemptId}','${turnId}')`);
+    const upload = async (messageId: string) => {
+      async function* body() { yield Buffer.from('file'); }
+      const draft = await new ProjectUploadStore().writeUpload({
+        projectPath: h.root, projectId: h.project, userId: h.user, messageId, uploadId: randomUUID(),
+        name: 'file.txt', mimeType: 'text/plain', declaredSize: 4, body: body(),
+      });
+      return h.service.prepare(h.actor, h.project, messageId, [draft]);
+    };
+    const attachments = await upload(h.message);
+    const input = { sessionId: h.session, messageId: h.message, content: '', attachments, origin: null, replyToAsyncQuestionId: null };
+    assert.equal((await followups.submit(h.actor, input)).state, 'steered');
+    assert.equal((await followups.submit(h.actor, input)).state, 'steered');
+    assert.equal(steered.length, 1);
+    assert.equal(steered[0]!.expectedTurnId, turnId);
+    assert.equal(steered[0]!.messageId, h.message);
+    assert.ok(steered[0]!.content.includes(attachments[0]!.path));
+    assert.equal(h.f.scalar(`SELECT content FROM messages WHERE id='${h.message}'`), '');
+    assert.equal(h.f.scalar(`SELECT json_extract(metadata,'$.attachments[0].id') FROM messages WHERE id='${h.message}' AND turn_id='${turnId}'`), attachments[0]!.id);
+
+    const missingId = randomUUID();
+    const missing = await upload(missingId);
+    await fs.unlink(missing[0]!.path);
+    assert.equal((await followups.submit(h.actor, { ...input, messageId: missingId, attachments: missing })).state, 'queued');
+    await followups.cancel(h.actor, h.session, missingId);
+
+    const staleId = randomUUID();
+    const stale = await upload(staleId);
+    retireOnInspection = true;
+    assert.equal((await followups.submit(h.actor, { ...input, messageId: staleId, attachments: stale })).state, 'queued');
+    assert.equal(steered.length, 1);
+    assert.equal(h.f.scalar(`SELECT count(*) FROM _relay_storage_operations WHERE operation_id='followup-steer:${staleId}'`), 0);
+  } finally {
+    await followups.close();
+    await h.close();
+  }
 });
 test('merged followups validate each upload under its original message id',async()=>{
   const h=await setup();try{

@@ -5,6 +5,7 @@ import { executeStoredCommand } from '../storage/command-outcome.js';
 import type { SessionFollowupRecord } from '../db/session-followups.js';
 import type { StoredStopBinding } from './stored-runtime-stop.js';
 import { buildFollowupBatch } from './followup-batch.js';
+import type { StoredMessageAttachments } from './stored-message-attachments.js';
 type Actor=Extract<StoragePrincipal,{kind:'user'}>;
 type State=Awaited<ReturnType<CoreStoragePort['readFollowupState']>>;
 const supervisor={kind:'system',purpose:'maintenance'} as const;
@@ -17,7 +18,8 @@ export class StoredFollowups{
   private readonly tails=new Map<string,Promise<unknown>>();private closed=false;
   constructor(private readonly port:CoreStoragePort,private readonly options:{storeId:string;generation:number;assertExclusiveWriter:()=>Promise<void>;
     getBinding:(id:string)=>StoredStopBinding|undefined;enqueue:(batch:NonNullable<ReturnType<typeof buildFollowupBatch>>,state:State)=>Promise<string>;
-    changed:(id:string)=>Promise<void>;accepted?:(message:CoreCommandOutputs['followup.confirmSteer'])=>Promise<void>;diagnostic:()=>void}){}
+    changed:(id:string)=>Promise<void>;accepted?:(message:CoreCommandOutputs['followup.confirmSteer'])=>Promise<void>;diagnostic:()=>void;
+    prepareFollowupSteer?:StoredMessageAttachments['prepareFollowupSteer']}){}
   private serialize<T>(id:string,work:()=>Promise<T>):Promise<T>{
     if(this.closed)return Promise.reject(new StorageContractError('STORAGE_UNAVAILABLE'));
     if(!this.tails.has(id)&&this.tails.size>=128)return Promise.reject(new StorageContractError('OVERLOADED'));
@@ -47,17 +49,25 @@ export class StoredFollowups{
       await this.changed(record.sessionId);
       const binding=this.options.getBinding(record.sessionId),runtime=binding?.runtime,connection=runtime?.engineConnection,turnId=runtime?.currentTurnId;
       const attemptId=runtime?.attemptId,connectionId=runtime?.engineConnectionId,leaseToken=runtime?.leaseToken,version=binding?.version;
-      if(binding&&canSteer(runtime)&&connection?.steer&&turnId&&!input.attachments.length){
-        const selected=await this.execute(actor,'followup.prepareSteer',{sessionId:record.sessionId,id:record.id,attemptId:runtime.attemptId!,turnId},`followup-steer:${record.id}`);
+      const isCurrent=()=>canSteer(runtime)&&this.options.getBinding(input.sessionId)===binding
+        &&runtime.engineConnection===connection&&runtime.currentTurnId===turnId&&runtime.attemptId===attemptId
+        &&runtime.engineConnectionId===connectionId&&runtime.leaseToken===leaseToken&&binding?.version===version;
+      let steerContent: string | undefined;
+      if(binding&&canSteer(runtime)&&connection?.steer&&turnId&&state.records[0]?.id===record.id){
+        steerContent=input.attachments.length
+          ? await this.options.prepareFollowupSteer?.(actor,state.projectId,input).catch(()=>undefined)
+          : record.content;
+      }
+      if(connection?.steer&&turnId&&attemptId&&steerContent!==undefined&&isCurrent()){
+        const selected=await this.execute(actor,'followup.prepareSteer',{sessionId:record.sessionId,id:record.id,attemptId,turnId},`followup-steer:${record.id}`);
         record=selected.value.record;
         if(selected.value.prepared){
           if(selected.replayed){this.report();return record;}
           let outcome:'accepted'|'turn_changed'|'unsupported';
-          if(this.options.getBinding(record.sessionId)!==binding||runtime.engineConnection!==connection||runtime.currentTurnId!==turnId||!canSteer(runtime)
-            ||runtime.attemptId!==attemptId||runtime.engineConnectionId!==connectionId||runtime.leaseToken!==leaseToken||binding.version!==version){
+          if(!isCurrent()){
             outcome='turn_changed';
           }else{
-            try{outcome=await connection.steer({content:record.content,messageId:record.id,expectedTurnId:turnId});}
+            try{outcome=await connection.steer({content:steerContent,messageId:record.id,expectedTurnId:turnId});}
             catch{return this.transition(record,'uncertain','STEER_RESULT_UNKNOWN');}
           }
           if(outcome==='accepted'){

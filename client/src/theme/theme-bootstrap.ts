@@ -31,34 +31,16 @@ export function createThemeBootstrap(
   };
 }
 
-export function readThemeBootstrap(storage: Pick<Storage, 'getItem'> = localStorage): ThemeBootstrapV2 | null {
+export function readThemeBootstrap(storage?: Pick<Storage, 'getItem'>): ThemeBootstrapV2 | null {
   try {
-    const value: unknown = JSON.parse(storage.getItem(THEME_BOOTSTRAP_KEY) || 'null');
+    const value: unknown = JSON.parse((storage ?? localStorage).getItem(THEME_BOOTSTRAP_KEY) || 'null');
     return isThemeBootstrap(value) ? value : null;
   } catch { return null; }
 }
 
 export function writeThemeBootstrap(
   settings: Pick<AccountThemeSettingsDto, 'basePreference' | 'colorStyle' | 'textScale'>,
-  storage: Pick<Storage, 'setItem'> = localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): void {
-  try { storage.setItem(THEME_BOOTSTRAP_KEY, JSON.stringify(createThemeBootstrap(settings))); } catch {}
-}
-
-export function resetThemeBootstrap(
-  basePreference: ThemePreference,
-  storage: Pick<Storage, 'setItem'> = localStorage,
-): void {
-  writeThemeBootstrap({ basePreference, colorStyle: 'neutral', textScale: 'standard' }, storage);
-}
-
-export function resetThemeBootstrapFromLocalPreference(
-  storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage,
-): void {
-  let preference: ThemePreference = 'system';
-  try {
-    const stored = storage.getItem('relay_theme');
-    if (stored === 'light' || stored === 'dark' || stored === 'system') preference = stored;
-  } catch {}
-  resetThemeBootstrap(preference, storage);
+  try { (storage ?? localStorage).setItem(THEME_BOOTSTRAP_KEY, JSON.stringify(createThemeBootstrap(settings))); } catch {}
 }

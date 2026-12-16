@@ -36,6 +36,7 @@ export interface StoredRuntimeGraphOptions {
   resolveResource:(key:string)=>{label:string;defaultMaxActiveTurns:number}|null;
   prepareRuntime?:StoredRuntimeConnectionOptions['prepareRuntime'];
   prepareInput?:StoredRuntimeConnectionOptions['prepareInput'];
+  prepareFollowupSteer?:ConstructorParameters<typeof StoredFollowups>[1]['prepareFollowupSteer'];
   readyForRecovery?:StoredRuntimeConnectionOptions['readyForRecovery'];
   afterTerminal?:(sessionId:string,completed:boolean)=>Promise<void>;
   capacityChanged?:(resourceKey:string)=>Promise<void>;
@@ -118,6 +119,7 @@ export class StoredRuntimeGraph {
       getAdapter:binding=>registry.get(binding.runtime.engine).interactions,onFailure:()=>this.report(),
       submitted:createStoredInteractionProjection(port,{...stream,storeId,generation,changed:id=>this.refresh(id)})});
     this.followups=new StoredFollowups(port,{storeId,generation,assertExclusiveWriter,getBinding:id=>this.connections.getBinding(id),changed:async id=>{void this.refreshFollowups(id).catch(()=>this.report('NATIVE_PUBLICATION_FAILED'));},diagnostic:()=>this.report(),
+      prepareFollowupSteer:options.prepareFollowupSteer,
       accepted:result=>stream.onMessageSaved(result.savedMessage,result.revision,{isCurrent:()=>!this.closing}),
       enqueue:async(batch,state)=>{
         const {first:record,ids,content,metadata,resume}=batch;

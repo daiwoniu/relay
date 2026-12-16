@@ -7,12 +7,12 @@ import { loadTsxForTest } from '../components/ui/tsx-test-helper.mjs';
 const stub = (path, source) => [new URL(path, import.meta.url).href, source];
 const { AuthProvider, useAuth } = await loadTsxForTest(new URL('./AuthContext.tsx', import.meta.url).href, new Map([
   stub('../stores/preview-preferences.ts', 'export const usePreviewPreferences = {};'),
+  stub('../stores/project-conversation-defaults.ts', 'export const useProjectConversationDefaults = {};'),
   stub('../analytics/tracker.ts', 'export const tracker = {reset(){},resume(){}};'),
   stub('../api/client.ts', 'export class ApiError extends Error {} export const AUTH_REQUIRED_EVENT = "auth-required";'),
   stub('../api/auth.ts', 'export async function login(username) {return {user: {id: username}};} export async function logout() {} export async function getCurrentUser() {}'),
   stub('./auth-state.ts', 'export const getInitialAuthFailureState = () => "guest"; export const getLoginErrorMessage = () => "error";'),
   stub('./authenticated-state.ts', 'export async function activateAuthenticatedClientState() {} export async function resetAuthenticatedClientState() {}'),
-  stub('../theme/theme-bootstrap.ts', 'export function resetThemeBootstrapFromLocalPreference() {}'),
 ]));
 
 test('设置回写同步检查当前身份，退出后短路，切换账号后使用新身份', async () => {

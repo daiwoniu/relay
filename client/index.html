@@ -28,11 +28,13 @@
           sakura: ['#fcf6fa', '#211620'],
         };
         var textScale = 'standard';
-        var publicShare = /^\/share(?:\/|$)/.test(window.location.pathname);
+        var pathname = window.location.pathname;
+        var publicShare = /^\/share(?:\/|$)/.test(pathname);
+        var publicPage = publicShare || pathname === '/news' || pathname === '/tools';
         try {
           var stored = localStorage.getItem('relay_theme');
           if (stored === 'light' || stored === 'dark' || stored === 'system') preference = stored;
-          if (!publicShare) {
+          if (!publicPage) {
             var mirror = JSON.parse(localStorage.getItem('relay_theme_bootstrap_v2') || 'null');
             if (mirror && typeof mirror === 'object' && Object.keys(mirror).length === 4 && mirror.version === 2
               && (mirror.basePreference === 'light' || mirror.basePreference === 'dark' || mirror.basePreference === 'system')
@@ -51,7 +53,8 @@
         document.documentElement.dataset.themePreference = preference;
         document.documentElement.dataset.colorStyle = colorStyle;
         document.documentElement.dataset.textScale = textScale;
-        document.documentElement.dataset.themeScope = publicShare ? 'public-share' : 'workspace';
+        document.documentElement.dataset.themeScope = publicShare ? 'public-share'
+          : pathname === '/news' ? 'public-news' : pathname === '/tools' ? 'public-tools' : 'workspace';
         var browserChromeColor = chromeColors[colorStyle][theme === 'dark' ? 1 : 0];
         document.querySelector('meta[name="theme-color"]').setAttribute('content', browserChromeColor);
       })();

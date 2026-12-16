@@ -35,6 +35,7 @@ interface Props {
   modelSettingsControl: ReactNode;
   onOpenMobileDetails: (details: ChatInputMobileDetails) => void;
   activeSessionId: string | null;
+  canManageSessionTrust: boolean;
   tokenUsageAvailable: boolean;
   contextUsage: {
     percent: number | null;
@@ -120,6 +121,7 @@ export default function ChatInputMetadataBar({
   modelSettingsControl,
   onOpenMobileDetails,
   activeSessionId,
+  canManageSessionTrust,
   tokenUsageAvailable,
   contextUsage,
   contextCompactionCount,
@@ -186,7 +188,7 @@ export default function ChatInputMetadataBar({
 
       <div className="composer-metadata-actions">
         <div className="min-w-0">{modelSettingsControl}</div>
-        <ApprovalTrustControl projectId={currentProjectId} sessionId={activeSessionId} isMobile={isMobile} />
+        <ApprovalTrustControl projectId={currentProjectId} sessionId={activeSessionId} canManageSessionTrust={canManageSessionTrust} isMobile={isMobile} />
         {activeSessionId && tokenUsageAvailable && (
           <HoverCard disabled={isMobile} placement="top" title="上下文用量" maxWidth="min(22rem, calc(100vw - 1rem))" openOnClick content={<div className="w-max max-w-full min-w-0 overflow-hidden">{contextUsageDetails}</div>}>
             <button type="button" onClick={() => { if (isMobile) onOpenMobileDetails('context'); }} className="composer-context-trigger" aria-label={contextCompactionCount >= 1 ? `${contextUsage.ariaLabel}，已自动整理 ${contextCompactionCount} 次` : contextUsage.ariaLabel}>

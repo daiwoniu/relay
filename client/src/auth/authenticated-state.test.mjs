@@ -11,6 +11,7 @@ test('切换账号清理用户内容但保留设备级主题和布局设置', ()
     ['relay_chat_location', 'session-a'], ['relay.local-notes.v1', 'notes-a'],
     ['relay:chat-draft:session-a', 'draft-a'], ['relay.project-engine.v1:project-a', 'codex'],
     ['relay_pending_approval_hidden_v1:user-a', 'hidden'], ['relay:engine-maintenance:user-a:opencode', 'op-1'], ['relay_theme', 'dark'],
+    ['relay_theme_bootstrap_v2', '{"version":2,"basePreference":"dark","colorStyle":"pine","textScale":"large"}'],
     ['relay.sidebar.width.v1', '300'],
   ]);
   const storage = {
@@ -18,7 +19,7 @@ test('切换账号清理用户内容但保留设备级主题和布局设置', ()
     removeItem(key) { values.delete(key); },
   };
   clearAuthenticatedLocalStorage(storage);
-  assert.deepEqual([...values.keys()].sort(), ['relay.sidebar.width.v1', 'relay_theme']);
+  assert.deepEqual([...values.keys()].sort(), ['relay.sidebar.width.v1', 'relay_theme', 'relay_theme_bootstrap_v2']);
 });
 
 test('认证成功后的缓存归属确认与聊天候选恢复由统一生命周期负责', () => {

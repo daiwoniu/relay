@@ -3,6 +3,17 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 const source = await readFile(new URL('./ApprovalTrustControl.tsx', import.meta.url), 'utf8');
+const input = await readFile(new URL('../chat/ChatInput.tsx', import.meta.url), 'utf8');
+const metadata = await readFile(new URL('../chat/ChatInputMetadataBar.tsx', import.meta.url), 'utf8');
+
+test('共享会话仅加载本账号的项目审核设置', () => {
+  assert.match(input, /canManageSessionTrust=\{Boolean\(user && \(user\.role === 'admin' \|\| currentSession\?\.owner\?\.id === user\.id\)\)\}/);
+  assert.match(metadata, /<ApprovalTrustControl[^>]+canManageSessionTrust=\{canManageSessionTrust\}/);
+  assert.match(source, /const sessionId = canManageSessionTrust \? activeSessionId : null/);
+  assert.match(source, /activate\(\{ projectId, sessionId \}\)/);
+  assert.match(source, /sessionId && <section aria-labelledby="session-trust-heading"/);
+  assert.match(source, /isSharedSession.*此会话的审核由会话所有者处理/);
+});
 
 test('授权信任入口复用桌面 Popover 和移动底部抽屉', () => {
   assert.match(source, /mobile=\{isMobile\}/);

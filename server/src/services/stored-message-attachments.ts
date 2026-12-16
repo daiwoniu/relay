@@ -1,5 +1,5 @@
 import { SendAttachmentDtoSchema,MessageAttachmentDtoSchema,type SendAttachmentDto,type MessageAttachmentDto } from '../contracts/index.js';
-import type { CoreStoragePort,StoragePrincipal,QueueClaim,StoredClaimedTurn,UploadReadScope } from '../storage/contracts.js';
+import type { CoreCommandInputs,CoreStoragePort,StoragePrincipal,QueueClaim,StoredClaimedTurn,UploadReadScope } from '../storage/contracts.js';
 import { parseStoragePrincipal,canonicalJson,StorageContractError } from '../storage/command-boundary.js';
 import { ProjectFileActivities } from '../uploads/project-file-activities.js';
 import { UploadPromoter } from '../uploads/upload-promoter.js';
@@ -62,6 +62,30 @@ export class StoredMessageAttachments{
       await guard();
     });
     return composeMessageCodexInput(payload.message.content,attachments);
+  }
+  async prepareFollowupSteer(
+    actor: Actor,
+    projectId: string,
+    input: Pick<CoreCommandInputs['followup.submit'], 'messageId' | 'content' | 'attachments'>,
+  ): Promise<string> {
+    const readScope = () => this.options.port.readUploadScope({ principal: actor, projectId });
+    const scope = await readScope();
+    assertUploadScope(scope, projectId, actor.userId);
+    const projectPath = await fs.realpath(scope.projectPath);
+    const guard = async () => {
+      if (this.closed) throw new StorageContractError('NOT_SUBMITTED');
+      await this.options.assertExclusiveWriter();
+      const current = await readScope();
+      assertUploadScope(current, projectId, actor.userId, scope);
+      if (await fs.realpath(current.projectPath) !== projectPath) throw new StorageContractError('CONFLICT');
+    };
+    return this.options.files.withMutation(scope, guard, async (signal) => {
+      await this.options.promoter.inspect({
+        projectPath, projectId, userId: actor.userId, messageId: input.messageId, attachments: input.attachments,
+      }, async () => { await guard(); return true; }, signal);
+      await guard();
+      return composeMessageCodexInput(input.content, input.attachments);
+    });
   }
   close(){this.closed=true;}
 }
