@@ -11,6 +11,7 @@ import { startRuntimeDiagnostics,stopRuntimeDiagnostics } from './system/runtime
 import { ensureProjectFilesAsync } from './default-workspace.js';
 import { assertBackendStopped } from './system/startup-port.js';
 import { formatRuntimeFailure } from './storage/runtime-failure-diagnostic.js';
+import { startEdgeExtensionBridge } from './browser/edge-extension.js';
 
 process.env.RELAY_STORAGE_DRIVER='native';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
@@ -19,10 +20,11 @@ let ownerHandedOff=false;
 let prepared:Awaited<ReturnType<typeof prepareStoredProductionApplication>>|undefined;
 let listener:Awaited<ReturnType<typeof listenStoredManagedApplication>>|undefined;
 let closing:Promise<void>|undefined;
+let closeEdgeExtension:(()=>Promise<void>)|undefined;
 const diagnostic=(code:string)=>console.warn(`[Relay] ${/^[A-Z_]{1,80}$/.test(code)?code:'NATIVE_DIAGNOSTIC'}`);
 const shutdown=()=>{
   if(closing)return closing;
-  const run=(async()=>{stopRuntimeDiagnostics();if(listener)await listener.close();else if(prepared)await prepared.close();else if(!ownerHandedOff)await initialized?.owner.release();})();
+  const run=(async()=>{stopRuntimeDiagnostics();await closeEdgeExtension?.();if(listener)await listener.close();else if(prepared)await prepared.close();else if(!ownerHandedOff)await initialized?.owner.release();})();
   closing=run;void run.catch(()=>{if(closing===run)closing=undefined;process.exitCode=1;diagnostic('NATIVE_SHUTDOWN_UNCONFIRMED');});return run;
 };
 try{
@@ -46,6 +48,18 @@ try{
     publicShares:{getClientId:getHttpClientIp}});
   const application=prepared;
   listener=await listenStoredManagedApplication({...application,get status(){return application.host.status;}},{hostname:config.backend.listenHost,port:config.backend.port});
+  if (process.platform === 'win32') {
+    try {
+      const directory = path.dirname(filename);
+      const [key, owner] = await Promise.all([
+        fs.readFile(path.join(directory, 'edge-extension-key'), 'utf8'),
+        fs.readFile(path.join(directory, 'edge-extension-owner'), 'utf8'),
+      ]);
+      closeEdgeExtension = (await startEdgeExtensionBridge(key.trim(), owner.trim())).close;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') diagnostic('EDGE_EXTENSION_BRIDGE_UNAVAILABLE');
+    }
+  }
   startRuntimeDiagnostics();console.log('[Relay] Native 持久化服务已就绪');
   process.on('SIGINT',()=>{void shutdown();});process.on('SIGTERM',()=>{void shutdown();});
   process.on('uncaughtException',()=>{process.exitCode=1;diagnostic('NATIVE_UNCAUGHT_EXCEPTION');void shutdown();});

@@ -3,6 +3,7 @@ import { ensureBrowserProfile } from './profile.js';
 import { startBrowserProxy } from './proxy.js';
 import { findBrowserSite, type BrowserSiteProfile } from './sites.js';
 import { desktopHandoffTimeoutMs, detectBrowserBlocker, type BrowserBlocker, type BrowserHandoffReason } from './handoff-guidance.js';
+import { edgeExtensionConnected, EdgeTaskWindow } from './edge-extension.js';
 
 export const browserModes = ['read', 'signed_in', 'handoff'] as const;
 type BrowserMode = typeof browserModes[number];
@@ -11,7 +12,7 @@ export type BrowserResult = { status: 'read'; title: string; text: string }
   | { status: 'sign_in_required'; reason: BrowserBlocker }
   | { status: 'cancelled' | 'busy' | 'unavailable' | 'target_required' | 'manual_not_requested' | 'access_blocked' | 'page_changed' };
 type WaitForOperator = (signal: AbortSignal, reason: BrowserHandoffReason) => Promise<boolean>;
-export type RunBrowser = (target: URL, mode: BrowserMode, signal: AbortSignal, wait: WaitForOperator) => Promise<BrowserResult>;
+export type RunBrowser = (target: URL, mode: BrowserMode, signal: AbortSignal, wait: WaitForOperator, owner?: string) => Promise<BrowserResult>;
 
 const readMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const qrImageSelector = 'img[id*="qrcode" i], img[src*="qrcode" i], img[class*="qrcode" i], [id*="qrcode" i] :is(img,canvas,svg), [class*="qrcode" i] :is(img,canvas,svg)';
@@ -188,8 +189,22 @@ async function withProfileLock<T>(directory: string, work: () => Promise<T>, bus
   }
 }
 
-export const runEdgeBrowser: RunBrowser = async (target, mode, signal, wait) => {
+export const runEdgeBrowser: RunBrowser = async (target, mode, signal, wait, owner) => {
   if (process.platform !== 'win32') return { status: 'unavailable' };
+  if (edgeExtensionConnected(owner)) {
+    const window = new EdgeTaskWindow(target, signal, owner);
+    try {
+      let result = mode === 'handoff' ? undefined : await window.read();
+      const reason = mode === 'handoff' ? 'requested' : mode === 'signed_in' ? result?.blocker : null;
+      if (reason) {
+        const handoff = await window.handoff(handoffSignal => wait(handoffSignal, reason));
+        if (handoff.status !== 'read') return handoff;
+        result = handoff.page;
+      }
+      if (signal.aborted) return { status: 'cancelled' };
+      return result ? browserReadResult(result, undefined, true) : { status: 'unavailable' };
+    } finally { window.close(); }
+  }
   const site = findBrowserSite(target.origin);
   const policy = mode === 'signed_in' ? site?.profile : undefined;
   const read = async (profile?: { directory: string; policy: BrowserSiteProfile }): Promise<BrowserResult> => {

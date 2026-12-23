@@ -86,7 +86,7 @@ export interface EngineAvailability {
 
 export interface EngineTurnOptions {
   /** Set only by the authenticated, stored desktop-owner dispatch. */
-  desktopBrowser?: { targets: readonly string[]; manualHandoff?: true;
+  desktopBrowser?: { targets: readonly string[]; manualHandoff?: true; owner?: string;
     target?: import('./host-session.js').HostTarget;
     execute?: (args: unknown) => Promise<import('../browser/interactive.js').ToolOutput>;
   };

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Relay 常用浏览器接入",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "storage", "scripting", "declarativeNetRequest"],
+  "host_permissions": ["https://*/*", "http://127.0.0.1/*"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "action": {"default_popup": "pair.html"}
+}

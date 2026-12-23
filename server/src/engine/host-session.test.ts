@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+import WebSocket from 'ws';
 import { connectHostTools, hostTarget } from './host-session.js';
 import { HOST_ACTION, type McpConfig } from './tool-bridge.js';
 import type { EngineConnectionOptions, EngineEvent, EngineTurnOptions } from './adapter.js';
@@ -9,17 +11,18 @@ import { WindowSession } from '../browser/window.js';
 import { createAcpInteractionAdapter } from './acp/interactions.js';
 import { DESKTOP_BROWSER_HANDOFF } from '../browser/handoff-guidance.js';
 import { deliverable } from '../messages/changed-files.js';
+import { startEdgeExtensionBridge } from '../browser/edge-extension.js';
 
 const scoped = { preferences: { modelId: null, reasoningEffort: null }, desktopBrowser: { targets: [], target: hostTarget('/交付 报告') } };
 const windows = process.platform === 'win32';
 
-function setup(engine: 'codex' | 'opencode' | 'codebuddy' | 'doubao' | 'zcode', isolated = false) {
+function setup(engine: 'codex' | 'opencode' | 'codebuddy' | 'doubao' | 'zcode', isolated = false, observe?: (event: EngineEvent) => void) {
   const events: EngineEvent[] = [];
   let bound!: EngineConnectionOptions, sent: EngineTurnOptions | undefined, prompt = '';
   const connection = connectHostTools(engine, {
     sessionId: 's', externalSessionId: 'e', initialTurnOptions: scoped, cwd: process.cwd(),
     ...(isolated ? { executionScope: 'feishu' as const } : {}),
-    onSessionReady() {}, onClosed() {}, onEvent(event) { events.push(event.payload); },
+    onSessionReady() {}, onClosed() {}, onEvent(event) { events.push(event.payload); observe?.(event.payload); },
   }, opts => {
     bound = opts;
     return {
@@ -61,6 +64,42 @@ test('only an explicit delivery turn can register a project file', { skip: !wind
     h.emit({type:'turn_start',turnId:'read'});
     await assert.rejects(h.sent()!.desktopBrowser!.execute!({action:'deliver',value:'package.json'}));
   }
+});
+
+test('explicit /浏览器 handoff uses the original paired task tab even before any page can be read', { skip: !windows }, async t => {
+  const key = 'd'.repeat(64);
+  const bridge = await startEdgeExtensionBridge(key, 'owner', 0);
+  const extension = new WebSocket(`ws://127.0.0.1:${bridge.port}/relay-edge`, {
+    origin: `chrome-extension://${'d'.repeat(32)}`,
+  });
+  const h = setup('codex', false, event => {
+    if (event.type === 'server_request') h.connection.respondToInteraction(event.requestId, { decision: 'continue' });
+  });
+  t.after(async () => { h.connection.close(); await bridge.close(); });
+  await once(extension, 'open');
+  const ready = once(extension, 'message');
+  extension.send(key);
+  await ready;
+  const commands: { id: string; action: string; task: string; manual?: boolean }[] = [];
+  extension.on('message', raw => {
+    const command = JSON.parse(String(raw));
+    commands.push(command);
+    extension.send(JSON.stringify({
+      id: command.id, ok: true,
+      ...(command.action === 'snapshot' ? { page: { title: '看板', text: '登录后的页面内容', blocker: null } } : {}),
+    }));
+  });
+  const url = 'https://1.1.1.1/';
+  h.connection.send('q', { ...scoped, desktopBrowser: {
+    targets: [url], target: { browser: url }, owner: 'owner', manualHandoff: true,
+  } });
+  h.emit({ type: 'turn_start', turnId: 'browser' });
+  const execute = h.sent()!.desktopBrowser!.execute!;
+  assert.match((await execute({ action: 'snapshot' })).text, /登录后的页面内容/);
+  await execute({ action: 'snapshot' });
+  assert.deepEqual(commands.map(command => command.action), ['open', 'takeover', 'resume', 'snapshot', 'snapshot']);
+  assert.equal(commands[0]?.manual, true);
+  assert.equal(new Set(commands.map(command => command.task)).size, 1);
 });
 
 test('dynamic tools require active turn; final links survive turn_complete but not cancellation', { skip: !windows }, async () => {

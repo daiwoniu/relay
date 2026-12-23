@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { parseBrowserTarget } from '../browser/proxy.js';
 import { InteractivePage, type ToolOutput } from '../browser/interactive.js';
+import { edgeExtensionConnected, EdgeTaskWindow } from '../browser/edge-extension.js';
 import { WindowSession } from '../browser/window.js';
-import { DESKTOP_BROWSER_HANDOFF, desktopHandoffTimeoutMs } from '../browser/handoff-guidance.js';
+import { browserHandoffGuidance, DESKTOP_BROWSER_HANDOFF, desktopHandoffTimeoutMs } from '../browser/handoff-guidance.js';
 import { deliverable } from '../messages/changed-files.js';
-import type { EngineConnection, EngineConnectionOptions, EngineEvent } from './adapter.js';
+import type { EngineConnection, EngineConnectionOptions, EngineEvent, EngineTurnOptions } from './adapter.js';
 import type { EngineId } from './types.js';
 import { createEngineEventEmitter, matchesLiveTurn } from './events.js';
 import { hostTools } from './host-tools.js';
@@ -34,26 +35,38 @@ class HostTurn {
   readonly ticket = randomUUID();
   private controller = new AbortController();
   private page?: InteractivePage;
+  private edgeTask?: EdgeTaskWindow;
   private window?: WindowSession;
   private pending?: { id: string; finish: (allow: boolean) => void };
   private busy = false;
+  private manualHandoffStarted = false;
   private artifacts = new Set<string>();
   turnId?: string;
   constructor(private target: HostTarget, private root: string | undefined,
+    private browserScope: Pick<NonNullable<EngineTurnOptions['desktopBrowser']>, 'owner' | 'manualHandoff'>,
     private emit: (event: EngineEvent, turn: string) => void) {}
 
-  private confirm = (message: string): Promise<boolean> => {
-    if (!this.turnId || this.controller.signal.aborted || this.pending || message.length > 450) return Promise.resolve(false);
+  private confirm = (message: string, cancelled?: AbortSignal): Promise<boolean> =>
+    this.waitForOperator('确认本次操作', message + '\n点「继续」仅允许此次操作。', cancelled);
+
+  private waitForOperator(title: string, message: string, cancelled?: AbortSignal): Promise<boolean> {
+    if (!this.turnId || this.controller.signal.aborted || cancelled?.aborted || this.pending || message.length > 450) return Promise.resolve(false);
     const id = 'relay-host-' + randomUUID();
     const turn = this.turnId;
+    const timeout = cancelled ?? AbortSignal.timeout(desktopHandoffTimeoutMs);
     return new Promise(resolve => {
-      const timer = setTimeout(() => {
+      const expire = () => {
         this.pending?.finish(false);
         this.emit({ type: 'server_request_resolved', requestId: id }, turn);
-      }, desktopHandoffTimeoutMs).unref();
-      this.pending = { id, finish: allow => { clearTimeout(timer); this.pending = undefined; resolve(allow); } };
+      };
+      timeout.addEventListener('abort', expire, { once: true });
+      this.pending = { id, finish: allow => {
+        timeout.removeEventListener('abort', expire);
+        this.pending = undefined;
+        resolve(allow);
+      } };
       this.emit({ type: 'server_request', method: DESKTOP_BROWSER_HANDOFF, requestId: id,
-        params: { title: '确认本次操作', message: message + '\n点「继续」仅允许此次操作。' } }, turn);
+        params: { title, message } }, turn);
     });
   };
 
@@ -79,8 +92,15 @@ class HostTurn {
       }
       let output: ToolOutput;
       if ('browser' in this.target) {
-        this.page ??= new InteractivePage(new URL(this.target.browser), this.confirm);
-        output = await this.page.run(action, id, value);
+        const target = new URL(this.target.browser);
+        if (!this.page && !this.edgeTask && edgeExtensionConnected(this.browserScope.owner)) {
+          this.edgeTask = new EdgeTaskWindow(target, signal, this.browserScope.owner);
+        }
+        if (this.edgeTask) output = await this.runEdgeTask(this.edgeTask, target, action, id, value);
+        else {
+          this.page ??= new InteractivePage(target, this.confirm);
+          output = await this.page.run(action, id, value);
+        }
       } else if ('window' in this.target) {
         this.window ??= new WindowSession(this.target.window, this.confirm, signal);
         output = await this.window.run(action, id, value);
@@ -95,6 +115,32 @@ class HostTurn {
     }
   }
 
+  private async runEdgeTask(window: EdgeTaskWindow, target: URL, action: string, id?: number, value?: string): Promise<ToolOutput> {
+    if (action === 'screenshot') return { text: '常用 Edge 任务窗口支持读取页面文字和控件，当前未提供后台截图。' };
+    if (action !== 'snapshot' && action !== 'click' && action !== 'fill' && action !== 'scroll') throw new Error('out of scope');
+    if (action === 'click' || action === 'fill') {
+      if (!id || action === 'fill' && !value) throw new Error('invalid control');
+      const control = await window.read('describe', id, action);
+      const verb = action === 'click' ? '点击' : `填写 ${value}`;
+      const cancelled = AbortSignal.any([window.closedSignal, AbortSignal.timeout(desktopHandoffTimeoutMs)]);
+      if (!control || !await this.confirm(`${target.origin} ${verb} → ${control.text}`, cancelled)) throw new Error('not approved');
+    }
+    const initialHandoff = !this.manualHandoffStarted && this.browserScope.manualHandoff === true && action === 'snapshot';
+    if (initialHandoff) this.manualHandoffStarted = true;
+    let result = initialHandoff ? undefined : await window.read(action, id, value);
+    const handoffReason = initialHandoff ? 'requested' : result?.blocker;
+    if (handoffReason) {
+      const instructions = initialHandoff ? '在 Edge 的独立任务窗口完成你要接手的操作'
+        : '在 Edge 的独立任务窗口完成登录或验证，等原窗口返回目标网站';
+      const guidance = browserHandoffGuidance(handoffReason, target.hostname, instructions);
+      const handoff = await window.handoff(signal => this.waitForOperator(guidance.title, guidance.message, signal));
+      if (handoff.status !== 'read') throw new Error(handoff.status);
+      result = handoff.page;
+    }
+    if (!result) throw new Error('not completed');
+    return { text: [target.origin, result.title, result.text].join('\n') };
+  }
+
   appendArtifacts(content: string) {
     const files = [...this.artifacts].filter(file => deliverable(this.root, file));
     if (!files.length || !content.trim()) return content;
@@ -105,6 +151,7 @@ class HostTurn {
   close(discard = true) {
     this.controller.abort();
     this.page?.close();
+    this.edgeTask?.close();
     if (this.pending) {
       const { id, finish } = this.pending;
       finish(false);
@@ -155,7 +202,7 @@ export function connectHostTools(engine: EngineId, options: EngineConnectionOpti
       if (!turn || !scope?.target) return connection.send(content, turn);
       const target = scope.target;
       if ('browser' in target && !scope.targets.includes(target.browser)) return connection.send(content, turn);
-      const active = new HostTurn(target, options.cwd, (event, externalTurnId) => {
+      const active = new HostTurn(target, options.cwd, scope, (event, externalTurnId) => {
         if (current === active) emit(event, { source: 'realtime', externalTurnId, eventId: randomUUID() });
       });
       current = active;

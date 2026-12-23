@@ -5,6 +5,7 @@ import { JsonRpcCore } from '../engine/json-rpc/core.js';
 import { WebSocketJsonRpcTransport, WebSocketTransportParseError } from '../engine/transports/websocket.js';
 import { parseRelayFileChangeReport, RELAY_FILE_CHANGE_REPORT_TOOL } from '../messages/file-change-report.js';
 import { HOST_ACTION } from '../engine/tool-bridge.js';
+import { edgeExtensionConnected } from '../browser/edge-extension.js';
 import { loadRecoveryTurn, resolveRecoveryTurn, type RecoveryTurnStatus } from './turn-recovery.js';
 import { resolveCodexEndpoint } from './endpoint.js';
 import { steerCodexTurn } from './client-steer.js';
@@ -1034,6 +1035,13 @@ function handleDesktopToolRequest(session: CodexSession, id: string | number, pa
       }, reject).catch(() => {});
       return;
     }
+    if (params.tool === DESKTOP_BROWSER_TOOL && scope.target && 'browser' in scope.target && edgeExtensionConnected(scope.owner)) {
+      sendServerRequestResult(session, id, {
+        success: false,
+        contentItems: [{ type: 'inputText', text: '本轮 /浏览器 请继续使用 relay_host_action，避免另开任务窗口。' }],
+      });
+      return;
+    }
     const finish = (result: { status: string }) => {
       if (isCurrentTurn()) sendServerRequestResult(session, id, {
         contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success: result.status === 'read' || result.status === 'confirmed',
@@ -1044,7 +1052,7 @@ function handleDesktopToolRequest(session: CodexSession, id: string | number, pa
     };
     const operation = params.tool === DESKTOP_ACTION_TOOL
       ? session.desktopBrowser.waitForDesktopAction(params.arguments, emit)
-      : session.desktopBrowser.run(scope.targets, params.arguments, emit, scope.manualHandoff === true);
+      : session.desktopBrowser.run(scope.targets, params.arguments, emit, scope.manualHandoff === true, scope.owner);
     void operation.then(finish, () => finish({ status: 'unavailable' })).catch(() => {});
   });
 }

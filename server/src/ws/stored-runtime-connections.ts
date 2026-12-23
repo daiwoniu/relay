@@ -538,7 +538,7 @@ export class StoredRuntimeConnections implements StoredQueuedTurnPorts {
           const prompt = formatFeishuTurnPrompt(content, { fromFeishu: isFeishuExecutionResource(claim.resourceKey),
             handoff: payload.feishuHandoff, senderDisplayName: payload.feishuSenderDisplayName });
           runtime.engineConnection.send(prompt,{preferences,...(payload.browserDesktopAllowed
-            ?{desktopBrowser:{targets:browserTargetsFromUserMessage(payload.message.content),
+            ?{desktopBrowser:{targets:browserTargetsFromUserMessage(payload.message.content),owner:payload.session.ownerUserId,
               target:hostTarget(payload.message.content),
               ...(browserManualHandoffRequested(payload.message.content)?{manualHandoff:true}:{})}}:{})});
         },

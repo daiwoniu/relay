@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Relay 浏览器连接</title>
+<style>
+body { font: 14px system-ui; margin: 16px; width: 300px; }
+input { display: block; width: 100%; box-sizing: border-box; margin-block: 8px; }
+button { margin-right: 8px; }
+</style>
+<form>
+  <label for="key">Relay 本机连接密钥</label>
+  <input id="key" type="password" autocomplete="off" required pattern="[a-f0-9]{64}">
+  <button>连接</button><button type="button" id="disconnect">断开</button>
+</form>
+<p id="status" role="status"></p>
+<script src="pair.js"></script>
+</html>
