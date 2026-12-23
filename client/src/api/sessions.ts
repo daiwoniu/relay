@@ -16,6 +16,7 @@ import type {
   SessionUpdateResponseDto,
 } from '../generated/relay-contracts';
 import { jsonBody, requestJson } from './client';
+import { measureBrowserStage } from '../utils/local-latency';
 import { cancelLocalResourceDeletion, markLocalResourceDeletion } from '../stores/resource-deletion-notice';
 
 export const MESSAGE_PAGE_SIZE = 30;
@@ -123,11 +124,12 @@ export function getMessagePage(
   } else if (options.knownRevision !== undefined && options.knownRevision !== null) {
     params.set('knownRevision', String(options.knownRevision));
   }
-  return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/message-page?${params.toString()}`, {
+  const started = performance.now();
+  return requestJson<MessagePageResultDto>(`/api/sessions/${encodeURIComponent(sessionId)}/message-page?${params.toString()}`, {
     cache: 'no-store',
     signal: options.signal,
     timeoutMs: options.timeoutMs,
-  });
+  }).finally(() => { if (!options.cursor && !options.signal?.aborted) measureBrowserStage('message-page', started); });
 }
 
 export function getMessageDetails(

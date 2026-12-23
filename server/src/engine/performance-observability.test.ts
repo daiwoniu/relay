@@ -13,6 +13,7 @@ test('collector emits one white-listed duration record at terminal', () => {
     connectionReused: false,
     recovery: false,
     startedAt: 100,
+    queuedAt: 80,
     write: (line) => lines.push(line),
   });
 
@@ -24,6 +25,8 @@ test('collector emits one white-listed duration record at terminal', () => {
   observation.mark('provider_request_sent', 260);
   observation.mark('provider_turn_started', 300);
   observation.mark('first_engine_output', 410);
+  observation.mark('first_assistant_text', 460);
+  observation.mark('first_assistant_text', 470);
   observation.finish('completed', 600);
   observation.close();
   observation.close();
@@ -36,6 +39,8 @@ test('collector emits one white-listed duration record at terminal', () => {
     connectionReused: false,
     recovery: false,
     outcome: 'completed',
+    queueWaitMs: 20,
+    dispatchMs: 160,
     connectionMs: 20,
     initializeMs: 40,
     configurationMs: 20,
@@ -43,6 +48,7 @@ test('collector emits one white-listed duration record at terminal', () => {
     requestSendMs: 10,
     turnStartMs: 40,
     firstOutputMs: 150,
+    firstTextMs: 200,
     terminalMs: 340,
     totalMs: 500,
   });
@@ -62,6 +68,7 @@ test('collector marks recovery and never logs unsupported failure or close field
   observation.mark('connection_started', 1_010);
   observation.mark('transport_opened', 1_030);
   observation.mark('transport_opened', 9_999);
+  observation.mark('recovery_snapshot_received', 1_060);
   observation.finish('failed', 1_080);
   observation.close();
 
@@ -73,10 +80,11 @@ test('collector marks recovery and never logs unsupported failure or close field
     recovery: true,
     outcome: 'failed',
     connectionMs: 20,
+    recoverySnapshotMs: 50,
     totalMs: 80,
   });
   assert.deepEqual(Object.keys(record).sort(), [
-    'connectionMs', 'connectionReused', 'engine', 'existingSession', 'outcome', 'recovery', 'totalMs',
+    'connectionMs', 'connectionReused', 'engine', 'existingSession', 'outcome', 'recovery', 'recoverySnapshotMs', 'totalMs',
   ]);
 });
 

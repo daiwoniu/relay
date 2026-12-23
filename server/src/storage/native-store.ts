@@ -14,7 +14,7 @@ import { assertMaintenanceAdmission,acquireMaintenanceFence,releaseMaintenanceFe
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { canonicalJson, operationIdentity, parseCommandEnvelope, parseStoragePrincipal, StorageContractError } from './command-boundary.js';
+import { canonicalJson, operationIdentity, parseCommandEnvelope, parseStoragePrincipal, recoveryPreparationOperationId, StorageContractError } from './command-boundary.js';
 import type { CoreCommandName, CommandResult, CoreStoragePort, FinalOperationRecord, StoragePrincipal, StoredMessage, StorageCommandEnvelope, TrashReadInputs } from './contracts.js';
 import { markSessionResultRead } from '../db/session-attention.js';
 import { createSessionHostContextDelivery } from '../db/session-host-context.js';
@@ -1457,10 +1457,7 @@ export class NativeStore {
           }
           value = { updated: Number(updated) > 0 };
         } else if (request.command.name === 'turn.bindExternalSession') {
-          const recoveringBinding=data.expectedExternalSessionId!==null&&data.externalSessionId===data.expectedExternalSessionId
-            &&!!this.get(`SELECT 1 FROM _relay_storage_operations WHERE scope_session_id=? AND command_name='turn.prepareRecovery'
-              AND json_extract(principal_json,'$.attemptId')=? AND json_extract(principal_json,'$.connectionId')=? AND json_extract(principal_json,'$.runtimeVersion')=? LIMIT 1`,
-              [data.sessionId,(request.principal as Runtime).attemptId,(request.principal as Runtime).connectionId,(request.principal as Runtime).runtimeVersion]);
+          const runtime = request.principal as Runtime;
           const row = this.get(`SELECT s.engine,s.engine_bound,s.engine_session_id,s.codex_thread_id,s.status FROM sessions s
             JOIN projects p ON p.id=s.project_id JOIN engine_resource_leases l ON l.session_id=s.id AND l.attempt_id=s.active_attempt_id
             WHERE s.id=? AND s.deleted_at IS NULL AND p.deleted_at IS NULL AND l.state IN ('claimed','running') AND l.engine_id=s.engine`, [data.sessionId]);
@@ -1469,9 +1466,14 @@ export class NativeStore {
             || row.engine_session_id !== data.expectedExternalSessionId
             || data.expectedExternalSessionId !== null && data.externalSessionId !== data.expectedExternalSessionId
             || row.codex_thread_id !== null && (row.engine !== 'codex' || row.codex_thread_id !== data.expectedExternalSessionId)) deny('CONFLICT');
-          if (!recoveringBinding&&this.get(`SELECT 1 FROM _relay_storage_operations WHERE command_name='turn.requestStop' AND scope_session_id=?
+          const stopRequested = this.get(`SELECT 1 FROM _relay_storage_operations WHERE command_name='turn.requestStop' AND scope_session_id=?
             AND json_extract(result_json,'$.attemptId')=? AND json_extract(result_json,'$.requested')=1 LIMIT 1`,
-            [data.sessionId, (request.principal as Runtime).attemptId])) deny('CONFLICT');
+            [data.sessionId, runtime.attemptId]);
+          if (stopRequested && (data.expectedExternalSessionId === null || !this.get(`SELECT 1 FROM _relay_storage_operations
+            WHERE operation_id=? AND scope_session_id=? AND command_name='turn.prepareRecovery'
+            AND json_extract(principal_json,'$.attemptId')=? AND json_extract(principal_json,'$.connectionId')=?
+            AND json_extract(principal_json,'$.runtimeVersion')=?`,
+            [recoveryPreparationOperationId(runtime), data.sessionId, runtime.attemptId, runtime.connectionId, runtime.runtimeVersion]))) deny('CONFLICT');
           if (this.get(`SELECT 1 FROM sessions WHERE id<>? AND engine=? AND
             (engine_session_id=? OR (?='codex' AND codex_thread_id=?)) LIMIT 1`,
             [data.sessionId,data.engineId,data.externalSessionId,data.engineId,data.externalSessionId])) deny('CONFLICT');

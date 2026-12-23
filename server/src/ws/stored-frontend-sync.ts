@@ -7,6 +7,7 @@ import { StoredFrontendHub, type SyncContext, type PreparedFrontendSync } from '
 import { presentProcessItems } from '../messages/presenter.js';
 import { collectPendingApprovals } from './pending-approvals.js';
 import { presentRuntimeSession } from './frontend-runtime-policy.js';
+import { reportLocalLatency } from '../system/local-latency.js';
 
 function stale():never{throw new Error('FRONTEND_SNAPSHOT_STALE');}
 function matchesAttempt(runtime:SessionRuntime,attemptId:string|null){return runtime.attemptId===attemptId||attemptId===null&&!runtime.isRunning&&!runtime.isStopping&&runtime.pendingInteractions.size>0&&[...runtime.pendingInteractions.values()].every(p=>p.standalone);}
@@ -109,8 +110,10 @@ export class StoredFrontendSync {
     if(handshake&&!await handshake)return false;
     return this.options.hub.initialize(client,context=>this.initial(context,false,live));
   }
-  subscribe(client:FrontendClient,sessionId:string,active=true,includeMessages=true){
-    return this.options.hub.synchronize(client,sessionId,{active,includeMessages},(context)=>this.session(context,sessionId,active&&includeMessages));
+  async subscribe(client:FrontendClient,sessionId:string,active=true,includeMessages=true){
+    const started=performance.now();
+    try{return await this.options.hub.synchronize(client,sessionId,{active,includeMessages},(context)=>this.session(context,sessionId,active&&includeMessages));}
+    finally{if(active)reportLocalLatency('session.subscribe',started);}
   }
   unsubscribe(client:FrontendClient,sessionId:string){this.options.hub.unsubscribe(client,sessionId);return this.options.hub.initialize(client,(context)=>this.initial(context,false));}
 }

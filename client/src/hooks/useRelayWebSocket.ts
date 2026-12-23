@@ -48,6 +48,7 @@ import { BackgroundRuntimeCache } from './background-runtime-cache';
 import { selectLiveSessionSubscriptions } from './session-subscription-policy';
 import { findMissingResourceIds, getResourceInventory } from '../components/layout/resource-inventory';
 import { consumeLocalResourceDeletion, publishResourceDeletionNotice } from '../stores/resource-deletion-notice';
+import { measureBrowserStage } from '../utils/local-latency';
 
 function sendFrontendCommand(ws: WebSocket, command: FrontendCommand): void {
   ws.send(JSON.stringify(command));
@@ -709,6 +710,7 @@ export function useRelayWebSocket() {
         storeRef.current.updateSessionStatus(sessionId, 'pending');
       }
       try {
+        const prepareStarted=performance.now();
         const basicClientDiagnostics = collectBasicClientDiagnostics();
         const [clientEnvironment, clientDiagnostics] = await Promise.all([
           waitForClientEnvironment(clientEnvironmentPromiseRef.current, clientEnvironmentRef.current),
@@ -730,6 +732,8 @@ export function useRelayWebSocket() {
         if (workspaceTaskId && workspaceId) payload.workspaceId = workspaceId;
         if (replyToAsyncQuestionId) payload.replyToAsyncQuestionId = replyToAsyncQuestionId;
         if (attachments?.length) payload.attachments = attachments;
+        measureBrowserStage('send-preparation',prepareStarted);
+        const confirmationStarted=performance.now();
         const confirmation = pendingSendManagerRef.current.wait(confirmedMessageId, {
           sessionId,
           onVerifying: () => onConfirmationState?.('verifying'),
@@ -743,7 +747,8 @@ export function useRelayWebSocket() {
             error instanceof Error ? error.message : '消息发送失败',
           );
         }
-        await confirmation;
+        try { await confirmation; }
+        finally { measureBrowserStage('send-settlement',confirmationStarted); }
       } catch (error) {
         const current = useChatStore.getState();
         if (!isRunningFollowup && current.streaming.streamingSessionId === sessionId && current.streaming.isWaiting

@@ -57,7 +57,7 @@ export function queueDispatch(db:DB,input:Parameters<CoreStoragePort['checkQueue
 export function claimedPayload(db:DB,c:QueueClaim):StoredClaimedTurn|null{
   const row=db.get(`SELECT m.id,m.session_id,m.turn_id,m.content,m.metadata,
     s.owner_user_id,owner.role AS owner_role,s.project_id,p.path,s.engine_session_id,s.engine_metadata,s.context_compaction_count,
-    s.engine_preferences_revision,s.selected_model_id,s.selected_reasoning_effort,s.selected_service_tier,q.claimed_at
+    s.engine_preferences_revision,s.selected_model_id,s.selected_reasoning_effort,s.selected_service_tier,q.claimed_at,q.created_at AS queued_at
     FROM messages m JOIN sessions s ON s.id=m.session_id JOIN projects p ON p.id=s.project_id
     JOIN users owner ON owner.id=s.owner_user_id
     JOIN engine_queue_entries q ON q.session_id=s.id AND q.attempt_id=m.turn_id
@@ -76,7 +76,7 @@ export function claimedPayload(db:DB,c:QueueClaim):StoredClaimedTurn|null{
     : hasFeishu ? db.get(`SELECT h.handoff FROM feishu_im_matter_sessions h WHERE h.session_id=? AND h.handoff IS NOT NULL
     AND NOT EXISTS(SELECT 1 FROM messages prior WHERE prior.session_id=h.session_id AND prior.role='assistant'
       AND prior.phase='final_answer' AND COALESCE(prior.stopped,0)=0 AND length(trim(prior.content))>0)`, [c.sessionId])?.handoff : null;
-  const data:Omit<StoredClaimedTurn,'sourceDigest'>={claimedAt:row.claimed_at,message:{id:row.id,sessionId:row.session_id,attemptId:row.turn_id,content:row.content,metadata:row.metadata},
+  const data:Omit<StoredClaimedTurn,'sourceDigest'>={claimedAt:row.claimed_at,queuedAt:row.queued_at,message:{id:row.id,sessionId:row.session_id,attemptId:row.turn_id,content:row.content,metadata:row.metadata},
     ...(hostTools[c.engineId].desktop && c.requestedByUserId === row.owner_user_id && row.owner_role === 'admin'
       && !isFeishuExecutionResource(c.resourceKey) ? { browserDesktopAllowed: true } : {}),
     ...(typeof handoff === 'string' ? { feishuHandoff: handoff } : {}),

@@ -3,7 +3,7 @@ import { RuntimeStorage } from '../storage/runtime-storage.js';
 import type { RuntimeFailureDiagnostic } from '../storage/runtime-storage.js';
 import type { EngineEventEnvelope } from './events.js';
 import type { SessionRuntime } from './runtime.js';
-import { observeEnginePerformanceEvent } from './runtime-performance.js';
+import { closePerformanceObservation } from './runtime-performance.js';
 
 type Handler = Parameters<RuntimeStorage['process']>[1];
 type Options = {
@@ -52,7 +52,6 @@ export class StoredRuntimeEvents {
       this.runtime.turnStartTime = started.value.startedAt;
       if (started.value.status === 'stopping') this.runtime.isStopping = true;
     }
-    observeEnginePerformanceEvent(this.runtime, event.payload);
     try { await this.runtime.observeEngineEvent?.(event); }
     catch { /* Optional diagnostics cannot fail the authoritative write chain. */ }
     context.guard.assertCurrent();
@@ -76,6 +75,7 @@ export class StoredRuntimeEvents {
   }
   async close() {
     this.retired = true; // Invalidate before awaiting accepted work or Worker retirement.
+    closePerformanceObservation(this.runtime);
     await this.storage.close();
   }
 }

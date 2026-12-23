@@ -15,7 +15,7 @@ import PageHostingIcon from '../icons/PageHostingIcon';
 import { MenuIcon } from '../icons/MenuIcon';
 import ProgressiveCodePreview from './ProgressiveCodePreview';
 import { formatGitDiffHunkHeader } from './git-diff-hunk';
-import { readFileGitDiff, type FileGitDiffResult } from '../../api/filesystem';
+import { readFileGitDiff, revealFileInExplorer, type FileGitDiffResult } from '../../api/filesystem';
 import PreviewState from './PreviewState';
 import ImageFilePreview from './ImageFilePreview';
 import { getFilePreviewView, isMarkdownPreview, markdownLineAtViewport, markdownLineTarget, supportsRenderedPreview, type FilePreviewView } from './file-preview-view';
@@ -43,6 +43,7 @@ const SESSION_LIST_DIVIDER_WIDTH = 8;
 const SESSION_LIST_PREVIEW_MIN_WIDTH = 330;
 
 const PREVIEW_ACTION_ICON_PATHS: Record<string, string> = {
+  explorer: 'M2.5 4h4l1.5 1.5h5.5v6.75h-11z',
   refresh: 'M13 6a5.2 5.2 0 10.2 3M13 2.5V6H9.5',
   open: 'M9 2.5h4.5V7M13 3 7 9M6 3H3.5a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1H12a1 1 0 0 0 1-1V10',
   download: 'M8 2v8m0 0L5 7m3 3l3-3M3 13h10',
@@ -236,6 +237,7 @@ export default function RightPanelContent({
   const { user } = useAuth();
   const [moreMenu, setMoreMenu] = useState<{tabId:string;rect:DOMRect}|null>(null);
   const [expandedActions, setExpandedActions] = useState(false);
+  const [explorerStatus, setExplorerStatus] = useState<{ tabId: string; opening: boolean; error?: string } | null>(null);
   const contextRef = useRef<HTMLDivElement>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
   const pathMeasureRef = useRef<HTMLSpanElement>(null);
@@ -295,7 +297,27 @@ export default function RightPanelContent({
   }, [activeTab?.id, activeTab?.content, activeTab?.title, canOpenStandalone, htmlPreviewImages]);
   const externalPath = Boolean(activeTab?.fileAccessToken);
   const canAddHosting = user?.role==='admin' && /\.html?$/i.test(activeTab?.sourcePath||activeTab?.title||'') && !activeTab?.previewError;
+  const canRevealInExplorer = activeTab?.fileMetadata?.canRevealInExplorer === true;
+  async function openInExplorer(tab: RightPanelTab) {
+    setExplorerStatus({ tabId: tab.id, opening: true });
+    try {
+      await revealFileInExplorer(tab.sourcePath || tab.title, tab.fileAccessToken);
+      setExplorerStatus(null);
+    } catch (cause) {
+      setExplorerStatus({
+        tabId: tab.id,
+        opening: false,
+        error: cause instanceof Error ? cause.message : '暂时无法在资源管理器中打开',
+      });
+    }
+  }
   const extraActions: ContextMenuItem[] = activeTab ? [
+    ...(canRevealInExplorer ? [{
+      id: 'explorer',
+      label: explorerStatus?.opening && explorerStatus.tabId === activeTab.id ? '正在打开资源管理器…' : '在资源管理器中打开',
+      disabled: explorerStatus?.opening || activeTab.fileMetadataLoading,
+      onSelect: () => openInExplorer(activeTab),
+    }] : []),
     {id:'refresh',label:'刷新文件',disabled:activeTab.loading,onSelect:()=>onRefresh(activeTab)},
     ...(canOpenStandalone ? [{ id: 'open', label: '在新标签页打开 HTML', onSelect: () => {
       featureAction('file_preview', 'open_external', 'preview_toolbar');
@@ -336,7 +358,7 @@ export default function RightPanelContent({
     theme.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-text-scale','data-theme']});
     document.fonts?.addEventListener('loadingdone',measure);
     return()=>{resize.disconnect();theme.disconnect();document.fonts?.removeEventListener('loadingdone',measure);};
-  },[activeTab?.id,activeTab?.title,externalPath,settingsOpen,isMobile,canOpenStandalone,canAddHosting]);
+  },[activeTab?.id,activeTab?.title,externalPath,settingsOpen,isMobile,canOpenStandalone,canAddHosting,canRevealInExplorer]);
   const codeMarkdown = useMemo(
     () => largeCodePreview ? '' : activeTab?.language ? buildCodePreviewMarkdown(activeTab.content, activeTab.language) : '',
     [activeTab?.content, activeTab?.language, largeCodePreview],
@@ -671,6 +693,9 @@ export default function RightPanelContent({
               {!expandedActions&&moreMenu?.tabId===activeTab.id&&<ContextMenu open anchorRect={moreMenu.rect} mobile={isMobile} label="更多文件操作" onClose={()=>setMoreMenu(null)} items={extraActions} />}
               </div>
             </div>
+        )}
+        {explorerStatus?.error && explorerStatus.tabId === activeTab?.id && (
+          <div role="alert" className="px-2.5 py-1 text-xs text-[var(--color-status-danger)]">{explorerStatus.error}</div>
         )}
         {!hasTabs ? (
           <PreviewState title="还没有打开文件" description={sessionChanges

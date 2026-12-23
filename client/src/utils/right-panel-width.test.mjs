@@ -6,6 +6,7 @@ import {
   RIGHT_PANEL_DEFAULT_WIDTH,
   RIGHT_PANEL_MAX_WIDTH,
   RIGHT_PANEL_MIN_WIDTH,
+  canDockRightPanel,
   clampRightPanelWidth,
   getRightPanelMaxWidth,
   getRightPanelWidthFromKey,
@@ -43,6 +44,15 @@ test('桌面预览受窗口宽度约束，预览设置计入面板总宽度', ()
   assert.equal(getRightPanelWidthFromKey(420, 'End', maxWidth), maxWidth);
 });
 
+test('并排预览给消息区留出 600 px，并随工作区、预览或设置宽度调整', () => {
+  assert.equal(canDockRightPanel(1020, 420), true);
+  assert.equal(canDockRightPanel(1020, 421), false);
+  assert.equal(canDockRightPanel(1019, 420), false);
+  assert.equal(canDockRightPanel(1020, 420 + 290), false);
+  assert.equal(canDockRightPanel(1310, 420 + 290), true);
+  assert.equal(canDockRightPanel(undefined, 420), false);
+});
+
 test('右侧边界的键盘方向与边界移动方向一致', () => {
   assert.equal(getRightPanelWidthFromKey(420, 'ArrowLeft'), 430);
   assert.equal(getRightPanelWidthFromKey(420, 'ArrowRight'), 410);
@@ -62,6 +72,12 @@ test('右侧面板拖拽手柄接入统一焦点与宽度语义', () => {
   assert.match(panel, /const isMobile = viewportWidth < 1024/);
   assert.match(panel, /const onResize = \(\) => setViewportWidth\(window\.innerWidth\);\s*onResize\(\);/);
   assert.match(panel, /onKeyDown=\{handleResizeKeyDown\}/);
+  assert.match(panel, /setPointerCapture\(event\.pointerId\)/);
+  assert.match(panel, /onPointerMove=\{handleDragMove\}/);
+  assert.match(panel, /onPointerUp=\{handleDragEnd\}/);
+  assert.match(panel, /onPointerCancel=\{handleDragEnd\}/);
+  assert.match(panel, /onLostPointerCapture=\{handleDragEnd\}/);
+  assert.match(panel, /if \(!canResize\) finishDrag\(\)/);
   assert.match(panel, /aria-valuemin=\{RIGHT_PANEL_MIN_WIDTH\}/);
   assert.match(panel, /aria-valuemax=\{maxWidth\}/);
   assert.match(panel, /className="workspace-preview-resizer__grip"/);

@@ -3,6 +3,11 @@ export const RIGHT_PANEL_MIN_WIDTH = 280;
 export const RIGHT_PANEL_MAX_WIDTH = 1440;
 
 const RIGHT_PANEL_MIN_LEFT_SPACE = 64;
+const MIN_DOCKED_CHAT_WIDTH = 600;
+
+export function canDockRightPanel(workspaceWidth: number | undefined, panelWidth: number): boolean {
+  return workspaceWidth !== undefined && workspaceWidth - panelWidth >= MIN_DOCKED_CHAT_WIDTH;
+}
 
 const RIGHT_PANEL_WIDTH_STORAGE_KEY = 'relay.right-panel.width.v1';
 

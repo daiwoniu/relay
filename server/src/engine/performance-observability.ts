@@ -9,9 +9,11 @@ export type EnginePerformanceMilestone =
   | 'protocol_initialized'
   | 'configuration_ready'
   | 'external_session_ready'
+  | 'recovery_snapshot_received'
   | 'provider_request_sent'
   | 'provider_turn_started'
   | 'first_engine_output'
+  | 'first_assistant_text'
   | 'terminal_received';
 
 export type EnginePerformanceOutcome = 'completed' | 'failed' | 'interrupted' | 'closed';
@@ -28,13 +30,17 @@ interface EnginePerformanceRecord {
   connectionReused: boolean;
   recovery: boolean;
   outcome: EnginePerformanceOutcome;
+  queueWaitMs?: number;
+  dispatchMs?: number;
   connectionMs?: number;
   initializeMs?: number;
   configurationMs?: number;
   sessionReadyMs?: number;
+  recoverySnapshotMs?: number;
   requestSendMs?: number;
   turnStartMs?: number;
   firstOutputMs?: number;
+  firstTextMs?: number;
   terminalMs?: number;
   totalMs?: number;
 }
@@ -53,10 +59,14 @@ export function createEnginePerformanceObservation(input: {
   connectionReused?: boolean;
   recovery?: boolean;
   startedAt?: number;
+  queuedAt?: number;
   write?: (line: string) => void;
 }): EnginePerformanceObserver {
   const timestamps = new Map<EnginePerformanceMilestone, number>();
-  timestamps.set('dispatch_claimed', input.startedAt ?? Date.now());
+  const claimedAt = input.startedAt ?? Date.now();
+  timestamps.set('dispatch_claimed', claimedAt);
+  const queueWaitMs = typeof input.queuedAt==='number' && Number.isFinite(input.queuedAt) && input.queuedAt<=claimedAt
+    ? claimedAt-input.queuedAt : undefined;
   const write = input.write ?? ((line: string) => {
     if (!process.env.NODE_TEST_CONTEXT) console.log(line);
   });
@@ -77,13 +87,17 @@ export function createEnginePerformanceObservation(input: {
       connectionReused: input.connectionReused ?? false,
       recovery: input.recovery ?? false,
       outcome,
+      ...numberField('queueWaitMs', queueWaitMs),
+      ...numberField('dispatchMs', duration(timestamps, 'dispatch_claimed', 'provider_request_sent')),
       ...numberField('connectionMs', duration(timestamps, 'connection_started', 'transport_opened')),
       ...numberField('initializeMs', duration(timestamps, 'transport_opened', 'protocol_initialized')),
       ...numberField('configurationMs', duration(timestamps, 'protocol_initialized', 'configuration_ready')),
       ...numberField('sessionReadyMs', duration(timestamps, sessionBase, 'external_session_ready')),
+      ...numberField('recoverySnapshotMs', duration(timestamps, 'connection_started', 'recovery_snapshot_received')),
       ...numberField('requestSendMs', duration(timestamps, 'external_session_ready', 'provider_request_sent')),
       ...numberField('turnStartMs', duration(timestamps, 'provider_request_sent', 'provider_turn_started')),
       ...numberField('firstOutputMs', duration(timestamps, 'provider_request_sent', 'first_engine_output')),
+      ...numberField('firstTextMs', duration(timestamps, 'provider_request_sent', 'first_assistant_text')),
       ...numberField('terminalMs', duration(timestamps, 'provider_request_sent', 'terminal_received')),
       ...numberField('totalMs', duration(timestamps, 'dispatch_claimed', 'terminal_received')),
     };

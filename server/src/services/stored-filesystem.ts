@@ -9,15 +9,16 @@ import type { CoreStoragePort,StoragePrincipal } from '../storage/contracts.js';
 import { parseStoragePrincipal,StorageContractError,canonicalJson } from '../storage/command-boundary.js';
 import { isPathInsideRoots } from '../routes/filesystem-core.js';
 import { assertOutsidePrivateUploadPaths, sameFileSnapshot, verifyLocalFileLinks, type FileSnapshot } from './file-preview-policy.js';
+import { canRevealInExplorer, revealInExplorer } from './windows-explorer.js';
 
 type Principal=Extract<StoragePrincipal,{kind:'user'}>;
 const reads=new Set(['/metadata','/git-diff','/read','/preview-pdf-source','/preview-spreadsheet-sheet','/preview-image-source']);
-const gets=new Set([...reads,'/browse','/browse-files']),posts=new Set(['/directories','/authorize-file','/authorize-host-files','/revoke-file']);
+const gets=new Set([...reads,'/browse','/browse-files']),posts=new Set(['/directories','/authorize-file','/authorize-host-files','/revoke-file','/reveal-in-explorer']);
 type Proof=FileSnapshot & {path:string;realPath:string};
 /** Bounded physical IO ownership: an HTTP timeout never releases a still-running file operation's slot. */
 export class StoredFilesystem{
   private closed=false;private readonly active=new Set<Promise<unknown>>();
-  constructor(private readonly options:{port:CoreStoragePort;grants:Pick<FileAccessGrants,'allows'|'grant'|'revoke'>;assertExclusiveWriter:()=>Promise<void>;timeoutMs?:number}){
+  constructor(private readonly options:{port:CoreStoragePort;grants:Pick<FileAccessGrants,'allows'|'grant'|'revoke'>;assertExclusiveWriter:()=>Promise<void>;timeoutMs?:number;revealFile?:typeof revealInExplorer}){
     this.options=Object.freeze({...options});
     if(options.timeoutMs!==undefined&&(!Number.isSafeInteger(options.timeoutMs)||options.timeoutMs<1||options.timeoutMs>300000))throw new StorageContractError('INVALID_ARGUMENT');
   }
@@ -39,13 +40,17 @@ export class StoredFilesystem{
     const parsed=parseStoragePrincipal(raw);if(parsed.kind!=='user')throw new StorageContractError('FORBIDDEN');const principal=parsed;
     const url=new URL(rawUrl,'http://native-files');
     if(rawUrl.length>65536||!rawUrl.startsWith('/')||url.origin!=='http://native-files'||!(method==='GET'?gets:method==='POST'?posts:new Set()).has(url.pathname)||Buffer.byteLength(body??'')>128*1024)throw new StorageContractError('INVALID_ARGUMENT');
+    const reveal = url.pathname === '/reveal-in-explorer';
     const access=async()=>{const value=await this.options.port.readFrontendAccess({principal,resource:null});if(!value?.allowed)throw new StorageContractError('FORBIDDEN');return value.user;};
     const roots=async()=>{const user=await access(),projects=await this.options.port.listProjects({principal,scope:user.role==='admin'?'all':'mine'});
       return projects.filter(project=>user.role==='admin'||project.owner?.id===principal.userId).map(project=>({id:project.id,path:project.path})).sort((a,b)=>a.id.localeCompare(b.id));};
     const user=await access(),beforeRoots=await roots();let proof:Proof|null=null,allowedPath:string|null=null;
-    if(reads.has(url.pathname)){
+    if (reveal && user.role !== 'admin') throw new StorageContractError('FORBIDDEN');
+    if(reads.has(url.pathname)||reveal){
       const supplied=url.searchParams.get('path');if(!supplied||!path.isAbsolute(supplied))throw new StorageContractError('INVALID_ARGUMENT');
+      if (reveal && !canRevealInExplorer(supplied)) throw new StorageContractError('INVALID_ARGUMENT');
       const realPath=await fs.realpath(supplied),stat=await fs.lstat(realPath,{bigint:true});
+      if (reveal && !canRevealInExplorer(realPath)) throw new StorageContractError('INVALID_ARGUMENT');
       if(!stat.isFile()||stat.isSymbolicLink())throw new StorageContractError('CONFLICT');
       assertOutsidePrivateUploadPaths(supplied, realPath);
       if(this.options.grants.allows(realPath,url.searchParams.get('accessToken')??undefined,principal.userId))allowedPath=realPath;
@@ -62,16 +67,24 @@ export class StoredFilesystem{
     await this.options.assertExclusiveWriter();if(!current())throw new StorageContractError('NOT_SUBMITTED');
     const preferences=['/read','/preview-pdf-source','/preview-spreadsheet-sheet'].includes(url.pathname)?effectivePreviewPreferences(await this.options.port.readPreviewPreferences({principal}),user.role==='admin'):undefined;
     if(!current())throw new StorageContractError('NOT_SUBMITTED');
-    const worker=new Worker(new URL('./filesystem-worker-bootstrap.mjs',import.meta.url),{workerData:{previewPreferences:preferences,localPreview,actor:{userId:principal.userId,role:user.role},roots:beforeRoots.map(root=>root.path),allowedPath,url:url.pathname+url.search,method,body,proof}});
+    // Use the same Worker authorization as metadata before asking the desktop to reveal the file.
+    const worker=new Worker(new URL('./filesystem-worker-bootstrap.mjs',import.meta.url),{workerData:{previewPreferences:preferences,localPreview,actor:{userId:principal.userId,role:user.role},roots:beforeRoots.map(root=>root.path),allowedPath,url:(reveal?'/metadata':url.pathname)+url.search,method:reveal?'GET':method,body,proof}});
     let result:any;
     try{result=await new Promise<any>((resolve,reject)=>{worker.once('message',resolve);worker.once('error',()=>reject(new StorageContractError('STORAGE_UNAVAILABLE')));worker.once('exit',()=>reject(new StorageContractError('STORAGE_UNAVAILABLE')));});}
     finally{await worker.terminate();}
     const localPdf = localPreview && url.pathname === '/preview-pdf-source' && new Headers(result?.headers).get('Content-Type') === 'application/pdf';
     if(!result?.ok||!(result.body instanceof ArrayBuffer)||(!localPdf&&result.body.byteLength>32*1024*1024))throw new StorageContractError('CONFLICT');
-    await access();if(canonicalJson(await roots())!==canonicalJson(beforeRoots))throw new StorageContractError('CONFLICT');
+    const currentUser = await access();
+    if (reveal && currentUser.role !== 'admin') throw new StorageContractError('FORBIDDEN');
+    if(canonicalJson(await roots())!==canonicalJson(beforeRoots))throw new StorageContractError('CONFLICT');
     if(proof){const realPath=await fs.realpath(proof.path),stat=await fs.lstat(realPath,{bigint:true});if(realPath!==proof.realPath||!stat.isFile()||!sameFileSnapshot(proof,stat))throw new StorageContractError('CONFLICT');}
     if(allowedPath&&!this.options.grants.allows(allowedPath,url.searchParams.get('accessToken')??undefined,principal.userId))throw new StorageContractError('FORBIDDEN');
     if(!current())throw new StorageContractError('NOT_SUBMITTED');
+    if (reveal && proof && result.status === 200) {
+      await (this.options.revealFile ?? revealInExplorer)(proof.realPath);
+      recordCommittedOperation('file_preview', 'reveal_in_explorer', randomUUID());
+      return Response.json({ ok: true });
+    }
     let output:BodyInit=new Uint8Array(result.body);
     if(result.grants?.length){
       if(result.grants.length>10||!['/authorize-file','/authorize-host-files'].includes(url.pathname)||result.status!==200)throw new StorageContractError('CONFLICT');

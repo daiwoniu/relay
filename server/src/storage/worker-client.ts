@@ -6,15 +6,21 @@ import type { CoreCommandInputs, CoreCommandName, CommandResult, CoreStoragePort
 import { STORAGE_REJECTION_CODES } from './contracts.js';
 import { AttachmentProbe } from './attachment-probe.js';
 import { parseCredentialRequest, type CredentialStoragePort, type CredentialName, type CredentialRequest, type CredentialResult } from './credential-contracts.js';
+import { reportLocalLatency } from '../system/local-latency.js';
 
 interface Pending {
   id: string; type: string; input: unknown; bytes: number; timedOut: boolean;submitted:boolean;
+  queuedAt: number; dispatchAt?: number;
   resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>;
 }
 const HISTORY_REQUEST_TYPES = new Set(['readMessages', 'readMessagePage', 'readMessageDetails', 'readSessionFileChanges', 'readMessagesOffset', 'searchSessions', 'searchSessionMessages', 'prepareMessageRead', 'readForkPlan', 'readSessionSync', 'readFrontendSync','previewShare','listShares','readPublicShare','readTrash','readSoftDeleteJob','readWorkspaceState','readWorkspaceDashboard','readLocalUsage','readProviderSnapshot']);
 const maintenanceBarrier = (item: Pending) => ['backup','checkpoint','close'].includes(item.type)
   || item.type === 'execute' && (item.input as StorageCommandEnvelope)?.command?.name === 'repair.apply';
-class DeliveryFailure extends Error {
+const isStorageRejection = (value:unknown):value is (typeof STORAGE_REJECTION_CODES)[number] =>
+  (STORAGE_REJECTION_CODES as readonly unknown[]).includes(value);
+const storageOperation = (type:string,input:unknown) =>
+  `storage.${type === 'execute' ? (input as StorageCommandEnvelope).command.name : type}`;
+class DeliveryFailure extends StorageContractError {
   constructor(readonly submitted: boolean, readonly causeCode: 'deadline' | 'worker-exit' | 'transport') { super('STORAGE_UNAVAILABLE'); }
 }
 
@@ -58,9 +64,19 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
       clearTimeout(pending.timer);
       this.current = undefined; this.bytes -= pending.bytes;
       if (!pending.timedOut) {
-        if (message.error) pending.reject((STORAGE_REJECTION_CODES as readonly string[]).includes(message.error)
-          ? new StorageContractError(message.error) : new DeliveryFailure(true, 'transport'));
-        else pending.resolve(message.value);
+        if (message.error) {
+          const error=isStorageRejection(message.error)?new StorageContractError(message.error):new DeliveryFailure(true,'transport');
+          this.reportLatency(pending,message.workerMs,error instanceof DeliveryFailure?error.causeCode:error.code);
+          pending.reject(error);
+        } else {
+          let failure:string|undefined;
+          if(pending.type==='execute'||pending.type==='executeCredential'){
+            if(message.value?.state==='rejected')failure=isStorageRejection(message.value.code)?message.value.code:'UNCLASSIFIED';
+            if(message.value?.state==='unknown')failure='RESULT_UNKNOWN';
+          }
+          this.reportLatency(pending,message.workerMs,failure);
+          pending.resolve(message.value);
+        }
       }
       this.drain();
     });
@@ -100,10 +116,10 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
     void this.attachmentProbe.dispose().catch(() => undefined);
     if (this.current) {
       clearTimeout(this.current.timer);
-      if (!this.current.timedOut) this.current.reject(new DeliveryFailure(this.current.submitted, 'worker-exit'));
+      if (!this.current.timedOut) this.rejectDelivery(this.current, 'worker-exit');
       this.current = undefined;
     }
-    for (const pending of this.queue) { clearTimeout(pending.timer); pending.reject(new DeliveryFailure(false, 'worker-exit')); }
+    for (const pending of this.queue) { clearTimeout(pending.timer); this.rejectDelivery(pending, 'worker-exit'); }
     this.queue = []; this.bytes = 0;
   }
   private drain() {
@@ -127,21 +143,42 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
       },error=>{
         if(this.current!==pending)return;
         this.current=undefined;this.bytes-=pending.bytes;clearTimeout(pending.timer);
-        pending.reject(error instanceof StorageContractError?error:new StorageContractError('STORAGE_UNAVAILABLE'));this.drain();
+        if(!pending.timedOut){
+          const failure=error instanceof StorageContractError?error:new StorageContractError('STORAGE_UNAVAILABLE');
+          this.reportLatency(pending,undefined,failure.code);
+          pending.reject(failure);
+        }
+        this.drain();
       });
     }else this.submit(pending);
   }
   private submit(pending:Pending){
     pending.submitted=true;
+    pending.dispatchAt=performance.now();
     try { this.worker.postMessage({ protocolVersion: 1, requestId: pending.id, workerGeneration: this.options.generation, type: pending.type, input: pending.input }); }
     catch {
       this.current = undefined; this.bytes -= pending.bytes; clearTimeout(pending.timer);
-      pending.reject(new DeliveryFailure(false, 'transport')); this.drain();
+      pending.submitted=false;
+      this.rejectDelivery(pending, 'transport'); this.drain();
     }
+  }
+  private reportLatency(pending: Pending, workerMs?: number, failure?: string) {
+    const boundary = pending.dispatchAt ?? performance.now();
+    reportLocalLatency(storageOperation(pending.type,pending.input), pending.queuedAt, {
+      queueMs: boundary - pending.queuedAt,
+      ...(pending.submitted ? { replyMs: performance.now() - boundary, workerMs } : {}),
+    }, failure);
+  }
+  private rejectDelivery(pending: Pending, cause: DeliveryFailure['causeCode']) {
+    this.reportLatency(pending, undefined, cause);
+    pending.reject(new DeliveryFailure(pending.submitted, cause));
   }
   private request(type: string, input: unknown, closing = false, timeoutMs = this.options.timeoutMs ?? 10_000): Promise<any> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_000_000) return Promise.reject(new StorageContractError('INVALID_ARGUMENT'));
-    if (this.failed || !this.accepting && !closing) return Promise.reject(new DeliveryFailure(false, 'worker-exit'));
+    if (this.failed || !this.accepting && !closing) {
+      reportLocalLatency(storageOperation(type,input),performance.now(),{},'worker-exit');
+      return Promise.reject(new DeliveryFailure(false, 'worker-exit'));
+    }
     let encoded: string;
     try { encoded = canonicalJson(input); } catch (error) { return Promise.reject(error); }
     const bytes = Buffer.byteLength(encoded);
@@ -150,16 +187,19 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
     const reserve = HISTORY_REQUEST_TYPES.has(type) && countLimit >= 4 ? Math.min(8, Math.floor(countLimit / 4)) : 0;
     const byteReserve = HISTORY_REQUEST_TYPES.has(type) ? Math.min(65536, Math.floor(byteLimit / 8)) : 0;
     if (!closing && (this.queue.length + Number(!!this.current) >= countLimit - reserve
-      || this.bytes + bytes > byteLimit - byteReserve)) return Promise.reject(new StorageContractError('OVERLOADED'));
+      || this.bytes + bytes > byteLimit - byteReserve)) {
+      reportLocalLatency(storageOperation(type,input),performance.now(),{},'OVERLOADED');
+      return Promise.reject(new StorageContractError('OVERLOADED'));
+    }
     return new Promise((resolve, reject) => {
-      const pending: Pending = { id: randomUUID(), type, input: JSON.parse(encoded), bytes, timedOut: false,submitted:false, resolve, reject,
+      const pending: Pending = { id: randomUUID(), type, input: JSON.parse(encoded), bytes, timedOut: false,submitted:false, queuedAt: performance.now(), resolve, reject,
         timer: setTimeout(() => {
           if (this.current === pending) {
-            pending.timedOut = true;reject(new DeliveryFailure(pending.submitted, 'deadline'));
+            pending.timedOut = true;this.rejectDelivery(pending, 'deadline');
           }
           else {
             const index = this.queue.indexOf(pending);
-            if (index !== -1) { this.queue.splice(index, 1); this.bytes -= pending.bytes; reject(new DeliveryFailure(false, 'deadline')); }
+            if (index !== -1) { this.queue.splice(index, 1); this.bytes -= pending.bytes; this.rejectDelivery(pending, 'deadline'); }
           }
         }, timeoutMs) };
       this.bytes += bytes; this.queue.push(pending); this.drain();
@@ -256,7 +296,8 @@ export class StorageWorkerClient implements CoreStoragePort, CredentialStoragePo
     const stable = JSON.parse(canonicalJson(request));
     const prepared = await this.request('prepareMessageRead', { type, request: stable });
     if (!prepared.paths.length) return prepared.value;
-    const availability = await this.attachmentProbe.check(prepared.paths);
+    const started = performance.now();
+    const availability = await this.attachmentProbe.check(prepared.paths).finally(() => reportLocalLatency('storage.messageAttachmentProbe', started));
     return this.request(type, { request: stable, availability });
   }
   async searchSessions(request: Parameters<CoreStoragePort['searchSessions']>[0]): ReturnType<CoreStoragePort['searchSessions']> { return this.request('searchSessions', request); }

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { EngineIdSchema, EngineModelCatalogDtoSchema, presentApiError } from '../contracts/index.js';
 import type { EngineId } from '../engine/types.js';
 import type { EngineModelCatalog } from '../engine/models/types.js';
+import { reportLocalLatency } from '../system/local-latency.js';
 
 
 
@@ -28,16 +29,24 @@ export function createEngineModelsRouter(dependencies: EngineModelsRouterDepende
     c.header('Cache-Control', 'private, no-store');
     const engineId = EngineIdSchema.safeParse(c.req.param('engineId'));
     if (!engineId.success) return c.json(presentApiError('未知的 AI 引擎', { code: 'ENGINE_NOT_REGISTERED' }), 404);
+    const operation = `engine.models.${engineId.data}`;
+    const started = performance.now();
     const availability = await dependencies.getAvailability(engineId.data);
+    const availabilityMs = performance.now() - started;
     if (!availability.available) {
+      reportLocalLatency(operation, started, { availabilityMs }, 'ENGINE_UNAVAILABLE');
       return c.json(presentApiError(availability.message || 'AI 引擎当前不可用', { code: 'ENGINE_UNAVAILABLE' }), 503);
     }
+    let failure:CatalogErrorCode|undefined;
     try {
       const catalog = await dependencies.getCatalog(engineId.data, { refresh: c.req.query('refresh') === '1' });
       return c.json(EngineModelCatalogDtoSchema.parse(catalog));
     } catch (error) {
       const mapped = catalogErrorResponse(error);
+      failure = mapped.code;
       return c.json(presentApiError(mapped.message, { code: mapped.code }), mapped.status);
+    } finally {
+      reportLocalLatency(operation, started, { availabilityMs, catalogMs: performance.now() - started - availabilityMs }, failure);
     }
   });
   return router;

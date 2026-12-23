@@ -17,12 +17,13 @@ test('Native filesystem Worker preserves previews and host grants with current a
   const port=await StorageWorkerClient.open({filename:f.filename,storeId:'store',generation:1,initialize:true}),grants=new FileAccessGrants();
   let revokeBeforeDispatch=false;
   let editBeforeDispatch: (() => Promise<void>) | undefined;
+  const revealedFiles: string[] = [];
   const service=new StoredFilesystem({port,grants,assertExclusiveWriter:async()=>{
     if(revokeBeforeDispatch)f.mutate("UPDATE users SET disabled_at=1 WHERE id='owner'");
     await editBeforeDispatch?.();
-  }});
+  },revealFile:async file=>{revealedFiles.push(file);}});
   const owner={kind:'user' as const,userId:'owner',authSessionHash:hashSessionToken('synthetic-files-owner')},other={...owner,userId:'other',authSessionHash:hashSessionToken('synthetic-files-other')};
-  f.mutate(`UPDATE auth_sessions SET token_hash='${owner.authSessionHash}' WHERE user_id='owner';UPDATE auth_sessions SET token_hash='${other.authSessionHash}' WHERE user_id='other'`);
+  f.mutate(`UPDATE auth_sessions SET token_hash='${owner.authSessionHash}' WHERE user_id='owner';UPDATE auth_sessions SET token_hash='${other.authSessionHash}' WHERE user_id='other';UPDATE auth_sessions SET token_hash='${hashSessionToken('synthetic-files-admin')}' WHERE user_id='admin'`);
   const read=(file:string,token?:string)=>'/read?'+new URLSearchParams({path:file,...(token?{accessToken:token}:{})});
   try{
     assert.ok((await port.readFrontendAccess({principal:owner,resource:null}))?.allowed);
@@ -69,6 +70,38 @@ test('Native filesystem Worker preserves previews and host grants with current a
     assert.equal((await preview('localhost', '::1')).truncated, true);
     assert.equal((await preview('localhost', '::1', 'invalid-ip')).truncated, true);
     assert.equal((await preview('localhost')).truncated, true);
+    if (process.platform === 'win32') {
+      const inside = path.join(project, '文件 名, 示例.txt');
+      await fs.writeFile(inside, 'preview');
+      const localEnv = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
+      const adminHeaders = { cookie: 'relay_session=synthetic-files-admin', 'x-relay-client-address': '127.0.0.1' };
+      const metadata = (origin: string, headers = adminHeaders) =>
+        app.request(origin + '/api/filesystem/metadata?' + new URLSearchParams({path:inside}), {headers}, localEnv);
+      const reveal = (origin: string, file = inside, headers: Record<string, string> = {}, accessToken?: string) =>
+        app.request(origin + '/api/filesystem/reveal-in-explorer', {
+          method: 'POST', headers: { ...adminHeaders, origin, 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({ path: file, accessToken }),
+        }, localEnv);
+      for (const origin of ['http://localhost:9081', 'http://127.0.0.1:9081']) {
+        assert.equal((await (await metadata(origin)).json() as {canRevealInExplorer?: boolean}).canRevealInExplorer, true);
+        assert.equal((await reveal(origin, inside.replaceAll('\\', '/'))).status, 200);
+      }
+      const localOrigin = 'http://localhost:9081';
+      const lanHeaders = { ...adminHeaders, 'x-relay-client-address': '192.168.1.10' };
+      assert.equal((await (await metadata(localOrigin, lanHeaders)).json() as {canRevealInExplorer?: boolean}).canRevealInExplorer, undefined);
+      assert.equal((await reveal(localOrigin, inside, lanHeaders)).status, 403);
+      assert.equal((await reveal('http://192.168.1.2:9081')).status, 403);
+      assert.equal((await reveal(localOrigin, inside, {'x-forwarded-host': 'relay.example'})).status, 403);
+      assert.equal((await reveal(localOrigin, inside, {origin: 'http://localhost:9000'})).status, 403);
+      assert.equal((await reveal(localOrigin, inside, {cookie: 'relay_session=synthetic-files-owner'})).status, 403);
+      assert.equal((await reveal(localOrigin, missing)).status, 404);
+      assert.equal((await reveal(localOrigin, host)).status, 403);
+      const token = grants.grant(await fs.realpath(host), 'admin');
+      assert.equal((await reveal(localOrigin, host, {}, token)).status, 200);
+      grants.revoke(token, 'admin');
+      assert.equal((await reveal(localOrigin, host, {}, token)).status, 403);
+      assert.deepEqual(revealedFiles, [await fs.realpath(inside), await fs.realpath(inside), await fs.realpath(host)]);
+    }
     const cacheHeaders = { cookie: 'relay_session=synthetic-files-owner' };
     const readCached = (version: string, file = largeText) => app.request(
       'https://relay.example/api/filesystem' + read(file) + '&previewVersion=' + encodeURIComponent(version),

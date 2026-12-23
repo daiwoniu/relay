@@ -47,7 +47,7 @@ import { useEngineConcurrencyStore } from '../../stores/engine-concurrency';
 import { resolveQueuedTurnUiState } from './queued-turn-status';
 import { messageDetailsController } from './message-details-controller';
 import { selectSuggestedReplyCandidate } from './suggested-reply';
-import type { ComposerFocusOutletContext } from './composer-focus';
+import type { WorkspaceOutletContext } from '../layout/Layout';
 import { publishResourceDeletionNotice } from '../../stores/resource-deletion-notice';
 import { useEngineStatuses } from './use-engine-statuses';
 import { resolveDefaultEngine } from './default-engine';
@@ -63,7 +63,7 @@ function getScreenOrientationKey(): string {
     ?? (window.screen.width >= window.screen.height ? 'landscape' : 'portrait');
 }
 export default function ChatView() {
-  const { composerFocusRequest, requestComposerFocus, registerComposerFocusHandler } = useOutletContext<ComposerFocusOutletContext>();
+  const { composerFocusRequest, requestComposerFocus, registerComposerFocusHandler, wideLayout, onToggleWideLayout } = useOutletContext<WorkspaceOutletContext>();
   const { user } = useAuth();
   const { send, cancel, cancelFollowup, resumeFollowups, respondToInteraction, reconnect, resyncSession } = useRelayWebSocket();
   const followupsBySession = useSessionFollowupStore((state) => state.bySession);
@@ -123,7 +123,6 @@ export default function ChatView() {
   const [renameVal, setRenameVal] = useState('');
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1024);
-  const [wideLayout, setWideLayout] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [shareDraft, setShareDraft] = useState<ShareDraft | null>(null);
   const [shareUnavailableOpen, setShareUnavailableOpen] = useState(false);
@@ -1222,7 +1221,7 @@ export default function ChatView() {
           titleMenuOpen: titleMenuAnchor !== null,
           onToggleTitleMenu: setTitleMenuAnchor,
           wideLayout,
-          onToggleWideLayout: () => setWideLayout((value) => !value),
+          onToggleWideLayout,
           panelVisible,
           onToggleRightPanel: toggleRightPanel,
         }}

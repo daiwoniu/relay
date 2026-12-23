@@ -54,7 +54,7 @@ export interface InteractionResponseJob {
 }
 /** Private engine preparation projection; paths and engine metadata never go to browser DTOs. */
 export interface StoredClaimedTurn {
-  sourceDigest:string;claimedAt:number;
+  sourceDigest:string;claimedAt:number;queuedAt?:number;
   browserDesktopAllowed?:true;
   feishuHandoff?:string;
   feishuSenderDisplayName?:string;

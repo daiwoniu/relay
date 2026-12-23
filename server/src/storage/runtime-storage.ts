@@ -7,7 +7,8 @@ import type { EngineTurnFact } from '../engine/turn-facts.js';
 import { compactRecoveryProcessItem } from '../messages/storage.js';
 import type { CoreCommandInputs, CoreCommandName, CoreCommandOutputs, CoreStoragePort, StorageCommandEnvelope, StoragePrincipal } from './contracts.js';
 import { RuntimeEventQueue, RuntimeEventQueueError, type RuntimeFence } from './runtime-event-queue.js';
-import { operationIdentity, StorageContractError } from './command-boundary.js';
+import { operationIdentity, recoveryPreparationOperationId, runtimeOperationId, StorageContractError } from './command-boundary.js';
+export { runtimeOperationId } from './command-boundary.js';
 
 type Guard = { isCurrent: () => boolean; assertCurrent: () => void };
 type TerminalEffect = { projection: CoreCommandOutputs['turn.projectTerminal']; replayed: boolean };
@@ -24,10 +25,6 @@ export interface RuntimeFailureDiagnostic {
   sessionId:string;attemptId:string;connectionId:string;stage:string;code:string;eventType?:string;
   pending:number;bytes:number;
 }
-export function runtimeOperationId(kind: 'fact' | 'terminal' | 'usage' | 'host' | 'capacity' | 'session' | 'started', id: string) {
-  return `${kind}:${createHash('sha256').update(id).digest('hex')}`;
-}
-
 /** Awaited event/fact/terminal coordinator. It does not connect engines, publish UI or launch tasks itself. */
 export class RuntimeStorage {
   private readonly queue: RuntimeEventQueue;
@@ -198,7 +195,7 @@ export class RuntimeStorage {
     void result.catch(error => this.reportFailure(error,'local',captured.type));
     return result;
   }
-  prepareRecovery(){return this.enqueue(128,async guard=>{await this.ready;guard.assertCurrent();return this.persist(runtimeOperationId('session',JSON.stringify([this.principal,'recovery-prepare'])),'turn.prepareRecovery',{sessionId:this.principal.sessionId},guard);});}
+  prepareRecovery(){return this.enqueue(128,async guard=>{await this.ready;guard.assertCurrent();return this.persist(recoveryPreparationOperationId(this.principal),'turn.prepareRecovery',{sessionId:this.principal.sessionId},guard);});}
   process(event: EngineEventEnvelope, handler: (event: EngineEventEnvelope, context: {
     fact: EngineTurnFact | null; guard: Guard;
     finishTerminal: (message: CoreCommandInputs['turn.projectTerminal']['message']) => Promise<TerminalEffect>;

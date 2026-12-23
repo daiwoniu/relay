@@ -6,6 +6,7 @@ import { presentApiError, SubAgentReportDtoSchema } from '../contracts/index.js'
 import { readCodexSubAgentReport } from '../codex/thread-admin.js';
 import { StorageContractError } from '../storage/command-boundary.js';
 import type { CoreStoragePort, StorageRejectionCode } from '../storage/contracts.js';
+import { reportLocalLatency } from '../system/local-latency.js';
 
 const uuid = z.string().uuid();
 const scope = z.enum(['mine','all']).optional();
@@ -91,9 +92,16 @@ export function createStoredResourceReadsRouter(options: {
     const id = uuid.safeParse(c.req.param('id')), parsed = messagePage.safeParse(c.req.query());
     if (!id.success || !parsed.success) return failure(c, 'INVALID_ARGUMENT');
     const v = parsed.data;
-    return c.json(await options.port.readMessagePage({ principal: c.get('relayStoragePrincipal')!, sessionId: id.data, limit: v.limit,
-      before: v.beforeId !== undefined && v.beforeCreatedAt !== undefined ? { id: v.beforeId, createdAt: v.beforeCreatedAt } : null,
-      knownRevision: v.knownRevision ?? null }));
+    const started = performance.now();
+    try {
+      const page = await options.port.readMessagePage({ principal: c.get('relayStoragePrincipal')!, sessionId: id.data, limit: v.limit,
+        before: v.beforeId !== undefined && v.beforeCreatedAt !== undefined ? { id: v.beforeId, createdAt: v.beforeCreatedAt } : null,
+        knownRevision: v.knownRevision ?? null });
+      c.header('Server-Timing', `message-page;dur=${Math.round(performance.now() - started)}`);
+      return c.json(page);
+    } finally {
+      reportLocalLatency('session.messagePage', started);
+    }
   });
   router.get('/sessions/:id/file-changes', async (c) => {
     const id = uuid.safeParse(c.req.param('id'));

@@ -9,6 +9,7 @@ import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { AttachmentAvailability } from '../messages/presenter.js';
 import { validateEnginePreferences } from '../engine/models/preferences.js';
 import { serializeMessageMetadata } from '../message-metadata.js';
+import { reportLocalLatency } from '../system/local-latency.js';
 
 type Actor=Extract<StoragePrincipal,{kind:'user'}>;
 const hash=(value:unknown)=>createHash('sha256').update(canonicalJson(value,512*1024)).digest('hex');
@@ -30,7 +31,17 @@ export class StoredSend {
     if(!command.messageId||origin.senderUserId!==actor.userId||(!command.content.trim()&&!command.attachments?.length))return Promise.reject(new StorageContractError('INVALID_ARGUMENT'));
     if(this.closed||this.pending>=64||!this.tails.has(command.sessionId)&&this.tails.size>=128)return Promise.reject(new StorageContractError(this.closed?'NOT_SUBMITTED':'OVERLOADED'));
     actor=Object.freeze({...actor});origin=structuredClone(origin);const key=command.sessionId;
-    this.pending++;const previous=this.tails.get(key)??Promise.resolve(),run=previous.catch(()=>{}).then(()=>this.run(actor,command,origin));this.tails.set(key,run);
+    const started=performance.now();
+    this.pending++;
+    const previous=this.tails.get(key)??Promise.resolve();
+    const run=previous.catch(()=>{}).then(async()=>{
+      const sessionQueueMs=performance.now()-started;
+      let failure:string|undefined;
+      try{return await this.run(actor,command,origin);}
+      catch(error){failure=error instanceof StorageContractError?error.code:'UNCLASSIFIED';throw error;}
+      finally{reportLocalLatency('send.admission',started,{sessionQueueMs},failure);}
+    });
+    this.tails.set(key,run);
     void run.finally(()=>{this.pending--;if(this.tails.get(key)===run)this.tails.delete(key);}).catch(()=>{});return run;
   }
   private async receipt(actor:Actor,command:SendCommand,digest:string){

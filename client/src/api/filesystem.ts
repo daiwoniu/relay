@@ -84,6 +84,7 @@ usePreviewPreferences.subscribe((state, previous) => {
 
 export interface FileMetadataResult {
   localPreview?: true;
+  canRevealInExplorer?: true;
   path: string;
   size: number;
   createdAt: number | null;
@@ -221,6 +222,14 @@ export function readFileMetadata(path: string, accessToken?: string, options: Fi
   const query = new URLSearchParams({ path });
   if (accessToken) query.set('accessToken', accessToken);
   return requestJson(`/api/filesystem/metadata?${query.toString()}`, { signal: options.signal, timeoutMs: options.timeoutMs ?? 8_000 });
+}
+
+export function revealFileInExplorer(path: string, accessToken?: string): Promise<OkDto> {
+  return requestJson('/api/filesystem/reveal-in-explorer', {
+    method: 'POST',
+    analytics: { feature: 'file_preview', action: 'reveal_in_explorer', surface: 'preview_toolbar' },
+    ...jsonBody({ path, accessToken }),
+  });
 }
 
 export function readFileGitDiff(path: string, accessToken?: string, options: FileRequestOptions = {}): Promise<FileGitDiffResult> {

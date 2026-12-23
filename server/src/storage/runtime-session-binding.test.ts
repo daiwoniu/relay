@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture } from './storage-fixture.test-support.js';
+import { createHash } from 'node:crypto';
+import { fixture, markRead } from './storage-fixture.test-support.js';
 import { StorageWorkerClient } from './worker-client.js';
 import { RuntimeStorage } from './runtime-storage.js';
 
 const principal={kind:'runtime' as const,sessionId:'session',attemptId:'attempt',connectionId:'connection',runtimeVersion:1};
+function createBinding(port:StorageWorkerClient,runtimePrincipal=principal){
+  return new RuntimeStorage(port,{storeId:'store',generation:1,leaseToken:'lease',engineId:'codex',runtime:{},
+    principal:runtimePrincipal,isCurrent:()=>true,onFailure:()=>{}});
+}
 async function setup(sql=''){
   const f=fixture();if(sql)f.mutate(sql);
   const port=await StorageWorkerClient.open({filename:f.filename,storeId:'store',generation:1,initialize:true});
-  const storage=new RuntimeStorage(port,{storeId:'store',generation:1,leaseToken:'lease',engineId:'codex',runtime:{},principal,isCurrent:()=>true,onFailure:()=>{}});
+  const storage=createBinding(port);
   return{f,port,storage,close:async()=>{await storage.close().catch(()=>{});await port.close();f.cleanup();}};
 }
 test('new Codex binding and receipt commit atomically, preserve metadata and replay once',async()=>{
@@ -30,6 +35,24 @@ test('resume cannot silently replace an existing external session',async()=>{
 });
 test('resume repairs the missing Codex alias only for the identical external session',async()=>{
   const h=await setup();try{await h.storage.bindExternalSession('thread','thread');assert.equal(h.f.scalar('SELECT codex_thread_id FROM sessions'),'thread');}finally{await h.close();}
+});
+test('a pending stop allows binding only with this connection’s original-format recovery receipt',async()=>{
+  const h=await setup("UPDATE sessions SET status='processing'");
+  let next:RuntimeStorage|undefined;
+  try{
+    const stop=await h.port.execute({...markRead('stop'),command:{name:'turn.requestStop',input:{sessionId:principal.sessionId,expectedAttemptId:principal.attemptId}}});
+    assert.equal(stop.state,'committed');
+    const recovery=await h.storage.prepareRecovery();
+    assert.equal(recovery.state,'handled');
+    const legacyKey='session:'+createHash('sha256').update(JSON.stringify([principal,'recovery-prepare'])).digest('hex');
+    assert.equal(h.f.scalar("SELECT operation_id FROM _relay_storage_operations WHERE command_name='turn.prepareRecovery'"),legacyKey);
+    await h.storage.bindExternalSession('thread','thread');
+    assert.equal(h.f.scalar('SELECT codex_thread_id FROM sessions'),'thread');
+    await h.storage.close();
+    next=createBinding(h.port,{...principal,connectionId:'next',runtimeVersion:2});
+    await assert.rejects(next.bindExternalSession('thread','thread'),error=>error instanceof Error&&'reason' in error&&error.reason==='CONFLICT');
+    assert.equal(h.f.scalar("SELECT count(*) FROM _relay_storage_operations WHERE command_name='turn.bindExternalSession'"),1);
+  }finally{await next?.close().catch(()=>{});await h.close();}
 });
 test('stop, owner disable, deleted project, alias conflict and wrong lease engine refuse binding',async()=>{
   for(const sql of ["UPDATE sessions SET status='stopping'","UPDATE users SET disabled_at=1 WHERE id='owner'",

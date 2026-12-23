@@ -21,6 +21,16 @@ export class StorageContractError extends Error {
   constructor(readonly code: StorageRejectionCode) { super(code); this.name = 'StorageContractError'; }
 }
 
+export function runtimeOperationId(kind: 'fact' | 'terminal' | 'usage' | 'host' | 'capacity' | 'session' | 'started', id: string) {
+  return `${kind}:${createHash('sha256').update(id).digest('hex')}`;
+}
+
+export function recoveryPreparationOperationId(runtime: Extract<StoragePrincipal, { kind: 'runtime' }>) {
+  const { kind, sessionId, attemptId, connectionId, runtimeVersion } = runtime;
+  // Keep the original field order so existing recovery receipts retain their operation ID.
+  return runtimeOperationId('session', JSON.stringify([{ kind, sessionId, attemptId, connectionId, runtimeVersion }, 'recovery-prepare']));
+}
+
 /** Deterministic JSON only: no coercion, getters, cycles, hidden fields, binary or loss of precision. */
 export function canonicalJson(value: unknown, maxBytes = 8 * 1024 * 1024): string {
   const parents = new Set<object>();

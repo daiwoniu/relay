@@ -12,6 +12,14 @@ export function getHttpClientIp(c: HttpContext, remoteAddress = getHttpPeerAddre
   return resolveBackendClientIp(remoteAddress, c.req.header('x-relay-client-address'));
 }
 
+/** Only the Relay gateway on this machine can attest to a loopback browser connection. */
+export function isHostBrowserRequest(c: HttpContext): boolean {
+  if (!isLoopbackIp(getHttpPeerAddress(c)) || !isLoopbackIp(c.req.header('x-relay-client-address'))) return false;
+  if (c.req.header('x-forwarded-host') || c.req.header('x-forwarded-proto')) return false;
+  const host = new URL(c.req.url).hostname;
+  return host === 'localhost' || isLoopbackIp(host.replace(/^\[|\]$/g, ''));
+}
+
 /** Require both a local destination and a known local client behind the Relay gateway. */
 export function isLocalFilePreviewRequest(c: HttpContext): boolean {
   const peer = normalizeClientIp(getHttpPeerAddress(c));

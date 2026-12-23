@@ -35,6 +35,7 @@ import { buildCompletedFlows, captureProcessFlow, getFlowCompletionMessage } fro
 import type { ProcessFlowContext } from '../messages/process-flow-model';
 import type { EngineId, SessionDto, SessionFollowupDto } from '../../generated/relay-contracts';
 import { supportsProcessFlow } from '../../../../server/src/engine/process-flow-capability';
+import { measureBrowserStage } from '../../utils/local-latency';
 
 const EMPTY_FOLLOWUPS: SessionFollowupDto[] = [];
 
@@ -96,6 +97,15 @@ interface Props {
 }
 
 export default function MessageList({ sessionId, messages, hasOlderMessages, onLoadOlder, streamingContent, streamingProcessContent, isWaiting, waitingStage, isStreaming, isStopping, stopControl, isAwaitingAction, pendingActionKind, isRecovering, errorMessage, operationErrorMessage, streamingStartTime, streamingSteps, streamingBlocks, streamingProcessTimeline, streamingTokenUsage, onInteractionRespond, onAsyncQuestionAnswer, canAnswerAsyncQuestion, shareSelectionMode = false, selectableMessageIds = new Set(), selectedMessageIds = new Set(), onToggleShareSelection, onShareMessage, onSelectMessagesShare, onForkMessage, forkingMessageId = null, searchTargetMessageId = null, searchQuery = '', searchTargetScope = 'message', searchTargetItemId, projectPath, mobile = false, wideLayout = false, onResync, latestMessagesRefreshStatus = 'idle', onRetryLatestMessages, onLoadMessageDetails, engine, projectName, followups = EMPTY_FOLLOWUPS, knownProjects }: Props) {
+  const timing = useRef<{ sessionId?: string; measured: boolean }>({ measured: false });
+  const renderStarted = sessionId && messages.length > 0 && (timing.current.sessionId !== sessionId || !timing.current.measured)
+    ? performance.now() : null;
+  useLayoutEffect(() => {
+    if (timing.current.sessionId !== sessionId) timing.current = { sessionId, measured: false };
+    if (renderStarted === null || timing.current.measured) return;
+    timing.current.measured = true;
+    measureBrowserStage('message-list-commit', renderStarted);
+  }, [sessionId, renderStarted]);
   const answeredAsyncQuestionIds = useMemo(() => new Set(messages.flatMap((message) => message.replyToAsyncQuestionId ? [message.replyToAsyncQuestionId] : [])), [messages]);
   const asyncQuestionAnswers = useMemo(() => new Map(messages.flatMap((message) => message.replyToAsyncQuestionId
     ? [[message.replyToAsyncQuestionId, message.content] as const]

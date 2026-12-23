@@ -11,14 +11,34 @@ const panel = [
 const store = fs.readFileSync(new URL('../../stores/chat.ts', import.meta.url), 'utf8');
 const modal = fs.readFileSync(new URL('../ui/Modal.tsx', import.meta.url), 'utf8');
 
-test('固定预览面板后不注册外部点击自动隐藏', () => {
-  assert.match(layout, /if \(panelVisible && !rightPanelPinned\)/);
-  assert.match(layout, /\[panelVisible, rightPanelPinned, hideRightPanel\]/);
+test('只有未固定的悬浮预览注册外部点击自动隐藏', () => {
+  assert.match(panel, /if \(!isOpen \|\| isDocked \|\| rightPanelPinned\) return/);
+  assert.match(panel, /\[isOpen, isDocked, rightPanelPinned, hideRightPanel\]/);
 });
 
 test('顶层 Modal 交互不会被识别为预览面板外部点击', () => {
   assert.match(modal, /data-overlay-root/);
-  assert.match(layout, /target\.closest\('\[data-overlay-root\]'\)/);
+  assert.match(panel, /target\.closest\('[^']*\[data-overlay-root\][^']*'\)/);
+});
+
+test('标准消息区可并排预览，宽屏、移动端及最大化使用悬浮布局', () => {
+  assert.match(layout, /const canDockPreview = isChatPage && !wideLayout && previewVisible/);
+  assert.match(layout, /if \(!canDockPreview\) return;[\s\S]*observer.observe\(workspace\)/);
+  assert.match(layout, /dockableWidth=\{canDockPreview \? workspaceWidth : undefined\}/);
+  assert.match(panel, /const canResize = isOpen && !isMobile && !isMaximized/);
+  assert.match(panel, /const isDocked = canResize && canDockRightPanel\(dockableWidth, totalWidth\)/);
+  assert.match(panel, /isOpen && !isDocked && \(\s*<div className=\{\`workspace-preview-backdrop/);
+  assert.match(readStyleSource(), /\.workspace-preview-panel\.is-docked\s*\{[^}]*position: relative;[^}]*flex: none;[^}]*box-shadow: none;/s);
+});
+
+test('普通模式离开并排布局时保留最后的消息栏宽度，收起预览或切换宽屏时清除', () => {
+  const preview = fs.readFileSync(new URL('WorkspaceFilePreview.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /const dockedChatWidth = isDocked && dockableWidth !== undefined \? dockableWidth - totalWidth : undefined/);
+  assert.match(panel, /if \(!isOpen \|\| isMobile \|\| dockableWidth === undefined\) \{\s*lastDockedChatWidth.current = undefined/);
+  assert.match(panel, /onFloatingChatWidthChange\?\.\(canResize && !isDocked \? lastDockedChatWidth.current : undefined\)/);
+  assert.match(preview, /onFloatingChatWidthChange=\{onFloatingChatWidthChange\}/);
+  assert.match(layout, /onFloatingChatWidthChange=\{setFloatingChatWidth\}/);
+  assert.match(layout, /style=\{canDockPreview \? \{ maxWidth: floatingChatWidth \} : undefined\}/);
 });
 
 test('预览标题栏提供可访问的固定状态按钮', () => {
@@ -39,9 +59,9 @@ test('移动端可返回会话并保留文件标签，清空动作仍释放全�
 
 test('固定状态在清空预览或切换会话时重置', () => {
   assert.match(store, /rightPanelPinned: false/);
-  assert.match(store, /closeAllRightPanelTabs: \(\) => \{[\s\S]*set\(\{ rightPanelTabs: \[\],[^}]*rightPanelPinned: false/);
+  assert.match(store, /closeAllRightPanelTabs: \(options\) => \{[\s\S]*?set\(\{ rightPanelTabs: \[\],[^}]*rightPanelPinned: false/);
   assert.match(store, /toggleRightPanelPinned: \(\) => \{[^\n]*set\(\(state\) => \(\{ rightPanelPinned: !state\.rightPanelPinned \}\)\);\}/);
-  assert.match(store, /set\(\{ activeSessionId: id,[^}]*rightPanelPinned: false \}\)/);
+  assert.match(store, /set\(\{ activeSessionId: id,[^}]*rightPanelPinned: false,/);
 });
 
 test('关闭最后一个文件标签时收起面板且仍允许重新打开空面板', () => {
@@ -72,13 +92,13 @@ test('文件预览行号在横向滚动时固定并保持不可选择', () => {
   assert.match(styles, /\.right-panel-code-frame > pre\.right-panel-line-numbers\s*\{[^}]*flex: 0 0 auto;[^}]*width: max-content;[^}]*min-width: 1ch;[^}]*padding: 1em 0\.08em;/s);
   assert.doesNotMatch(styles, /\.right-panel-code-frame > pre\.right-panel-line-numbers\s*\{[^}]*font-size:/s);
   assert.match(styles, /\.right-panel-code-frame\s*\{[^}]*display: flex;/s);
-  assert.match(styles, /\.right-panel-code-frame > pre > code\.hljs\s*\{[^}]*display: block;[^}]*overflow: visible;[^}]*padding: 0;[^}]*font-family: inherit;[^}]*font-size: inherit;[^}]*line-height: inherit;/s);
+  assert.match(styles, /\.right-panel-code-frame > pre > code\s*\{[^}]*display: block;[^}]*overflow: visible;[^}]*padding: 0;[^}]*font-family: inherit;[^}]*font-size: inherit;[^}]*line-height: inherit;/s);
 });
 
 test('桌面预览支持主题自适应的四角最大化与还原且最大化时隐藏拖拽手柄', () => {
   assert.match(panel, /const \[isMaximized, setIsMaximized\] = useState\(false\)/);
-  assert.match(panel, /isMobile \|\| isMaximized \? '100%' : `\$\{width \+ \(settingsOpen \? 290 : 0\)\}px`/);
-  assert.match(panel, /isOpen && !isMobile && !isMaximized/);
+  assert.match(panel, /isMobile \|\| isMaximized \? '100%' : `\$\{totalWidth\}px`/);
+  assert.match(panel, /\{canResize && \([\s\S]*?className="workspace-preview-resizer"/);
   assert.match(panel, /\{!isMobile && \(/);
   assert.match(panel, /label=\{isMaximized \? '还原预览面板' : '最大化预览面板'\}/);
   assert.match(panel, /aria-pressed=\{isMaximized\}/);

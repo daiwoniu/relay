@@ -27,6 +27,7 @@ import { resolveCodexFileReferencePathResult } from '../messages/codex-file-dire
 import {
   RIGHT_PANEL_MAX_WIDTH,
   RIGHT_PANEL_MIN_WIDTH,
+  canDockRightPanel,
   clampRightPanelWidth,
   getRightPanelMaxWidth,
   getRightPanelWidthFromKey,
@@ -61,6 +62,8 @@ interface Props {
   activeTabId: string | null;
   panelVisible: boolean;
   width: number;
+  dockableWidth?: number;
+  onFloatingChatWidthChange?: (width: number | undefined) => void;
   onClose: () => void;
   onCloseTab: (tabId: string) => void;
   onSelectTab: (id: string) => void;
@@ -77,7 +80,7 @@ interface Props {
   };
 }
 
-export default function RightPanel({ tabs, activeTabId, panelVisible, width, onClose, onCloseTab, onSelectTab,
+export default function RightPanel({ tabs, activeTabId, panelVisible, width, dockableWidth, onFloatingChatWidthChange, onClose, onCloseTab, onSelectTab,
   fileOpenVersion = 0, sessionChanges }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const preferencesRevision = usePreviewPreferences(s => s.revision);
@@ -127,8 +130,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   const [mobileInfo, setMobileInfo] = useState<'file-info' | null>(null);
   const [htmlPreviewSize, setHtmlPreviewSize] = useState({ tabId: '', height: 320 });
   const htmlPreviewHeight = htmlPreviewSize.tabId === activeTabId ? htmlPreviewSize.height : 320;
-  const dragStartX = useRef(0);
-  const dragStartWidth = useRef(0);
+  const drag = useRef<{ pointerId: number; target: HTMLDivElement; startX: number; startWidth: number; initialStoredWidth: number } | null>(null);
   const panelWidthRef = useRef(width);
 
   const [viewportWidth, setViewportWidth] = useState(() => typeof window === 'undefined' ? RIGHT_PANEL_MAX_WIDTH : window.innerWidth);
@@ -146,7 +148,31 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   const settingsWidth = settingsOpen ? 290 : 0;
   const maxWidth = isMobile ? RIGHT_PANEL_MAX_WIDTH : getRightPanelMaxWidth(viewportWidth, settingsWidth);
   const displayedWidth = clampRightPanelWidth(width, maxWidth);
-  const effectiveWidth = isOpen ? (isMobile || isMaximized ? '100%' : `${displayedWidth + settingsWidth}px`) : '0px';
+  const totalWidth = displayedWidth + settingsWidth;
+  const canResize = isOpen && !isMobile && !isMaximized;
+  const isDocked = canResize && canDockRightPanel(dockableWidth, totalWidth);
+  const dockedChatWidth = isDocked && dockableWidth !== undefined ? dockableWidth - totalWidth : undefined;
+  const lastDockedChatWidth = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!isOpen || isMobile || dockableWidth === undefined) {
+      lastDockedChatWidth.current = undefined;
+    } else if (dockedChatWidth !== undefined) {
+      lastDockedChatWidth.current = dockedChatWidth;
+    }
+    // Preserve the chat column before paint when the preview leaves the flex row.
+    onFloatingChatWidthChange?.(canResize && !isDocked ? lastDockedChatWidth.current : undefined);
+  }, [canResize, dockableWidth, dockedChatWidth, isDocked, isMobile, isOpen, onFloatingChatWidthChange]);
+  const effectiveWidth = isOpen ? (isMobile || isMaximized ? '100%' : `${totalWidth}px`) : '0px';
+  useEffect(() => {
+    if (!isOpen || isDocked || rightPanelPinned) return;
+    const handleClick = (event: MouseEvent) => {
+      if (event.target instanceof Element && !event.target.closest('[data-right-panel], [data-overlay-root], [data-file-preview-trigger], .md-link-file')) {
+        hideRightPanel();
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, [isOpen, isDocked, rightPanelPinned, hideRightPanel]);
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const compactChanges = isMobile || (!isMaximized && displayedWidth < 720);
   const changesTakeOver = compactChanges && sessionChanges?.open === true;
@@ -229,16 +255,22 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
     return () => window.removeEventListener('keydown', handleEscape);
   }, [hideRightPanel, isMaximized, isOpen, downloadError, settingsOpen]);
 
-  // 拖拽调整宽度
-  const handleDragStart = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+  const handleDragStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || drag.current) return;
     event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointerId: event.pointerId,
+      target: event.currentTarget,
+      startX: event.clientX,
+      startWidth: displayedWidth,
+      initialStoredWidth: panelWidthRef.current,
+    };
     closeAllOverlays();
     event.currentTarget.focus({ preventScroll: true });
     openOverlay('dragging', 'right-panel-resize');
     setIsDragging(true);
-    dragStartX.current = event.clientX;
-    dragStartWidth.current = displayedWidth;
-  }, [closeAllOverlays, displayedWidth, openOverlay]);
+  };
 
   const updatePanelWidth = useCallback((nextWidth: number, persist = false) => {
     const clampedWidth = clampRightPanelWidth(nextWidth, maxWidth);
@@ -257,35 +289,44 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
     updatePanelWidth(nextWidth, true);
   }, [displayedWidth, maxWidth, updatePanelWidth]);
 
-  useEffect(() => {
-    if (!isDragging) return;
-    return () => closeOverlay('dragging', 'right-panel-resize');
-  }, [closeOverlay, isDragging]);
+  const handleDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    updatePanelWidth(current.startWidth + current.startX - event.clientX);
+  };
+  const finishDrag = useCallback((pointerId?: number) => {
+    const current = drag.current;
+    if (!current || (pointerId !== undefined && current.pointerId !== pointerId)) return;
+    drag.current = null;
+    if (current.target.hasPointerCapture(current.pointerId)) current.target.releasePointerCapture(current.pointerId);
+    if (panelWidthRef.current !== current.initialStoredWidth) {
+      featureAction('file_preview', 'resize', 'preview_toolbar');
+      storeRightPanelWidth(panelWidthRef.current);
+    }
+    setIsDragging(false);
+  }, []);
+  const handleDragEnd = (event: React.PointerEvent<HTMLDivElement>) => finishDrag(event.pointerId);
+
+  useLayoutEffect(() => {
+    if (!canResize) finishDrag();
+  }, [canResize, finishDrag]);
 
   useEffect(() => {
     if (!isDragging) return;
-    const handleMouseMove = (e: MouseEvent) => {
-      const delta = dragStartX.current - e.clientX;
-      updatePanelWidth(dragStartWidth.current + delta);
-    };
-    const handleMouseUp = () => {
-      if (clampRightPanelWidth(panelWidthRef.current, maxWidth) !== dragStartWidth.current) {
-        featureAction('file_preview', 'resize', 'preview_toolbar');
-      }
-      storeRightPanelWidth(panelWidthRef.current);
-      setIsDragging(false);
-    };
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
+    const handleBlur = () => finishDrag();
+    const { style } = document.body;
+    const previousCursor = style.cursor;
+    const previousUserSelect = style.userSelect;
+    window.addEventListener('blur', handleBlur);
+    style.cursor = 'col-resize';
+    style.userSelect = 'none';
     return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
+      window.removeEventListener('blur', handleBlur);
+      style.cursor = previousCursor;
+      style.userSelect = previousUserSelect;
+      closeOverlay('dragging', 'right-panel-resize');
     };
-  }, [isDragging, maxWidth, updatePanelWidth]);
+  }, [isDragging, closeOverlay, finishDrag]);
 
 
   const handlePreviewView = useCallback((mode: FilePreviewView, previewLine?: RightPanelTab['previewLine']) => {
@@ -460,7 +501,7 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
   return (
     <>
       {/* Overlay for mobile */}
-      {isOpen && (
+      {isOpen && !isDocked && (
         <div className={`workspace-preview-backdrop${rightPanelPinned ? ' is-pinned' : ''}`} onClick={rightPanelPinned ? undefined : hideRightPanel} />
       )}
 
@@ -470,15 +511,19 @@ export default function RightPanel({ tabs, activeTabId, panelVisible, width, onC
         aria-label="文件预览"
         aria-hidden={!isOpen}
         inert={!isOpen}
-        className={`workspace-preview-panel theme-surface${isOpen ? ' is-open' : ''}${isMobile ? ' is-mobile' : ''}${isMaximized ? ' is-maximized' : ''}${isDragging ? ' is-resizing' : ''}`}
+        className={`workspace-preview-panel theme-surface${isOpen ? ' is-open' : ''}${isDocked ? ' is-docked' : ''}${isMobile ? ' is-mobile' : ''}${isMaximized ? ' is-maximized' : ''}${isDragging ? ' is-resizing' : ''}`}
         style={{ width: effectiveWidth }}
       >
         {/* 拖拽手柄 —— 左边框 */}
-        {isOpen && !isMobile && !isMaximized && (
+        {canResize && (
           <Tooltip content="拖动调整预览宽度" placement="right" className="workspace-preview-resizer-wrap">
             <div
               className="workspace-preview-resizer"
-              onMouseDown={handleDragStart}
+              onPointerDown={handleDragStart}
+              onPointerMove={handleDragMove}
+              onPointerUp={handleDragEnd}
+              onPointerCancel={handleDragEnd}
+              onLostPointerCapture={handleDragEnd}
               onKeyDown={handleResizeKeyDown}
               role="separator"
               tabIndex={0}

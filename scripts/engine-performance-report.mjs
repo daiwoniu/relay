@@ -5,11 +5,11 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const PREFIX = '[Relay:EnginePerformance] ';
-const ENGINES = ['codex', 'codebuddy'];
+const ENGINES = ['codex', 'codebuddy', 'opencode', 'zcode', 'doubao'];
 const OUTCOMES = ['completed', 'failed', 'interrupted', 'closed'];
 const METRICS = [
-  'connectionMs', 'initializeMs', 'configurationMs', 'sessionReadyMs', 'requestSendMs',
-  'turnStartMs', 'firstOutputMs', 'terminalMs', 'totalMs',
+  'queueWaitMs', 'dispatchMs', 'connectionMs', 'initializeMs', 'configurationMs', 'sessionReadyMs', 'recoverySnapshotMs', 'requestSendMs',
+  'turnStartMs', 'firstOutputMs', 'firstTextMs', 'terminalMs', 'totalMs',
 ];
 const BASE_FIELDS = ['engine', 'existingSession', 'connectionReused', 'recovery', 'outcome'];
 
@@ -40,9 +40,12 @@ export function summarizePerformanceRecords(records) {
   return ENGINES.flatMap((engine) => {
     const group = records.filter((record) => record.engine === engine);
     if (group.length === 0) return [];
-    const successCount = group.filter((record) => record.outcome === 'completed').length;
+    const successful = group.filter((record) => record.outcome === 'completed');
+    const successCount = successful.length;
     const decisionRecords = group.filter((record) => record.existingSession && !record.connectionReused
       && !record.recovery && record.outcome === 'completed');
+    const reusedText = summarizeMetric(successful.filter((record) => record.connectionReused && !record.recovery), 'firstTextMs');
+    const recoverySnapshots = summarizeMetric(group.filter((record) => record.recovery), 'recoverySnapshotMs');
     return [{
       engine, count: group.length, successCount, successRate: round(successCount / group.length * 100),
       decisionSamples: decisionRecords.length,
@@ -50,6 +53,8 @@ export function summarizePerformanceRecords(records) {
       recoverySamples: group.filter((record) => record.recovery).length,
       reusedConnections: group.filter((record) => record.connectionReused).length,
       metrics: summarizeMetrics(decisionRecords),
+      ...(reusedText ? { reusedText } : {}),
+      ...(recoverySnapshots ? { recoverySnapshots } : {}),
     }];
   });
 }
@@ -81,6 +86,14 @@ export function formatPerformanceReport(summaries) {
     for (const [name, metric] of Object.entries(summary.metrics)) {
       sections.push(`  ${name}: n=${metric.count} p50=${metric.p50} p95=${metric.p95} max=${metric.max}`);
     }
+    if (summary.reusedText) {
+      const metric = summary.reusedText;
+      sections.push(`  复用连接首段文字: n=${metric.count} p50=${metric.p50} p95=${metric.p95} max=${metric.max}`);
+    }
+    if (summary.recoverySnapshots) {
+      const metric = summary.recoverySnapshots;
+      sections.push(`  恢复连接到快照: n=${metric.count} p50=${metric.p50} p95=${metric.p95} max=${metric.max}`);
+    }
   }
   return sections.join('\n');
 }
@@ -92,10 +105,15 @@ function percentile(values, fraction) {
 function summarizeMetrics(records) {
   const metrics = {};
   for (const field of METRICS) {
-    const values = records.map((record) => record[field]).filter(Number.isFinite).sort((a, b) => a - b);
-    if (values.length > 0) metrics[field] = { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), max: values.at(-1) };
+    const metric = summarizeMetric(records, field);
+    if (metric) metrics[field] = metric;
   }
   return metrics;
+}
+
+function summarizeMetric(records, field) {
+  const values = records.map((record) => record[field]).filter(Number.isFinite).sort((a, b) => a - b);
+  if (values.length > 0) return { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), max: values.at(-1) };
 }
 
 function round(value) {

@@ -17,6 +17,7 @@ try {
 let chain = Promise.resolve();
 parentPort!.on('message', (request: { protocolVersion: number; requestId: string; workerGeneration: number; type: string; input: any }) => {
   chain = chain.then(async () => {
+    const started = performance.now();
     const response = { type: 'result', protocolVersion: 1, requestId: request.requestId, workerGeneration: options.generation, storeId: options.storeId };
     let value: any;
     try {
@@ -116,12 +117,12 @@ parentPort!.on('message', (request: { protocolVersion: number; requestId: string
         default: throw new StorageContractError('NOT_SUPPORTED');
       }
       canonicalJson(value);
-      parentPort!.postMessage({ ...response, value });
+      parentPort!.postMessage({ ...response, workerMs: performance.now() - started, value });
       if (request.type === 'close') parentPort!.close();
     } catch (error) {
       if (['execute', 'executeCredential', 'lookupCredential'].includes(request.type) && value?.state === 'committed') {
-        parentPort!.postMessage({ ...response, value: { state: 'unknown', operationId: value.operationId, cause: 'transport', recovery: 'lookup' } });
-      } else parentPort!.postMessage({ ...response, error: error instanceof StorageContractError ? error.code : 'STORAGE_UNAVAILABLE' });
+        parentPort!.postMessage({ ...response, workerMs: performance.now() - started, value: { state: 'unknown', operationId: value.operationId, cause: 'transport', recovery: 'lookup' } });
+      } else parentPort!.postMessage({ ...response, workerMs: performance.now() - started, error: error instanceof StorageContractError ? error.code : 'STORAGE_UNAVAILABLE' });
     }
   }).catch(() => { parentPort!.close(); });
 });

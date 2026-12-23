@@ -147,7 +147,7 @@ const actionLabels: Readonly<Record<string,string>> = {
   clear_trust:'清除信任配置',close_all:'全部关闭',maximize:'最大化',mode:'切换模式',request_scripts:'请求启用脚本',
   cancel_scripts:'取消启用脚本',enable_scripts:'启用脚本',select_sheet:'切换工作表',browse_archive:'浏览压缩目录',
   search_archive:'搜索压缩目录',play:'播放',pause:'暂停',ended:'播放结束',copy_path:'复制路径',download:'下载',
-  open_external:'在外部打开',open_snapshot:'查看资讯快照',load:'加载',media_error:'媒体失败',configure:'配置',revoke:'撤销',copy_link:'复制链接',
+  open_external:'在外部打开',reveal_in_explorer:'请求在资源管理器中打开',open_snapshot:'查看资讯快照',load:'加载',media_error:'媒体失败',configure:'配置',revoke:'撤销',copy_link:'复制链接',
   open_session_changes:'打开会话改动',close_session_changes:'收起会话改动',load_session_changes:'读取会话改动',sort_session_changes:'调整会话改动排序',
   export_html:'导出HTML',load_public:'加载公开分享',delete_permanently:'永久删除',section:'切换分类',preview_theme:'预览主题',
   discard:'放弃更改',sound_preview:'试听',save:'保存',upload_asset:'上传素材',delete_asset:'删除素材',open_session:'进入会话',
@@ -248,6 +248,7 @@ local('file_preview',['load_session_changes']);
 register('file_preview','feature_action',['ended'],'client','none',['fileKind'],false,'system');
 local('file_preview',['copy_path','download'],['fileKind','sizeBucket']);
 remote('file_preview',['authorize'],['fileKind']);
+remote('file_preview',['reveal_in_explorer']);
 register('file_preview','operation_result',['load','refresh','authorized_load','media_error'],'client','required',['durationMs','reasonCode','fileKind','sizeBucket'],true);
 view('share'); action('share',['configure','select','minimize','restore'],['mode','countBucket']);
 remote('share',['create','revoke','delete'],['mode','countBucket']);

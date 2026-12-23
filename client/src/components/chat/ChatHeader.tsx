@@ -140,6 +140,7 @@ export default function ChatHeader({
             variant="neutral"
             tooltipPlacement="bottom"
             aria-pressed={wideLayout}
+            data-file-preview-trigger
             onClick={onToggleWideLayout}
             className={wideLayout ? 'workspace-header__action is-pressed' : 'workspace-header__action'}
           >

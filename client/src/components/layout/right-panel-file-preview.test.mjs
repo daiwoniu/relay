@@ -85,7 +85,7 @@ test('大代码文件跳过同步高亮和行号并使用可取消的分帧纯�
   assert.match(panel, /<ProgressiveCodePreview key=\{activeTab\.id\} content=\{activeTab\.content\}/);
   assert.match(panel, /大文件已关闭语法高亮和行号/);
   assert.match(panel, /getFilePreviewView\(activeTab\) === 'preview'/);
-  assert.match(panel, /activeTab=\{isOpen \? activeTab : undefined\}/);
+  assert.match(panel, /activeTab=\{isOpen && !changesTakeOver \? activeTab : undefined\}/);
   const progressivePreview = fs.readFileSync(new URL('ProgressiveCodePreview.tsx', import.meta.url), 'utf8');
   assert.match(progressivePreview, /return startProgressiveTextPreview/);
 });
