@@ -33,7 +33,7 @@ const SHARED_AGENT_CAPABILITIES: EngineCapabilities = {
   archive: false,
 };
 
-export const ENGINE_DEFINITIONS: Record<EngineId, EngineDefinition> = {
+export const ENGINE_DEFINITIONS: Record<Exclude<EngineId, 'gemini'>, EngineDefinition> = {
   codex: {
     id: 'codex',
     label: 'Codex',
@@ -132,3 +132,7 @@ export const ENGINE_DEFINITIONS: Record<EngineId, EngineDefinition> = {
 };
 
 export const ENGINE_DEFINITION_LIST = Object.values(ENGINE_DEFINITIONS);
+
+export function isSupportedEngine(engine: EngineId): boolean {
+  return Object.hasOwn(ENGINE_DEFINITIONS, engine);
+}

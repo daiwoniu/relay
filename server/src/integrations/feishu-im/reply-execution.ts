@@ -1,5 +1,5 @@
 import type { MessageModelInfoDto } from '../../contracts/dto.js';
-import { ENGINE_DEFINITIONS } from '../../engine/definition.js';
+import { ENGINE_CATALOG } from '../../engine/catalog.js';
 import type { EngineModelCatalog } from '../../engine/models/types.js';
 import { getServiceTierChoices } from '../../engine/models/presentation.js';
 import type { FeishuEnginePreferences } from './inbound.js';
@@ -27,7 +27,7 @@ export function feishuEngineReplyLine(engineId: FeishuEnginePreferences['engineI
     : actual?.serviceTier !== undefined ? actual.serviceTier : preferences?.serviceTier;
   const efforts = choices?.reasoning.supported ? choices.reasoning.options.map(option => option.id) : [];
   const tiers = getServiceTierChoices(choices).map(option => option.id);
-  return executionLine(ENGINE_DEFINITIONS[engineId].label, model, compactionCount, ordinal(effort, efforts), ordinal(tier, tiers));
+  return executionLine(ENGINE_CATALOG[engineId].label, model, compactionCount, ordinal(effort, efforts), ordinal(tier, tiers));
 }
 
 export function feishuSummaryReplyLine(model: string) {

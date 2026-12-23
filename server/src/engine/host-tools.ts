@@ -7,6 +7,7 @@ export const hostTools = {
   opencode: { desktop: 'mcp', fileReport: null },
   zcode: { desktop: null, fileReport: null },
   doubao: { desktop: null, fileReport: 'text' },
+  gemini: { desktop: null, fileReport: null },
 } as const satisfies Record<EngineId, {
   desktop: 'dynamic' | 'mcp' | null;
   fileReport: 'dynamic' | 'text' | null;

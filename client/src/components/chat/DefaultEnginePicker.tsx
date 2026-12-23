@@ -13,7 +13,7 @@ export default function DefaultEnginePicker({ value, pending, onChange, supporte
 }) {
   const { engineStatuses, engineStatusState } = useEngineStatuses();
   return <div role="radiogroup" aria-label={label} className="default-engine-grid">
-    {ENGINE_PRESENTATION_LIST.map(({ id, label: title, vendor }) => {
+    {ENGINE_PRESENTATION_LIST.filter(({ id }) => id !== 'gemini').map(({ id, label: title, vendor }) => {
       const selected = value === id;
       const supported = supportedEngines?.includes(id) ?? true;
       const unavailable = unavailableEngines?.includes(id) ?? false;

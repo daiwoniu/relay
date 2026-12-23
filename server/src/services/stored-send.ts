@@ -5,6 +5,7 @@ import { canonicalJson,StorageContractError,operationIdentity } from '../storage
 import type { StoredRuntimeGraph } from '../ws/stored-runtime-graph.js';
 import type { StoredMessageAttachments } from './stored-message-attachments.js';
 import type { EngineRegistry } from '../engine/registry.js';
+import { isSupportedEngine } from '../engine/definition.js';
 import type { EngineModelCatalog } from '../engine/models/types.js';
 import type { AttachmentAvailability } from '../messages/presenter.js';
 import { validateEnginePreferences } from '../engine/models/preferences.js';
@@ -58,6 +59,7 @@ export class StoredSend {
     const current=await port.readSessionSync({principal:actor,sessionId:command.sessionId,includeMessages:false}),session=current.session;
     const engine=session.engine??command.engine;if(!engine)throw new StorageContractError('INVALID_ARGUMENT');
     if(session.engine&&command.engine&&command.engine!==session.engine)throw new StorageContractError('CONFLICT');
+    if(!isSupportedEngine(engine))throw new StorageContractError('NOT_SUPPORTED');
     await this.options.assertAdmission(engine);
     if(!session.project_id)throw new StorageContractError('NOT_FOUND');
     if(command.replyToAsyncQuestionId&&(engine!=='codex'||!await port.checkAsyncQuestionAnswer({principal:actor,sessionId:command.sessionId,questionId:command.replyToAsyncQuestionId,messageId:command.messageId!})))throw new StorageContractError('CONFLICT');

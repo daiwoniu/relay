@@ -64,7 +64,7 @@ export const RELAY_PROTOCOL_VERSION = 36 as const;
 
 export type SessionStatus = 'idle' | 'queued' | 'pending' | 'processing' | 'recovering' | 'awaiting_action' | 'stopping' | 'completed' | 'failed' | 'stopped' | 'interrupted';
 
-export type EngineId = 'codex' | 'codebuddy' | 'opencode' | 'zcode' | 'doubao';
+export type EngineId = 'codex' | 'codebuddy' | 'opencode' | 'zcode' | 'doubao' | 'gemini';
 
 export interface ReasoningOptionDto {
   id: string;
@@ -523,7 +523,7 @@ export interface PublicUserDto {
   role: 'admin' | 'member';
   avatarUpdatedAt: number | null;
   defaultProjectId: string | null;
-  defaultEngine: 'codex' | 'codebuddy' | 'opencode' | 'zcode' | 'doubao';
+  defaultEngine: 'codex' | 'codebuddy' | 'opencode' | 'zcode' | 'doubao' | 'gemini';
   defaultModelId: string | null;
   defaultReasoningEffort?: string | null;
   defaultServiceTier?: string | null;

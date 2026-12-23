@@ -34,7 +34,7 @@ export const ANALYTICS_ATTRIBUTE_VALUES = {
   fileKind: ['text','code','markdown','html','image','pdf','word','spreadsheet','archive','audio','video','other'],
   sizeBucket: ['empty','under_1mb','1_5mb','5_20mb','over_20mb'],
   countBucket: ['0','1','2_5','6_20','over_20'],
-  engine: ['codex','codebuddy','opencode','zcode','doubao','other'],
+  engine: ['codex','codebuddy','opencode','zcode','doubao','gemini','other'],
   settingKey: [
     'profile','avatar','username','password','default_project','default_engine','default_model','project_conversation_default',
     'theme','background','notification','sound','volume','preview_capacity','preview_image','concurrency',

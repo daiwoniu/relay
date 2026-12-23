@@ -42,8 +42,8 @@ export function getEngineDisplayName(engine: SessionRuntime['engine']): string {
   return ENGINE_CATALOG[engine].label;
 }
 
-export function getEngineErrorPrefix(engine: SessionRuntime['engine']): 'CODEX' | 'CODEBUDDY' | 'OPENCODE' | 'ZCODE' | 'DOUBAO' {
-  return engine === 'codebuddy' ? 'CODEBUDDY' : engine === 'opencode' ? 'OPENCODE' : engine === 'zcode' ? 'ZCODE' : engine === 'doubao' ? 'DOUBAO' : 'CODEX';
+export function getEngineErrorPrefix(engine: SessionRuntime['engine']): 'CODEX' | 'CODEBUDDY' | 'OPENCODE' | 'ZCODE' | 'DOUBAO' | 'GEMINI' {
+  return engine === 'codebuddy' ? 'CODEBUDDY' : engine === 'opencode' ? 'OPENCODE' : engine === 'zcode' ? 'ZCODE' : engine === 'doubao' ? 'DOUBAO' : engine === 'gemini' ? 'GEMINI' : 'CODEX';
 }
 
 export function presentUsage(usage: unknown): UsageDto | null {

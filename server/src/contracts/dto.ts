@@ -14,7 +14,7 @@ export const SessionStatusSchema = z.enum([
   'interrupted',
 ]);
 
-export const EngineIdSchema = z.enum(['codex', 'codebuddy', 'opencode', 'zcode', 'doubao']);
+export const EngineIdSchema = z.enum(['codex', 'codebuddy', 'opencode', 'zcode', 'doubao', 'gemini']);
 export const BackendRestartImpactDtoSchema = z.object({
   engine: EngineIdSchema,
   sessionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
