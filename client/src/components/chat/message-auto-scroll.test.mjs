@@ -6,9 +6,19 @@ import { getNextFollowLatestState } from './message-auto-scroll.ts';
 const messageListSource = fs.readFileSync(new URL('./MessageList.tsx', import.meta.url), 'utf8');
 
 test('手动展开暂停期间，贴底钳制和内容增高都不能重新开启跟随', () => {
-  for (const [scrollTop,distanceToBottom] of [[900,0],[1000,180],[1200,0.5]]) {
+  for (const [scrollTop,distanceToBottom] of [[900,0],[1000,0],[1000,180],[1200,10]]) {
     assert.equal(getNextFollowLatestState({followingLatest:true,previousScrollTop:1000,scrollTop,distanceToBottom,manuallyPaused:true}),false);
   }
+});
+
+test('展开过程后向下滚动到实际底部时恢复跟随', () => {
+  assert.equal(getNextFollowLatestState({
+    followingLatest: false,
+    previousScrollTop: 1000,
+    scrollTop: 1200,
+    distanceToBottom: 0.5,
+    manuallyPaused: true,
+  }), true);
 });
 
 test('显式解除手动暂停后可以重新跟随底部', () => {

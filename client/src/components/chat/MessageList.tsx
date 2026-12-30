@@ -14,6 +14,7 @@ import {
   getPrependedScrollTop,
   getPreviousVisibleMessageStart,
   MESSAGE_AUTO_SCROLL_THRESHOLD_PX,
+  MESSAGE_BOTTOM_EDGE_EPSILON_PX,
   MESSAGE_HISTORY_LOAD_THRESHOLD_PX,
   shouldKeepLatestMessageVisibleAfterResize,
   shouldPreserveLocatedMessageWindow,
@@ -183,17 +184,23 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
 
   const loadingOlderRef = useRef(false);
   const previousMessageCountRef = useRef(messages.length);
-  const scheduleScrollToBottom = useCallback(() => {
+  const scheduleScrollUpdate = useCallback(() => {
     if (
       searchTargetMessageIdRef.current
-      || !followLatestRef.current
+      || (!followLatestRef.current && !processLayoutPausedRef.current)
       || autoScrollFrameRef.current !== null
     ) return;
 
     autoScrollFrameRef.current = requestAnimationFrame(() => {
       autoScrollFrameRef.current = null;
       const container = scrollContainerRef.current;
-      if (!container || searchTargetMessageIdRef.current || !followLatestRef.current) return;
+      if (!container || searchTargetMessageIdRef.current) return;
+      if (processLayoutPausedRef.current) {
+        const distanceToBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        setShowScrollToBottom(distanceToBottom > MESSAGE_BOTTOM_EDGE_EPSILON_PX);
+        return;
+      }
+      if (!followLatestRef.current) return;
       container.scrollTop = container.scrollHeight;
       previousScrollTopRef.current = container.scrollTop;
       setShowScrollToBottom(false);
@@ -214,16 +221,16 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
   }, [sessionId]);
 
   useLayoutEffect(() => {
-    scheduleScrollToBottom();
-  }, [messages, searchTargetMessageId, streamingContent, streamingProcessContent, isWaiting, isStreaming, isStopping, errorMessage, streamingSteps, streamingBlocks, streamingProcessTimeline, visibleStart, scheduleScrollToBottom]);
+    scheduleScrollUpdate();
+  }, [messages, searchTargetMessageId, streamingContent, streamingProcessContent, isWaiting, isStreaming, isStopping, errorMessage, streamingSteps, streamingBlocks, streamingProcessTimeline, visibleStart, scheduleScrollUpdate]);
 
   useEffect(() => {
     const content = contentRef.current;
     if (!content || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => scheduleScrollToBottom());
+    const observer = new ResizeObserver(scheduleScrollUpdate);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [scheduleScrollToBottom]);
+  }, [scheduleScrollUpdate]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -241,16 +248,17 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
         )
       );
       previousClientHeight = nextClientHeight;
+      if (processLayoutPausedRef.current) scheduleScrollUpdate();
       if (!shouldKeepLatestVisible) return;
 
       followLatestRef.current = true;
       setShowScrollToBottom(false);
-      scheduleScrollToBottom();
+      scheduleScrollUpdate();
     });
 
     observer.observe(container);
     return () => observer.disconnect();
-  }, [searchTargetMessageId, scheduleScrollToBottom]);
+  }, [searchTargetMessageId, scheduleScrollUpdate]);
 
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
@@ -323,6 +331,7 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
     const container = scrollContainerRef.current;
     const preservedWindow = getSearchMessageWindowRange(previousTargetIndex, messages.length);
     setVisibleStart(preservedWindow.start);
+    if (processLayoutPausedRef.current) return;
     const distanceToBottom = container
       ? container.scrollHeight - container.scrollTop - container.clientHeight
       : Number.POSITIVE_INFINITY;
@@ -411,8 +420,13 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
       distanceToBottom,
     });
     previousScrollTopRef.current = container.scrollTop;
+    if (searchTargetMessageId) return;
+    if (followingLatest && processLayoutPausedRef.current) {
+      processLayoutPausedRef.current = false;
+      setProcessLayoutPaused(false);
+    }
     followLatestRef.current = followingLatest;
-    setShowScrollToBottom(!followingLatest);
+    setShowScrollToBottom(!followingLatest && distanceToBottom > MESSAGE_BOTTOM_EDGE_EPSILON_PX);
   };
 
   const scrollToBottom = () => {
@@ -425,21 +439,20 @@ export default function MessageList({ sessionId, messages, hasOlderMessages, onL
     container.scrollTop = container.scrollHeight;
     previousScrollTopRef.current = container.scrollTop;
     setShowScrollToBottom(false);
-    scheduleScrollToBottom();
+    scheduleScrollUpdate();
   };
 
   const pauseForProcessLayout = (event: { target: EventTarget | null }) => {
     const target = event.target instanceof Element ? event.target : null;
     const control = target?.closest('button[aria-expanded], button[aria-pressed], summary, .process-flow__group-select, .flow-more, .process-timeline__collapse, .process-flow__activity button');
     if (!control?.closest('.process-timeline')) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    previousScrollTopRef.current = container.scrollTop;
     processLayoutPausedRef.current = true;
     setProcessLayoutPaused(true);
     followLatestRef.current = false;
-    if (autoScrollFrameRef.current !== null) {
-      cancelAnimationFrame(autoScrollFrameRef.current);
-      autoScrollFrameRef.current = null;
-    }
-    setShowScrollToBottom(true);
+    scheduleScrollUpdate();
   };
 
   return (

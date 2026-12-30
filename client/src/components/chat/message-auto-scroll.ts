@@ -17,7 +17,7 @@ export function getNextFollowLatestState({
   threshold = MESSAGE_BOTTOM_EDGE_EPSILON_PX,
   manuallyPaused = false,
 }: FollowLatestStateInput): boolean {
-  if (manuallyPaused) return false;
+  if (manuallyPaused) return distanceToBottom <= threshold && scrollTop > previousScrollTop;
   if (distanceToBottom <= threshold) return true;
   if (!followingLatest) return false;
   return scrollTop >= previousScrollTop;
